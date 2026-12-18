@@ -1,34 +1,44 @@
 //! The rights each scope needs.
 
+#[cfg(windows)]
+use std::{ffi::c_void, mem, ptr};
+
 use n0_error::e;
+#[cfg(windows)]
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, HANDLE},
+    Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+    System::Threading::{GetCurrentProcess, OpenProcessToken},
+};
 
 use crate::{Error, Scope};
 
 /// Checks that the process may install and control services in `scope`.
 ///
-/// A system service needs root or an elevated Windows terminal. A user
-/// service on Linux or macOS must not be managed as root, because it would
-/// land in root's home.
+/// A system service needs root or an elevated Windows terminal. Root must not
+/// manage a user service on Linux or macOS, because the service would then go
+/// into root's home.
 pub(crate) fn check(scope: Scope) -> Result<(), Error> {
     let elevated = is_elevated();
     match scope {
         Scope::System if !elevated => {
             let hint = if cfg!(windows) {
                 format!(
-                    "a system service needs administrator rights; run this again in a terminal \
-                     opened with \"Run as administrator\": {}",
+                    "a system service needs administrator rights. Run the command again in a \
+                     terminal opened with \"Run as administrator\": {}",
                     rerun_command()
                 )
             } else {
                 format!(
-                    "a system service needs root; run this again with sudo: sudo {}",
+                    "a system service needs root. Run the command again with sudo: sudo {}",
                     rerun_command()
                 )
             };
             Err(e!(Error::NotPrivileged { hint }))
         }
         Scope::User if elevated && cfg!(unix) => Err(e!(Error::NotPrivileged {
-            hint: "a user service belongs to your own user; run this again without sudo".into()
+            hint: "a user service belongs to your own user. Run the command again without sudo."
+                .into()
         })),
         _ => Ok(()),
     }
@@ -36,6 +46,7 @@ pub(crate) fn check(scope: Scope) -> Result<(), Error> {
 
 /// Returns whether the process runs as root, or elevated on Windows.
 #[cfg(unix)]
+#[must_use]
 pub fn is_elevated() -> bool {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() == 0 }
@@ -43,20 +54,13 @@ pub fn is_elevated() -> bool {
 
 /// Returns whether the process runs as root, or elevated on Windows.
 #[cfg(windows)]
+#[must_use]
 pub fn is_elevated() -> bool {
-    use std::{ffi::c_void, mem, ptr};
-
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, HANDLE},
-        Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
-    };
-
     // SAFETY: The token handle is checked before use and closed once. The
     // buffer is a TOKEN_ELEVATION of the size passed.
     unsafe {
         let mut token: HANDLE = ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0 {
             return false;
         }
         let mut elevation: TOKEN_ELEVATION = mem::zeroed();
@@ -65,8 +69,8 @@ pub fn is_elevated() -> bool {
             token,
             TokenElevation,
             (&raw mut elevation).cast::<c_void>(),
-            mem::size_of::<TOKEN_ELEVATION>() as u32,
-            &mut returned,
+            crate::windows::saturating_u32(mem::size_of::<TOKEN_ELEVATION>()),
+            &raw mut returned,
         );
         CloseHandle(token);
         ok != 0 && elevation.TokenIsElevated != 0
@@ -85,7 +89,7 @@ pub fn is_elevated() -> bool {
 /// another, such as an older installed copy, in root's search path.
 fn rerun_command() -> String {
     let exe = std::env::current_exe()
-        .map(|exe| exe.into_os_string())
+        .map(std::path::PathBuf::into_os_string)
         .unwrap_or_default();
     std::iter::once(exe)
         .chain(std::env::args_os().skip(1))

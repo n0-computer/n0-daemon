@@ -1,5 +1,7 @@
 //! File operations the backends share.
 
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::{
     fs, io,
     io::Write as _,
@@ -25,7 +27,7 @@ pub(crate) fn remove_file(path: &Path) -> Result<(), Error> {
 
 /// Removes a directory and everything in it, and succeeds if it is already gone.
 ///
-/// Links inside are removed, and what they point to is kept.
+/// It removes the links inside, and keeps what they point to.
 pub(crate) fn remove_dir_all(path: &Path) -> Result<(), Error> {
     match fs::remove_dir_all(path) {
         Err(err) if err.kind() != io::ErrorKind::NotFound => Err(io_error("remove", path)(err)),
@@ -33,7 +35,7 @@ pub(crate) fn remove_dir_all(path: &Path) -> Result<(), Error> {
     }
 }
 
-/// Writes a world-readable file through a temporary file, so it is never seen half written.
+/// Writes a world-readable file through a temporary file, so no reader sees it half written.
 pub(crate) fn write_file(path: &Path, contents: &str) -> Result<(), Error> {
     if let Some(parent) = path.parent() {
         create_dir(parent)?;
@@ -49,9 +51,9 @@ pub(crate) fn write_file(path: &Path, contents: &str) -> Result<(), Error> {
     written
 }
 
-/// Creates a file that did not exist, readable by everyone, after removing a stale one.
+/// Creates a new file, readable by everyone, after removing a stale one.
 ///
-/// Creating it new means a link planted at `path` is never followed.
+/// A new file never follows a link planted at `path`.
 pub(crate) fn create_new(path: &Path) -> io::Result<fs::File> {
     match fs::remove_file(path) {
         Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
@@ -60,10 +62,7 @@ pub(crate) fn create_new(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::File::options();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o644);
-    }
+    options.mode(0o644);
     options.open(path)
 }
 
@@ -76,8 +75,6 @@ pub(crate) fn create_new(path: &Path) -> io::Result<fs::File> {
 /// With [`Error::InsecureDirectory`] for the first directory another user can change.
 #[cfg(unix)]
 pub(crate) fn check_root_only(dir: &Path) -> Result<(), Error> {
-    use std::os::unix::fs::MetadataExt as _;
-
     for dir in dir.ancestors() {
         let metadata = match fs::metadata(dir) {
             Ok(metadata) => metadata,

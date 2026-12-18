@@ -1,8 +1,12 @@
 //! The description of a daemon and the scope it is installed in.
 
-use std::{fs, future::Future, path::PathBuf};
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+};
 
 use n0_error::e;
+use tracing::debug;
 
 use crate::{
     Error, Layout, Plan, RunState, Status,
@@ -15,13 +19,15 @@ use crate::{
 /// The environment variable that tells an installed daemon its scope.
 pub(crate) const SCOPE_ENV: &str = "N0_DAEMON_SCOPE";
 
-/// Who a daemon is installed for.
+/// The users a daemon is installed for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, derive_more::Display)]
 pub enum Scope {
-    /// Installed for all users and started at boot. Managing it needs root or administrator rights.
+    /// All users, with the daemon started at boot.
+    ///
+    /// Only root or an administrator can manage the daemon.
     #[display("system")]
     System,
-    /// Installed for the current user and started at login.
+    /// The current user, with the daemon started at login.
     #[display("user")]
     User,
 }
@@ -85,6 +91,7 @@ pub struct Daemon {
     pub(crate) after: Vec<String>,
     pub(crate) windows_firewall: bool,
     pub(crate) sandbox: bool,
+    pub(crate) start_record: bool,
 }
 
 impl Daemon {
@@ -103,36 +110,42 @@ impl Daemon {
             after: Vec::new(),
             windows_firewall: false,
             sandbox: false,
+            start_record: false,
         }
     }
 
     /// Sets the launchd label, such as `computer.n0.pigeons`. Defaults to the name.
+    #[must_use]
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
     }
 
-    /// Sets the version that `install` records and `status` shows.
+    /// Sets the version, for install plans and the [start record](Daemon::start_record).
     ///
     /// Pass `env!("CARGO_PKG_VERSION")`.
+    #[must_use]
     pub fn version(mut self, version: impl Into<String>) -> Self {
         self.version = Some(version.into());
         self
     }
 
     /// Sets the one-line description the service manager shows.
+    #[must_use]
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
         self
     }
 
     /// Adds an argument the service is started with.
+    #[must_use]
     pub fn arg(mut self, arg: impl Into<String>) -> Self {
         self.args.push(arg.into());
         self
     }
 
     /// Adds arguments the service is started with.
+    #[must_use]
     pub fn args(mut self, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.args.extend(args.into_iter().map(Into::into));
         self
@@ -140,26 +153,29 @@ impl Daemon {
 
     /// Sets an environment variable for the service.
     ///
-    /// A Windows user daemon gets it only when started hidden, so not at
-    /// sign-in when its manifest sets the `detached` console allocation policy.
+    /// A Windows user daemon gets the variable only when it starts hidden. At
+    /// sign-in the variable is missing if the daemon's manifest sets the
+    /// `detached` console allocation policy.
+    #[must_use]
     pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.push((key.into(), value.into()));
         self
     }
 
     /// Sets the scope a command uses when none is given. Defaults to [`Scope::User`].
+    #[must_use]
     pub fn default_scope(mut self, scope: Scope) -> Self {
         self.default_scope = scope;
         self
     }
 
-    /// Starts the system service after the service `name`, such as `sshd`, where the
-    /// service manager can.
+    /// Starts the system service after the service `name`, such as `sshd`.
     ///
     /// systemd starts the unit after `<name>.service`, or after `name` if it
     /// has a suffix such as `.target`. On Windows the service depends on
-    /// `name` if it is installed. launchd has no order, and user services
-    /// ignore it.
+    /// `name` if `name` is installed. launchd has no order, and user services
+    /// ignore the setting.
+    #[must_use]
     pub fn after(mut self, name: impl Into<String>) -> Self {
         self.after.push(name.into());
         self
@@ -169,51 +185,95 @@ impl Daemon {
     ///
     /// Without them, Windows blocks the inbound UDP that direct connections
     /// through hole punching need.
+    #[must_use]
     pub fn windows_firewall(mut self, enabled: bool) -> Self {
         self.windows_firewall = enabled;
         self
     }
 
-    /// Runs the Linux system service in a systemd sandbox, where it can only write its data
-    /// directory.
+    /// Runs the Linux system service in a systemd sandbox.
     ///
-    /// The service still runs as root, but it cannot gain privileges, sees no
-    /// home directories, has no capabilities but binding low ports, and cannot
-    /// change the kernel or the rest of the system. A daemon that reads files
-    /// in `/root` or `/home`, such as SSH keys, must not enable it. Other
-    /// platforms and user services ignore it.
+    /// The service can then write only its data directory. It still runs as
+    /// root, but in the sandbox it:
+    ///
+    /// - cannot gain privileges,
+    /// - sees no home directories,
+    /// - has no capabilities but binding low ports, and
+    /// - cannot change the kernel or the rest of the system.
+    ///
+    /// A daemon that reads files in `/root` or `/home`, such as SSH keys, must
+    /// not enable the sandbox. Other platforms and user services ignore it.
+    #[must_use]
     pub fn sandbox(mut self, enabled: bool) -> Self {
         self.sandbox = enabled;
         self
     }
 
+    /// Lets the service record its version and arguments when it starts, for `status` to show.
+    ///
+    /// [`Daemon::serve`] writes the record to `<name>.record` in the data
+    /// directory. An install plan then also names the version it replaces,
+    /// and the arguments it changes.
+    #[must_use]
+    pub fn start_record(mut self, enabled: bool) -> Self {
+        self.start_record = enabled;
+        self
+    }
+
     /// Returns the name.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// Returns the scope a command uses when none is given.
+    #[must_use]
     pub fn scope_or_default(&self, scope: Option<Scope>) -> Scope {
         scope.unwrap_or(self.default_scope)
     }
 
     /// Returns where the daemon's files go in `scope`.
+    ///
+    /// # Errors
+    ///
+    /// If the daemon fails [`Daemon::validate`], or a user directory is unknown.
     pub fn layout(&self, scope: Scope) -> Result<Layout, Error> {
         self.validate()?;
         Layout::new(self, scope)
     }
 
-    /// Returns the steps that install this binary as a service in `scope`.
+    /// Returns the steps installing this binary as a service in `scope`.
     ///
     /// Installing over an existing installation replaces its binary and
     /// definition and restarts it, so running `install` from a newer binary
     /// updates the daemon. Building the plan changes nothing and needs no
-    /// rights, so it can be shown before asking for them.
+    /// rights, so an app can show the plan before it asks for them.
+    ///
+    /// # Errors
+    ///
+    /// With [`Error::ManagerUnavailable`] if the service manager does not run,
+    /// as on Linux without systemd.
     pub fn install_plan(&self, scope: Scope) -> Result<Plan, Error> {
-        Plan::install(self.target(scope)?)
+        Plan::install(self.installable_target(scope)?)
     }
 
-    /// Returns the steps that remove the service and its binary from `scope`.
+    /// Returns the steps installing the service in `scope`, for the user to run by hand.
+    ///
+    /// The service runs `binary`, or else this binary where it is. A system
+    /// service runs a copy in [`Layout::binary`] instead if a user other than
+    /// root or an administrator can replace this binary. Building the plan
+    /// changes nothing and needs neither rights nor a running service manager.
+    /// [`Plan::script`] returns its commands.
+    ///
+    /// # Errors
+    ///
+    /// With [`Error::InsecureDirectory`] if `binary` is for a system service
+    /// and a user other than root can replace it.
+    pub fn manual_install_plan(&self, scope: Scope, binary: Option<&Path>) -> Result<Plan, Error> {
+        Plan::manual_install(self.target(scope)?, binary)
+    }
+
+    /// Returns the steps removing the service and its binary from `scope`.
     ///
     /// The data directory is kept.
     ///
@@ -221,32 +281,46 @@ impl Daemon {
     ///
     /// If nothing is installed in `scope`.
     pub fn uninstall_plan(&self, scope: Scope) -> Result<Plan, Error> {
-        Plan::uninstall(self.target(scope)?, false)
+        Plan::uninstall(self.installable_target(scope)?, false)
     }
 
-    /// Returns the steps that remove the service, its binary, its data directory and its log
-    /// file from `scope`.
+    /// Returns the steps removing the service, its binary, data and log from `scope`.
     ///
     /// # Errors
     ///
     /// If neither the service nor its data is in `scope`.
     pub fn purge_plan(&self, scope: Scope) -> Result<Plan, Error> {
-        Plan::uninstall(self.target(scope)?, true)
+        Plan::uninstall(self.installable_target(scope)?, true)
     }
 
     /// Starts the installed service.
+    ///
+    /// # Errors
+    ///
+    /// With [`Error::NotInstalled`] if the service is not installed, and with
+    /// [`Error::NotPrivileged`] if this process lacks the rights for `scope`.
     pub fn start(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
         target.manager.start(&target)
     }
 
     /// Stops the installed service until it is started again or the machine restarts.
+    ///
+    /// # Errors
+    ///
+    /// With [`Error::NotInstalled`] if the service is not installed, and with
+    /// [`Error::NotPrivileged`] if this process lacks the rights for `scope`.
     pub fn stop(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
         target.manager.stop(&target)
     }
 
     /// Restarts the installed service.
+    ///
+    /// # Errors
+    ///
+    /// With [`Error::NotInstalled`] if the service is not installed, and with
+    /// [`Error::NotPrivileged`] if this process lacks the rights for `scope`.
     pub fn restart(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
         target.manager.restart(&target)
@@ -269,7 +343,7 @@ impl Daemon {
                 }
             }
             Err(err) => {
-                tracing::debug!("cannot determine the {scope} layout: {err}");
+                debug!(%scope, %err, "cannot determine the layout");
                 Status {
                     scope,
                     state: RunState::Unknown,
@@ -283,8 +357,14 @@ impl Daemon {
         }
     }
 
-    /// Writes the service's log to standard output, from its last `lines` lines if set, and
-    /// with `follow` keeps writing new lines.
+    /// Writes the service's log to standard output.
+    ///
+    /// With `lines`, it starts at the last lines. With `follow`, it keeps
+    /// writing new lines.
+    ///
+    /// # Errors
+    ///
+    /// If the service manager does not run, or its log cannot be read.
     pub fn print_logs(
         &self,
         scope: Scope,
@@ -292,22 +372,41 @@ impl Daemon {
         follow: bool,
     ) -> Result<(), Error> {
         let target = self.target(scope)?;
+        target.manager.check_reachable(&target)?;
         target.manager.print_logs(&target, lines, follow)
+    }
+
+    /// Checks that the service manager of `scope` runs, and that this process can reach it.
+    ///
+    /// Plans, start, stop, restart and logs check this too. An app can check
+    /// first, to offer the service only where the service manager runs.
+    ///
+    /// # Errors
+    ///
+    /// With [`Error::ManagerUnavailable`] if the service manager does not run,
+    /// as on Linux without systemd.
+    pub fn check_reachable(&self, scope: Scope) -> Result<(), Error> {
+        let target = self.target(scope)?;
+        target.manager.check_reachable(&target)
     }
 
     /// Runs `main` as the daemon, and returns its result.
     ///
     /// Call this from the command the service is started with. `main` gets a
     /// [`DaemonCtx`] whose shutdown token is cancelled when the service
-    /// manager stops the service, or on SIGTERM or Ctrl-C. Run in a terminal,
-    /// it behaves the same, so the daemon can also run in the foreground.
+    /// manager stops the service, or on SIGTERM or Ctrl-C. In a terminal it
+    /// behaves the same, so the daemon can also run in the foreground.
     ///
     /// It needs a tokio runtime with IO and time enabled. On Windows it
-    /// connects to the service control manager when it started the process,
-    /// and sends standard output and error to the log file, because a service
-    /// has no console. A Windows user daemon that Windows started at sign-in
-    /// starts a hidden copy of itself and exits the process, to close the
-    /// console window Windows opened.
+    /// connects to the service control manager if the manager started the
+    /// process. A service has no console, so it then sends standard output and
+    /// error to the log file. At sign-in, Windows opens a console window for a
+    /// user daemon. `serve` then starts a hidden copy and exits, to close the
+    /// window.
+    ///
+    /// # Errors
+    ///
+    /// With the error of `main`, or if the daemon fails [`Daemon::validate`].
     pub async fn serve<F, Fut, T, E>(&self, main: F) -> Result<T, E>
     where
         F: FnOnce(DaemonCtx) -> Fut + Send + 'static,
@@ -322,6 +421,11 @@ impl Daemon {
     ///
     /// Installing and serving check this too, so a unit test of the app can
     /// catch a mistake early.
+    ///
+    /// # Errors
+    ///
+    /// With [`Error::InvalidName`] or [`Error::InvalidText`] for the first value a
+    /// definition cannot hold.
     pub fn validate(&self) -> Result<(), Error> {
         let names = std::iter::once((&self.name, 64))
             .chain(self.label.iter().map(|label| (label, 128)))
@@ -390,10 +494,18 @@ impl Daemon {
         })
     }
 
+    /// Returns the target of a plan, after checking that it can change the service manager.
+    fn installable_target(&self, scope: Scope) -> Result<Target<'_>, Error> {
+        let target = self.target(scope)?;
+        target.manager.check_installable(&target)?;
+        Ok(target)
+    }
+
     /// Returns the target of a start, stop or restart, after checking rights.
     fn controlled_target(&self, scope: Scope) -> Result<Target<'_>, Error> {
         privilege::check(scope)?;
         let target = self.target(scope)?;
+        target.manager.check_reachable(&target)?;
         if target.manager.state(&target) == RunState::NotInstalled {
             return Err(e!(Error::NotInstalled {
                 name: self.name.clone(),
@@ -414,11 +526,9 @@ pub(crate) struct Target<'a> {
 }
 
 impl Target<'_> {
-    /// Returns the file that records the installed version and arguments.
+    /// Returns the file holding the start record.
     pub(crate) fn record_file(&self) -> PathBuf {
-        self.layout
-            .data_dir
-            .join(format!("{}.installed", self.daemon.name))
+        Record::path(self.daemon, &self.layout)
     }
 
     /// Returns the command the service runs, quoted for the user to read.
@@ -429,11 +539,9 @@ impl Target<'_> {
         )
     }
 
-    /// Returns what the last install recorded, if anything.
+    /// Returns the start record, if the daemon keeps one.
     pub(crate) fn record(&self) -> Option<Record> {
-        fs::read_to_string(self.record_file())
-            .ok()
-            .map(|text| Record::decode(&text))
+        Record::read(self.daemon, &self.layout)
     }
 }
 

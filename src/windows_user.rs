@@ -11,6 +11,7 @@ use std::{
 
 use n0_error::e;
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
+use tracing::warn;
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
     System::{
@@ -19,6 +20,7 @@ use windows_sys::Win32::{
             HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SAM_FLAGS, REG_SZ,
             RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
         },
+        Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW},
     },
 };
 
@@ -28,6 +30,7 @@ use crate::{
     files,
     manager::{ServiceManager, ServiceStep},
     platform, privilege,
+    script::Shell,
     status::Observation,
     windows::{self, redirect_output, wide},
 };
@@ -38,10 +41,6 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// How often a running daemon looks for the stop file.
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(250);
-/// Starts a process without a console window.
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-/// Starts a process in its own process group, so Ctrl-C in the terminal does not reach it.
-const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 /// How often a starting daemon retries a busy lock.
 const LOCK_ATTEMPTS: u32 = 20;
 /// How long a starting daemon waits before retrying a busy lock.
@@ -102,8 +101,55 @@ impl ServiceManager for RunKey {
         }
     }
 
+    fn step_commands(&self, step: ServiceStep, target: &Target<'_>, shell: Shell) -> Vec<String> {
+        let (daemon, layout) = (target.daemon, &target.layout);
+        let run_key = shell.quote(&format!(r"HKCU:\{RUN_KEY}"));
+        let name = shell.quote(&daemon.name);
+        match step {
+            ServiceStep::Stop if is_running(daemon, layout) => {
+                let stop_file = shell.quote(&stop_path(daemon, layout).to_string_lossy());
+                let pid_file = shell.quote(&pid_path(daemon, layout).to_string_lossy());
+                vec![
+                    format!("New-Item -ItemType File -Force -Path {stop_file} | Out-Null"),
+                    format!(
+                        "Wait-Process -Id (Get-Content -Path {pid_file}) -Timeout {} \
+                         -ErrorAction SilentlyContinue",
+                        TIMEOUT.as_secs()
+                    ),
+                ]
+            }
+            ServiceStep::Register => vec![format!(
+                "Set-ItemProperty -Path {run_key} -Name {name} -Value {}",
+                shell.quote(&windows::command_line(target))
+            )],
+            // The process finds a console of its own and starts a hidden copy with the
+            // daemon's environment, as at sign-in.
+            ServiceStep::Start => {
+                let arguments = if daemon.args.is_empty() {
+                    String::new()
+                } else {
+                    let args: Vec<String> = daemon.args.iter().map(|arg| escape(arg)).collect();
+                    format!(" -ArgumentList {}", shell.quote(&args.join(" ")))
+                };
+                let binary = shell.quote(&layout.binary.to_string_lossy());
+                let data_dir = shell.quote(&layout.data_dir.to_string_lossy());
+                vec![format!(
+                    "Start-Process -WindowStyle Hidden -FilePath {binary} -WorkingDirectory \
+                     {data_dir}{arguments}"
+                )]
+            }
+            ServiceStep::Unregister => vec![format!(
+                "Remove-ItemProperty -Path {run_key} -Name {name} -ErrorAction SilentlyContinue"
+            )],
+            ServiceStep::Stop
+            | ServiceStep::AddFirewallRules
+            | ServiceStep::RemoveFirewallRules => Vec::new(),
+        }
+    }
+
     fn register(&self, target: &Target<'_>) -> Result<(), Error> {
-        set_run_value(&target.daemon.name, &run_command(target))
+        // Windows gives the program a console window, and `relaunch_hidden` closes it.
+        set_run_value(&target.daemon.name, &windows::command_line(target))
     }
 
     fn unregister(&self, target: &Target<'_>) -> Result<(), Error> {
@@ -126,17 +172,6 @@ impl ServiceManager for RunKey {
     fn observe(&self, target: &Target<'_>) -> Observation {
         observe(target)
     }
-}
-
-/// Returns the command line Windows runs at sign-in.
-///
-/// Windows gives the program a console window, and [`relaunch_hidden`] closes it.
-fn run_command(target: &Target<'_>) -> String {
-    std::iter::once(target.layout.binary.to_string_lossy().into_owned())
-        .chain(target.daemon.args.iter().cloned())
-        .map(|arg| escape(&arg))
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// Starts the daemon in the background, and waits until it holds its lock.
@@ -193,9 +228,9 @@ fn spawn_hidden(daemon: &Daemon, layout: &Layout, mut command: Command) -> Resul
         })
 }
 
-/// Starts a hidden copy of the daemon when Windows opened a console window for
-/// this process, as it does for a console program started at sign-in.
+/// Starts a hidden copy of the daemon if Windows opened a console window for this process.
 ///
+/// Windows opens a console window for a console program started at sign-in.
 /// Returns whether a copy was started. If so, this process should exit.
 /// A process that `start` spawned, or that runs in a terminal, shares no new
 /// window, so it carries on.
@@ -217,13 +252,18 @@ pub(crate) fn relaunch_hidden(daemon: &Daemon, layout: &Layout) -> Result<bool, 
 
 /// Returns whether this process is the only one attached to its console.
 ///
-/// That is the case when Windows created the console for this process, and
-/// not when it runs in a terminal, or has no console because its manifest
-/// sets the `detached` console allocation policy.
+/// That is the case when Windows created the console for this process. It is
+/// not the case in a terminal, or without a console because the manifest sets
+/// the `detached` console allocation policy.
 fn owns_its_console() -> bool {
     let mut processes = [0u32; 2];
     // SAFETY: The buffer holds the number of entries passed.
-    let attached = unsafe { GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) };
+    let attached = unsafe {
+        GetConsoleProcessList(
+            processes.as_mut_ptr(),
+            windows::saturating_u32(processes.len()),
+        )
+    };
     attached == 1
 }
 
@@ -247,10 +287,10 @@ fn stop(target: &Target<'_>) -> Result<(), Error> {
     if stopped.is_err()
         && let Ok(pid) = fs::read_to_string(pid_path(daemon, layout))
     {
-        tracing::warn!(
-            "{} did not stop, ending process {}",
-            daemon.name,
-            pid.trim()
+        warn!(
+            name = %daemon.name,
+            pid = pid.trim(),
+            "the daemon did not stop, so its process is ended"
         );
         let taskkill = windows::system_program("taskkill.exe")?;
         platform::run(Command::new(taskkill).args(["/F", "/PID", pid.trim()]))?;
@@ -295,8 +335,8 @@ fn is_running(daemon: &Daemon, layout: &Layout) -> bool {
 
 /// The lock of a running user daemon, held until it is dropped.
 ///
-/// Windows has no service manager for a single user, so the lock tells
-/// `status` and `stop` that the daemon runs, and a stop file asks it to exit.
+/// Windows has no service manager for a single user. The lock tells `status`
+/// and `stop` that the daemon runs, and a stop file asks the daemon to exit.
 pub(crate) struct Instance {
     _lock: File,
     pid_file: PathBuf,
@@ -305,8 +345,9 @@ pub(crate) struct Instance {
 }
 
 impl Instance {
-    /// Takes the daemon's lock, logs to its log file, and cancels `token` when
-    /// `stop` creates the stop file.
+    /// Takes the daemon's lock and sends its output to its log file.
+    ///
+    /// The returned instance cancels `token` when `stop` creates the stop file.
     ///
     /// # Errors
     ///
@@ -365,12 +406,14 @@ impl Instance {
         let pid_file = pid_path(daemon, layout);
         fs::write(&pid_file, std::process::id().to_string())
             .map_err(io_error("write", &pid_file))?;
-        let watched = stop_file.clone();
-        let watcher = AbortOnDropHandle::new(tokio::spawn(async move {
-            while !watched.exists() {
-                tokio::time::sleep(STOP_POLL_INTERVAL).await;
+        let watcher = AbortOnDropHandle::new(tokio::spawn({
+            let stop_file = stop_file.clone();
+            async move {
+                while !stop_file.exists() {
+                    tokio::time::sleep(STOP_POLL_INTERVAL).await;
+                }
+                token.cancel();
             }
-            token.cancel();
         }));
         Ok(Self {
             _lock: lock,
@@ -402,7 +445,7 @@ impl OpenRunKey {
                 wide(RUN_KEY).as_ptr(),
                 0,
                 access,
-                &mut key,
+                &raw mut key,
             )
         };
         if status != ERROR_SUCCESS {
@@ -423,7 +466,7 @@ impl Drop for OpenRunKey {
 fn registry_error(action: &'static str, status: u32) -> Error {
     e!(Error::Os {
         action,
-        source: std::io::Error::from_raw_os_error(status as i32)
+        source: std::io::Error::from_raw_os_error(status.cast_signed())
     })
 }
 
@@ -439,7 +482,7 @@ fn set_run_value(name: &str, command: &str) -> Result<(), Error> {
             0,
             REG_SZ,
             data.as_ptr().cast(),
-            (data.len() * 2) as u32,
+            windows::saturating_u32(data.len() * 2),
         )
     };
     if status != ERROR_SUCCESS {
@@ -473,7 +516,7 @@ fn run_value(name: &str) -> Option<String> {
             ptr::null(),
             ptr::null_mut(),
             ptr::null_mut(),
-            &mut len,
+            &raw mut len,
         );
         if status != ERROR_SUCCESS {
             return None;
@@ -485,7 +528,7 @@ fn run_value(name: &str) -> Option<String> {
             ptr::null(),
             ptr::null_mut(),
             data.as_mut_ptr().cast(),
-            &mut len,
+            &raw mut len,
         );
         if status != ERROR_SUCCESS {
             return None;

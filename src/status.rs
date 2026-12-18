@@ -18,16 +18,23 @@ pub enum RunState {
     /// The service manager does not know the service.
     #[display("not installed")]
     NotInstalled,
-    /// The service manager could not be asked, or its answer was not understood.
+    /// The service manager did not answer, or gave an answer in an unknown form.
     #[display("unknown")]
     Unknown,
+}
+
+impl RunState {
+    /// Returns whether the service manager knows the service.
+    pub(crate) fn is_known_installed(self) -> bool {
+        matches!(self, Self::Running | Self::Stopped | Self::Failed)
+    }
 }
 
 /// The state of a daemon in one scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Status {
-    /// The scope that was asked about.
+    /// The scope asked about.
     pub scope: Scope,
     /// What the service manager reports.
     pub state: RunState,
@@ -35,9 +42,9 @@ pub struct Status {
     pub pid: Option<u32>,
     /// When the service entered its state, as the service manager writes it.
     pub since: Option<String>,
-    /// The installed version, if the install recorded one.
+    /// The version the service last started with, if it keeps a start record.
     pub version: Option<String>,
-    /// The arguments the service runs with, if the install recorded them.
+    /// The arguments the service last started with, if it keeps a start record.
     ///
     /// An update can keep the values of options the user did not pass again.
     pub args: Option<Vec<String>>,
@@ -48,8 +55,9 @@ pub struct Status {
 impl Status {
     /// Returns whether the daemon is installed in the scope.
     ///
-    /// When the service manager cannot be asked, an installed binary or
+    /// When the service manager does not answer, an installed binary or
     /// service definition counts.
+    #[must_use]
     pub fn is_installed(&self) -> bool {
         is_installed(self.state, self.layout.as_ref())
     }
@@ -63,13 +71,6 @@ pub(crate) fn is_installed(state: RunState, layout: Option<&Layout>) -> bool {
             layout.binary.exists() || layout.definition.as_ref().is_some_and(|d| d.exists())
         }),
         RunState::Running | RunState::Stopped | RunState::Failed => true,
-    }
-}
-
-impl RunState {
-    /// Returns whether the service manager knows the service.
-    pub(crate) fn is_known_installed(self) -> bool {
-        matches!(self, Self::Running | Self::Stopped | Self::Failed)
     }
 }
 

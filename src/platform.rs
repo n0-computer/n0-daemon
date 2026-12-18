@@ -13,11 +13,15 @@ use std::{
 };
 
 use n0_error::e;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use tracing::debug;
 
 use crate::{Error, files};
 
-/// Size above which a log file is rotated when the daemon starts.
+/// The size above which [`rotate_log`] moves a log file's contents aside.
 const MAX_LOG_SIZE: u64 = 5 * 1024 * 1024;
+/// How much of a log file [`tail_start`] reads at a time.
+const TAIL_CHUNK: u64 = 64 * 1024;
 
 /// Runs a command of the service manager, and returns what it printed.
 ///
@@ -28,7 +32,7 @@ const MAX_LOG_SIZE: u64 = 5 * 1024 * 1024;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn run(command: &mut Command) -> Result<String, Error> {
     let line = command_line(command);
-    tracing::debug!("running `{line}`");
+    debug!(command = %line, "running a command");
     let output = command.output().map_err(|source| {
         e!(Error::Spawn {
             command: line.clone(),
@@ -111,8 +115,10 @@ pub(crate) fn wait_until(
     Ok(())
 }
 
-/// Writes a log file to standard output, from its last `lines` lines if set, and with `follow`
-/// keeps writing what is appended.
+/// Writes a log file to standard output.
+///
+/// With `lines`, it starts at the last lines. With `follow`, it keeps writing
+/// what is appended.
 pub(crate) fn print_log_file(path: &Path, lines: Option<usize>, follow: bool) -> Result<(), Error> {
     let io_error = |source| {
         e!(Error::Io {
@@ -145,7 +151,6 @@ pub(crate) fn print_log_file(path: &Path, lines: Option<usize>, follow: bool) ->
 
 /// Returns the offset where the last `lines` lines of `file` start.
 fn tail_start(file: &mut File, lines: usize) -> io::Result<u64> {
-    const CHUNK: u64 = 64 * 1024;
     let len = file.metadata()?.len();
     if lines == 0 {
         return Ok(len);
@@ -154,7 +159,7 @@ fn tail_start(file: &mut File, lines: usize) -> io::Result<u64> {
     let mut end = len;
     let mut chunk = Vec::new();
     while end > 0 {
-        let start = end.saturating_sub(CHUNK);
+        let start = end.saturating_sub(TAIL_CHUNK);
         file.seek(SeekFrom::Start(start))?;
         chunk.clear();
         (&mut *file).take(end - start).read_to_end(&mut chunk)?;
@@ -180,8 +185,8 @@ pub(crate) fn previous_log(path: &Path) -> PathBuf {
 
 /// Moves a large log file's contents to `<name>.previous.log` and empties it.
 ///
-/// The file is copied and truncated in place, because launchd has already
-/// opened it for the daemon's output.
+/// It copies and truncates the file in place, because launchd keeps the file
+/// open for the daemon's output.
 pub(crate) fn rotate_log(path: &Path) -> Result<(), Error> {
     if !path.metadata().is_ok_and(|m| m.len() > MAX_LOG_SIZE) {
         return Ok(());
@@ -239,7 +244,7 @@ mod tests {
             .append(true)
             .open(&log)
             .unwrap();
-        let contents = vec![b'x'; MAX_LOG_SIZE as usize + 1];
+        let contents = vec![b'x'; usize::try_from(MAX_LOG_SIZE).unwrap() + 1];
         output.write_all(&contents).unwrap();
 
         rotate_log(&log).unwrap();

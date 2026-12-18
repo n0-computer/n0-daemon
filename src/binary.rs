@@ -1,8 +1,28 @@
 //! Copying the binary into place and removing it.
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 use std::{fs, path::Path};
+#[cfg(windows)]
+use std::{
+    os::windows::process::CommandExt as _,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[cfg(windows)]
+use n0_error::e;
+#[cfg(any(windows, target_os = "macos"))]
+use tracing::debug;
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::{Error, files};
+
+/// How long a removal of a Windows binary retries while the binary is still in use.
+#[cfg(windows)]
+const REMOVE_RETRY_FOR: Duration = Duration::from_secs(5);
 
 /// Returns whether `a` and `b` are the same file.
 pub(crate) fn is_same(a: &Path, b: &Path) -> bool {
@@ -15,8 +35,6 @@ pub(crate) fn is_same(a: &Path, b: &Path) -> bool {
 /// Copies the binary at `from` to `to`, replacing a binary that may be running.
 #[cfg(unix)]
 pub(crate) fn install(from: &Path, to: &Path) -> Result<(), Error> {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let dir = to.parent().unwrap_or(Path::new("/"));
     files::create_dir(dir)?;
     let file_name = to.file_name().unwrap_or_default().to_string_lossy();
@@ -43,8 +61,8 @@ pub(crate) fn install(from: &Path, to: &Path) -> Result<(), Error> {
 
 /// Copies the binary at `from` to `to`, replacing a binary that may be running.
 ///
-/// Windows cannot overwrite a running binary but can rename it, so the old
-/// binary moves aside first and is removed once it is no longer running.
+/// Windows cannot overwrite a running binary, but it can rename it. The old
+/// binary therefore moves aside first, and is removed once it no longer runs.
 #[cfg(windows)]
 pub(crate) fn install(from: &Path, to: &Path) -> Result<(), Error> {
     if let Some(dir) = to.parent() {
@@ -80,31 +98,19 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
 
 /// Removes the installed binary and its directory.
 ///
-/// Windows cannot delete a running binary, and uninstalling usually runs the
-/// installed binary itself. Then a detached `cmd` deletes it once this
-/// process has exited. A daemon that just stopped may still hold its binary
-/// for a moment, so removal is retried.
+/// Windows cannot remove a running binary, and uninstalling usually runs the
+/// installed binary itself. Then a detached `cmd` removes it once this
+/// process exits. A daemon that just stopped may still hold its binary for a
+/// moment, so the removal is retried.
 #[cfg(windows)]
 pub(crate) fn remove(path: &Path) -> Result<(), Error> {
-    use std::{
-        os::windows::process::CommandExt as _,
-        process::{Command, Stdio},
-        thread,
-        time::{Duration, Instant},
-    };
-
-    use n0_error::e;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const RETRY_FOR: Duration = Duration::from_secs(5);
-
     files::remove_file(&old_path(path)).ok();
     let dir = path.parent();
     let is_running_binary = is_same(path, &std::env::current_exe().unwrap_or_default());
     let start = Instant::now();
     let removed = loop {
         match files::remove_file(path) {
-            Err(_) if !is_running_binary && start.elapsed() < RETRY_FOR => {
+            Err(_) if !is_running_binary && start.elapsed() < REMOVE_RETRY_FOR => {
                 thread::sleep(Duration::from_millis(200));
             }
             result => break result,
@@ -118,14 +124,14 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
             Ok(())
         }
         Err(err) if is_running_binary => {
-            tracing::debug!("deleting {} after exit: {err}", path.display());
-            let mut script = format!(
-                "/C ping -n 3 127.0.0.1 >NUL & del /F /Q \"{}\"",
+            debug!(path = %path.display(), %err, "removing the binary after this process exits");
+            let rmdir = dir
+                .map(|dir| format!(" & rmdir \"{}\"", dir.display()))
+                .unwrap_or_default();
+            let script = format!(
+                "/C ping -n 3 127.0.0.1 >NUL & del /F /Q \"{}\"{rmdir}",
                 path.display()
             );
-            if let Some(dir) = dir {
-                script.push_str(&format!(" & rmdir \"{}\"", dir.display()));
-            }
             let mut command = Command::new(crate::windows::system_program("cmd.exe")?);
             command
                 .raw_arg(&script)
@@ -155,13 +161,11 @@ fn unquarantine(path: &Path) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
-    tracing::debug!("removing the quarantine attribute: {removed:?}");
+    debug!(?removed, "removed the quarantine attribute");
 }
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
 
     #[test]

@@ -13,6 +13,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use n0_daemon::{Daemon, DaemonCommand, Scope};
 use n0_error::{AnyError, Result};
+use tracing::info;
 
 #[derive(Parser)]
 struct Cli {
@@ -34,6 +35,7 @@ fn daemon() -> Daemon {
         .label("computer.n0.daemon-hello")
         .description("n0-daemon example that logs a line every ten seconds")
         .version(env!("CARGO_PKG_VERSION"))
+        .start_record(true)
         .arg("run")
         .env("RUST_LOG", "info")
         .default_scope(Scope::User)
@@ -41,22 +43,20 @@ fn daemon() -> Daemon {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    tracing_subscriber::fmt::init();
     match Cli::parse().command {
         Command::Run => {
             daemon()
                 .serve(|ctx| async move {
-                    tracing::info!("started, scope {:?}", ctx.scope());
+                    info!(scope = ?ctx.scope(), "started");
                     let mut ticks = tokio::time::interval(Duration::from_secs(10));
                     loop {
                         tokio::select! {
                             _ = ctx.shutdown().cancelled() => break,
-                            _ = ticks.tick() => tracing::info!("still here"),
+                            _ = ticks.tick() => info!("still here"),
                         }
                     }
-                    tracing::info!("stopped");
+                    info!("stopped");
                     Ok::<_, AnyError>(())
                 })
                 .await

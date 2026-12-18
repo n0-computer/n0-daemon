@@ -11,6 +11,7 @@ use crate::{
     files,
     manager::{ServiceManager, ServiceStep},
     platform,
+    script::Shell,
     status::Observation,
 };
 
@@ -52,12 +53,44 @@ impl ServiceManager for Launchd {
         }
     }
 
+    fn step_commands(&self, step: ServiceStep, target: &Target<'_>, shell: Shell) -> Vec<String> {
+        match step {
+            ServiceStep::Stop if is_loaded(target) => {
+                vec![shell.command("launchctl", ["bootout", &service(target)])]
+            }
+            ServiceStep::Start => match &target.layout.definition {
+                Some(plist) => vec![shell.command(
+                    "launchctl",
+                    ["bootstrap", &domain(target.scope), &plist.to_string_lossy()],
+                )],
+                None => Vec::new(),
+            },
+            ServiceStep::Stop
+            | ServiceStep::Register
+            | ServiceStep::Unregister
+            | ServiceStep::AddFirewallRules
+            | ServiceStep::RemoveFirewallRules => Vec::new(),
+        }
+    }
+
     fn create_data_dir(&self, target: &Target<'_>, path: &Path) -> Result<(), Error> {
         files::create_dir(path)?;
         match target.layout.log_file.as_deref().and_then(Path::parent) {
             Some(dir) => files::create_dir(dir),
             None => Ok(()),
         }
+    }
+
+    fn create_data_dir_commands(
+        &self,
+        target: &Target<'_>,
+        path: &Path,
+        shell: Shell,
+    ) -> Vec<String> {
+        std::iter::once(path)
+            .chain(target.layout.log_file.as_deref().and_then(Path::parent))
+            .map(|dir| shell.make_dir(dir))
+            .collect()
     }
 
     fn register(&self, _target: &Target<'_>) -> Result<(), Error> {

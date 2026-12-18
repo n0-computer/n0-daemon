@@ -1,18 +1,18 @@
 # n0-daemon
 
-Lets a single downloaded binary install itself as a service, and run as one, on
-Linux, macOS and Windows.
+n0-daemon lets a single downloaded binary install itself as a service, and run
+as one, on Linux, macOS and Windows.
 
 ```sh
 $ ./pigeons daemon install --system
 This installs pigeons 0.3.0 as a system service:
 
   1. Copy /home/me/Downloads/pigeons to /usr/local/bin/pigeons
-  2. Create the data directory /var/lib/pigeons
-  3. Write the service definition /etc/systemd/system/pigeons.service to run `/usr/local/bin/pigeons roost --ssh-port 22`
-  4. Record version 0.3.0 in /var/lib/pigeons/pigeons.version
-  5. Enable pigeons.service to start at boot
-  6. Start pigeons.service
+  2. Write the service definition /etc/systemd/system/pigeons.service to run `/usr/local/bin/pigeons roost --ssh-port 22`
+  3. Enable pigeons.service to start at boot
+  4. Start pigeons.service
+
+Pass --manual to get the commands instead, and run them yourself.
 
 Continue? [y/N]
 ```
@@ -30,6 +30,7 @@ fn daemon() -> Daemon {
         .label("computer.n0.pigeons")
         .description("carrier pigeons for your SSH connections")
         .version(env!("CARGO_PKG_VERSION"))
+        .start_record(true)
         .args(["roost", "--ssh-port", "22"])
         .env("RUST_LOG", "info")
         .default_scope(Scope::System)
@@ -55,16 +56,17 @@ match command {
 ```
 
 `DaemonCommand` provides `install`, `uninstall`, `start`, `stop`, `restart`,
-`status` and `logs`, each with `--system` or `--user`. Without either flag, a
-command uses the scope the daemon is installed in, or the default scope if it
-is installed in neither. With both installed, the commands other than `status`
-ask for a flag. `status` shows every installed scope in the style of
-`systemctl status`, and like it exits with 3 when the service does not run and
-4 when it is not installed. `uninstall --purge` also removes the data directory
-and the log file, and `logs --lines N` prints only the last lines.
+`status`, `logs` and `definition`, each with `--system` or `--user`. Without
+either flag, a command uses the scope the daemon is installed in, or the
+default scope if it is installed in neither. With both installed, the commands
+other than `status` ask for a flag. `status` shows every installed scope in the
+style of `systemctl status`. Like `systemctl status`, it exits with 3 when the
+service does not run, and with 4 when it is not installed. `uninstall --purge`
+also removes the data directory and the log file, and `logs --lines N` prints
+only the last lines.
 
 A command that changes the system service from a process without the rights
-for it shows its plan, asks, and then runs again through sudo, or elevated
+for it shows its plan and asks. Then it runs again through sudo, or elevated
 after a Windows UAC prompt. The elevated copy runs without a window on
 Windows, and its output appears in the original terminal.
 
@@ -72,17 +74,20 @@ An app with its own install arguments, such as a port, uses
 `DaemonCommand<MyArgs>` and reads them with `install_args`. `run_with` takes
 `Hooks` to add lines to the status block and to run after a plan is applied.
 Without the `clap` feature, call `Daemon::install_plan`, `Plan::apply`,
-`Daemon::start` and the others directly.
+`Daemon::start` and the others directly. For an install by hand, call
+`Daemon::manual_install_plan` and `Plan::script`.
 
 `install` prints its plan and asks before it changes anything. It shows the
 plan before it checks for rights, so an app can show it, then ask for them.
 Running it from a newer binary updates the installed daemon: it stops the
-service, replaces the binary and the definition, and starts it again. With
-`Daemon::version` set, the plan names both versions. The install records the
-version and the arguments in `<data>/<name>.installed`, and `status` shows the
-version. When an update changes the arguments, the plan says so. An app can
-read `Status::args` to keep the value of an option the user did not pass
-again.
+service, replaces the binary and the definition, and starts it again.
+
+With `Daemon::start_record(true)`, `serve` records the version and the
+arguments in `<data>/<name>.record` each time the service starts, also after
+an install by hand. `status` then shows the version the service last started
+with, and an update plan names the version it replaces and the arguments it
+changes. An app can read `Status::args` to keep the value of an option the
+user did not pass again.
 
 `serve` hands the main function a `DaemonCtx`. Its shutdown token is
 cancelled when the service manager stops the service, or on SIGTERM or Ctrl-C,
@@ -90,6 +95,62 @@ so the same command also runs in the foreground. Its scope and layout tell an
 installed daemon where its data directory is.
 
 See [`examples/hello.rs`](examples/hello.rs) for a complete program.
+
+## By hand
+
+For users who do not want a program to change their system, `install
+--manual` prints the steps as commands to read and run, and changes nothing:
+
+```sh
+$ pigeons daemon install --manual --user
+# This script installs pigeons 0.3.0 as a user service.
+# Nothing has run yet. Read the commands, then run them yourself.
+
+# 1. Create the data directory /home/me/.local/share/pigeons
+mkdir -p /home/me/.local/share/pigeons
+
+# 2. Write the service definition /home/me/.config/systemd/user/pigeons.service to run `/home/me/.cargo/bin/pigeons roost --ssh-port 22`
+cat > /home/me/.config/systemd/user/pigeons.service <<'EOF'
+[Unit]
+Description=carrier pigeons for your SSH connections
+...
+EOF
+
+# 3. Enable pigeons.service to start at login
+systemctl --user daemon-reload
+systemctl --user enable pigeons.service
+
+# 4. Start pigeons.service
+systemctl --user restart pigeons.service
+
+# Note: The service runs /home/me/.cargo/bin/pigeons. Pass --binary to run another binary.
+```
+
+The service runs the binary where it is, or the binary `--binary` names. A
+binary from a package manager thus stays where the package manager put it. A
+system service runs a copy in the system binary directory if a user other than
+root could change the binary. For a system service, `--binary` must name a
+place only root can change. Commands for the system scope use sudo, and on
+Windows the script is for PowerShell.
+
+`uninstall --manual` prints the commands that remove the service. `definition`
+prints only the service definition, such as the systemd unit or the launchd
+property list. You can write it into place yourself, or put it into a NixOS
+configuration:
+
+```sh
+pigeons daemon definition --user > ~/.config/systemd/user/pigeons.service
+systemctl --user daemon-reload
+systemctl --user enable --now pigeons.service
+```
+
+On Linux without systemd, such as Alpine or most containers, every command
+that changes or controls the service fails before it changes anything. The
+error says to run the binary with the service manager in use.
+A user service also needs the user's systemd instance, and a shell from `su` or
+`sudo` cannot reach it. NixOS declares its system services in its
+configuration, so a system install fails there too, and `install --manual`
+prints the unit for it. `Daemon::check_reachable` lets an app check first.
 
 ## What goes where
 
@@ -105,35 +166,36 @@ See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 | user data | `$XDG_DATA_HOME/<name>` or `~/.local/share/<name>` | `~/Library/Application Support/<name>` | `%LOCALAPPDATA%\<name>` |
 | user log | journal | `~/Library/Logs/<name>.log` | `%LOCALAPPDATA%\<name>\<name>.log` |
 
-The data directory is the service's working directory. Changing a system
-service needs root, or administrator rights on Windows. A user service on Linux
-and macOS refuses to be managed as root. Uninstalling keeps the data directory
-unless it purges.
+The data directory is the service's working directory. systemd creates the
+system one with `StateDirectory=` when it starts the service. Changing a system
+service needs root, or administrator rights on Windows. Root cannot manage a
+user service on Linux and macOS. Uninstalling keeps the data directory unless
+it purges.
 
 A system install refuses a binary directory that a user other than root can
 change, such as `/usr/local/bin` on an Intel Mac with Homebrew, because root
 would run whatever that user puts there. On Windows only administrators and
 the service may change the system data directory. Every local user can read
-the data directory, the service definition with its arguments and
-environment, and the log, so keep secrets in files only the service can read.
+the data directory, the log, and the service definition with its arguments and
+environment. Keep secrets in files only the service can read.
 
 A Windows user daemon starts at sign-in from the registry's Run key. Windows
-opens a console window for it, so the daemon starts a hidden copy of itself
-and exits, so the window shows briefly. On Windows 11 24H2 and later, an
+opens a console window for it. The daemon then starts a hidden copy of itself
+and exits, so the window shows only briefly. On Windows 11 24H2 and later, an
 app avoids that by setting the `detached` [console allocation policy] in its
 manifest.
 
-On Windows, `Daemon::windows_firewall(true)` adds firewall rules that allow the
-system service's UDP traffic in and out, as direct iroh connections need,
-and HTTPS out, for relays.
+On Windows, `Daemon::windows_firewall(true)` adds firewall rules for the system
+service. They allow UDP in and out, as direct iroh connections need, and HTTPS
+out, for relays.
 
 `Daemon::after("sshd")` starts the system service after another one. systemd
-orders the unit after it, and on Windows the service depends on it if it is
-installed. launchd has no order.
+orders the unit after sshd, and on Windows the service depends on sshd if sshd
+is installed. launchd has no order.
 
 `Daemon::sandbox(true)` runs the Linux system service in a systemd sandbox. It
-still runs as root, but may only write its data directory, sees no home
-directories, and keeps no capabilities but binding low ports. A daemon that
+still runs as root, but it may only write its data directory. It also sees no
+home directories, and keeps no capabilities but binding low ports. A daemon that
 reads files in `/root` or `/home` must not enable it.
 
 [console allocation policy]: https://learn.microsoft.com/en-us/windows/console/console-allocation-policy

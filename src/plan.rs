@@ -7,6 +7,7 @@ use std::{
 };
 
 use n0_error::e;
+use tracing::info;
 
 use crate::{
     Daemon, Error, Layout, RunState, Scope, binary,
@@ -15,6 +16,7 @@ use crate::{
     manager::{ServiceManager, ServiceStep},
     platform, privilege,
     record::Record,
+    script::Shell,
     status,
 };
 
@@ -43,13 +45,6 @@ pub enum Step {
         /// What the file holds.
         contents: String,
     },
-    /// Records the installed version and arguments, for `status` and updates.
-    WriteRecord {
-        /// The file holding the record.
-        path: PathBuf,
-        /// What the file holds.
-        contents: String,
-    },
     /// Registers the service to start at boot or login.
     Register,
     /// Allows the binary through Windows Firewall.
@@ -70,7 +65,7 @@ pub enum Step {
         /// The binary.
         path: PathBuf,
     },
-    /// Removes the record of the installed version and arguments.
+    /// Removes the record of the version and arguments the service started with.
     RemoveRecord {
         /// The file holding the record.
         path: PathBuf,
@@ -119,12 +114,7 @@ impl Plan {
     /// Returns the plan that installs the running binary as the target's daemon.
     pub(crate) fn install(target: Target<'_>) -> Result<Self, Error> {
         let (daemon, manager) = (target.daemon, target.manager);
-        let source = env::current_exe().map_err(|source| {
-            e!(Error::Os {
-                action: "find the running binary",
-                source
-            })
-        })?;
+        let source = current_exe()?;
         #[cfg(unix)]
         if target.scope == Scope::System
             && let Some(dir) = target.layout.binary.parent()
@@ -143,7 +133,9 @@ impl Plan {
                 to: target.layout.binary.clone(),
             });
         }
-        if manager.has_data_dir_permissions(&target) || !target.layout.data_dir.is_dir() {
+        if manager.has_data_dir_permissions(&target)
+            || (!manager.creates_data_dir(&target) && !target.layout.data_dir.is_dir())
+        {
             steps.push(Step::CreateDataDir {
                 path: target.layout.data_dir.clone(),
             });
@@ -156,14 +148,6 @@ impl Plan {
                 contents,
             });
         }
-        let record = Record {
-            version: daemon.version.clone(),
-            args: daemon.args.clone(),
-        };
-        steps.push(Step::WriteRecord {
-            path: target.record_file(),
-            contents: record.encode(),
-        });
         if manager.has_register_step() {
             steps.push(Step::Register);
         }
@@ -174,12 +158,12 @@ impl Plan {
 
         let mut notes = manager.install_notes(&target);
         if let Some(installed) = target.record()
-            && installed.args != record.args
+            && installed.args != daemon.args
         {
             notes.push(format!(
                 "The service's arguments change from {} to {}.",
                 args_text(&installed.args),
-                args_text(&record.args)
+                args_text(&daemon.args)
             ));
         }
         if let Some(dir) = target.layout.binary.parent()
@@ -191,6 +175,103 @@ impl Plan {
                 daemon.name
             ));
         }
+        let action = if status::is_installed(state, Some(&target.layout)) {
+            Action::Update
+        } else {
+            Action::Install
+        };
+        Ok(Self::new(target, action, steps, notes))
+    }
+
+    /// Returns the plan for the user to install the target's daemon by hand.
+    ///
+    /// [`Daemon::manual_install_plan`] describes the plan.
+    pub(crate) fn manual_install(
+        mut target: Target<'_>,
+        binary: Option<&Path>,
+    ) -> Result<Self, Error> {
+        let manager = target.manager;
+        let current = current_exe()?;
+        let (binary, source) = match binary {
+            Some(binary) => {
+                let binary = std::path::absolute(binary).map_err(|source| {
+                    e!(Error::Io {
+                        action: "find",
+                        path: binary.to_path_buf(),
+                        source
+                    })
+                })?;
+                #[cfg(unix)]
+                if target.scope == Scope::System
+                    && let Some(dir) = binary.parent()
+                {
+                    files::check_root_only(dir)?;
+                }
+                (binary, None)
+            }
+            None if target.scope == Scope::User
+                || is_protected(&current, &target.layout.binary) =>
+            {
+                (current, None)
+            }
+            None => {
+                #[cfg(unix)]
+                if let Some(dir) = target.layout.binary.parent() {
+                    files::check_root_only(dir)?;
+                }
+                (target.layout.binary.clone(), Some(current))
+            }
+        };
+        target.layout.binary.clone_from(&binary);
+        let state = manager.state(&target);
+        let mut steps = Vec::new();
+        if manager.has_stop_before_update() && state.is_known_installed() {
+            steps.push(Step::Stop);
+        }
+        let mut notes = Vec::new();
+        match source {
+            Some(from) => {
+                let admins = if cfg!(windows) {
+                    "administrators"
+                } else {
+                    "root"
+                };
+                notes.push(format!(
+                    "The system service runs a copy of the binary, so that only {admins} can \
+                     change what it runs. Pass --binary with a path only {admins} can change to \
+                     run another binary."
+                ));
+                steps.push(Step::CopyBinary {
+                    from,
+                    to: binary.clone(),
+                });
+            }
+            None => notes.push(format!(
+                "The service runs {}. Pass --binary to run another binary.",
+                binary.display()
+            )),
+        }
+        if !manager.creates_data_dir(&target) {
+            steps.push(Step::CreateDataDir {
+                path: target.layout.data_dir.clone(),
+            });
+        }
+        if let (Some(path), Some(contents)) =
+            (&target.layout.definition, manager.definition(&target)?)
+        {
+            steps.push(Step::WriteDefinition {
+                path: path.clone(),
+                contents,
+            });
+        }
+        if manager.has_register_step() {
+            steps.push(Step::Register);
+        }
+        if manager.has_firewall_rules(&target) {
+            steps.push(Step::AddFirewallRules);
+        }
+        steps.push(Step::Start);
+        notes.extend(manager.install_notes(&target));
         let action = if status::is_installed(state, Some(&target.layout)) {
             Action::Update
         } else {
@@ -223,7 +304,7 @@ impl Plan {
             }
         } else if state == RunState::Unknown {
             notes.push(format!(
-                "The service manager cannot be asked, so {} may stay registered.",
+                "The service manager does not answer, so {} may stay registered.",
                 daemon.name
             ));
         }
@@ -257,7 +338,7 @@ impl Plan {
                     steps.push(Step::RemoveRecord { path: record_file });
                 }
                 notes.push(format!(
-                    "The data in {} is kept. Remove it yourself to delete it.",
+                    "The data in {} is kept. Remove the directory yourself if you do not need it.",
                     data_dir.display()
                 ));
             }
@@ -280,21 +361,25 @@ impl Plan {
     }
 
     /// Returns the steps in the order they run.
+    #[must_use]
     pub fn steps(&self) -> &[Step] {
         &self.steps
     }
 
     /// Returns what the user should know beyond the steps.
+    #[must_use]
     pub fn notes(&self) -> &[String] {
         &self.notes
     }
 
     /// Returns the scope the plan changes.
+    #[must_use]
     pub fn scope(&self) -> Scope {
         self.scope
     }
 
     /// Returns the layout of the daemon's files in the plan's scope.
+    #[must_use]
     pub fn layout(&self) -> &Layout {
         &self.layout
     }
@@ -303,15 +388,54 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// With [`Error::NotPrivileged`], whose message says how to run the
-    /// command again with the right rights.
+    /// With [`Error::NotPrivileged`] if the rights are missing. Its message says
+    /// how to run the command again with them.
     pub fn check_privileges(&self) -> Result<(), Error> {
         privilege::check(self.scope)
     }
 
     /// Returns whether the plan installs, updates or removes the daemon.
+    #[must_use]
     pub fn action(&self) -> Action {
         self.action
+    }
+
+    /// Returns the service definition the plan writes, such as a systemd unit.
+    #[must_use]
+    pub fn definition(&self) -> Option<&str> {
+        self.steps.iter().find_map(|step| match step {
+            Step::WriteDefinition { contents, .. } => Some(contents.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Returns the steps as commands for the user to run by hand.
+    ///
+    /// The commands are for sh on Unix, with sudo for the system scope, and for
+    /// PowerShell on Windows. Comments name each step and the plan's notes.
+    #[must_use]
+    pub fn script(&self) -> String {
+        let shell = Shell::new(self.scope);
+        let target = self.target();
+        let mut lines = vec![
+            shell.comment(&format!("This script {}.", self.summary())),
+            shell.comment("Nothing has run yet. Read the commands, then run them yourself."),
+        ];
+        if let Some(text) = shell.where_to_run(self.scope) {
+            lines.push(shell.comment(text));
+        }
+        for (number, step) in self.steps.iter().enumerate() {
+            lines.push(String::new());
+            let text = step_text(step, &target);
+            lines.push(shell.comment(&format!("{}. {text}", number + 1)));
+            lines.extend(step_commands(step, &target, shell));
+        }
+        for note in &self.notes {
+            lines.push(String::new());
+            lines.push(shell.comment(&format!("Note: {note}")));
+        }
+        lines.push(String::new());
+        lines.join("\n")
     }
 
     /// Runs the steps in order, and stops at the first that fails.
@@ -323,8 +447,9 @@ impl Plan {
         self.apply_with(|_, _| {})
     }
 
-    /// Runs the steps in order like [`Plan::apply`], and before each calls `before_step` with
-    /// its index and text.
+    /// Runs the steps in order like [`Plan::apply`], and calls `before_step` before each.
+    ///
+    /// `before_step` gets the index and the text of the step.
     ///
     /// # Errors
     ///
@@ -334,7 +459,7 @@ impl Plan {
         let target = self.target();
         for (index, step) in self.steps.iter().enumerate() {
             let text = step_text(step, &target);
-            tracing::info!("{text}");
+            info!(step = %text, "applying a plan step");
             before_step(index, &text);
             run_step(step, &target)?;
         }
@@ -351,8 +476,8 @@ impl Plan {
         }
     }
 
-    /// Returns the steps and notes as text for the user.
-    fn text(&self) -> String {
+    /// Returns what the plan does, as in "installs pigeons 0.3.0 as a user service".
+    fn summary(&self) -> String {
         let name = &self.daemon.name;
         let scope = self.scope;
         let new = self.daemon.version.as_deref();
@@ -360,36 +485,41 @@ impl Plan {
             .installed
             .as_ref()
             .and_then(|record| record.version.as_deref());
-        let mut text = match (self.action, old, new) {
+        match (self.action, old, new) {
             (Action::Install, _, Some(new)) => {
-                format!("This installs {name} {new} as a {scope} service:\n\n")
+                format!("installs {name} {new} as a {scope} service")
             }
-            (Action::Install, _, None) => format!("This installs {name} as a {scope} service:\n\n"),
+            (Action::Install, _, None) => format!("installs {name} as a {scope} service"),
             (Action::Update, Some(old), Some(new)) if old == new => {
-                format!("This reinstalls the {scope} service {name} {new}:\n\n")
+                format!("reinstalls the {scope} service {name} {new}")
             }
             (Action::Update, Some(old), Some(new)) => {
-                format!("This updates the {scope} service {name} from {old} to {new}:\n\n")
+                format!("updates the {scope} service {name} from {old} to {new}")
             }
             (Action::Update, None, Some(new)) => {
-                format!("This updates the {scope} service {name} to {new}:\n\n")
+                format!("updates the {scope} service {name} to {new}")
             }
-            (Action::Update, _, None) => format!("This updates the {scope} service {name}:\n\n"),
+            (Action::Update, _, None) => format!("updates the {scope} service {name}"),
             (Action::Uninstall, Some(old), _) => {
-                format!("This removes the {scope} service {name} {old}:\n\n")
+                format!("removes the {scope} service {name} {old}")
             }
-            (Action::Uninstall, None, _) => {
-                format!("This removes the {scope} service {name}:\n\n")
-            }
-        };
+            (Action::Uninstall, None, _) => format!("removes the {scope} service {name}"),
+        }
+    }
+
+    /// Returns the steps and notes as text for the user.
+    fn text(&self) -> String {
         let target = self.target();
-        for (number, step) in self.steps.iter().enumerate() {
-            text.push_str(&format!("  {}. {}\n", number + 1, step_text(step, &target)));
-        }
-        for note in &self.notes {
-            text.push_str(&format!("\nNote: {note}\n"));
-        }
-        text
+        let steps = self
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(index, step)| format!("  {}. {}\n", index + 1, step_text(step, &target)));
+        let notes = self.notes.iter().map(|note| format!("\nNote: {note}\n"));
+        std::iter::once(format!("This {}:\n\n", self.summary()))
+            .chain(steps)
+            .chain(notes)
+            .collect()
     }
 }
 
@@ -409,13 +539,6 @@ fn step_text(step: &Step, target: &Target<'_>) -> String {
             path.display(),
             target.command_text()
         ),
-        Step::WriteRecord { path, .. } => match &target.daemon.version {
-            Some(version) => format!(
-                "Record version {version} and the arguments in {}",
-                path.display()
-            ),
-            None => format!("Record the arguments in {}", path.display()),
-        },
         Step::Register => manager.step_text(ServiceStep::Register, target),
         Step::AddFirewallRules => manager.step_text(ServiceStep::AddFirewallRules, target),
         Step::Start => manager.step_text(ServiceStep::Start, target),
@@ -437,6 +560,36 @@ fn step_text(step: &Step, target: &Target<'_>) -> String {
     }
 }
 
+/// Returns the commands of a step, for the user to run by hand.
+fn step_commands(step: &Step, target: &Target<'_>, shell: Shell) -> Vec<String> {
+    let manager = target.manager;
+    match step {
+        Step::Stop => manager.step_commands(ServiceStep::Stop, target, shell),
+        Step::CopyBinary { from, to } => shell.copy_binary(from, to),
+        Step::CreateDataDir { path } => manager.create_data_dir_commands(target, path, shell),
+        Step::WriteDefinition { path, contents } => shell.write_file(path, contents),
+        Step::Register => manager.step_commands(ServiceStep::Register, target, shell),
+        Step::AddFirewallRules => {
+            manager.step_commands(ServiceStep::AddFirewallRules, target, shell)
+        }
+        Step::Start => manager.step_commands(ServiceStep::Start, target, shell),
+        Step::Unregister => manager.step_commands(ServiceStep::Unregister, target, shell),
+        Step::RemoveFirewallRules => {
+            manager.step_commands(ServiceStep::RemoveFirewallRules, target, shell)
+        }
+        Step::RemoveDefinition { path } => manager.remove_definition_commands(target, path, shell),
+        Step::RemoveBinary { path } | Step::RemoveRecord { path } => vec![shell.remove_file(path)],
+        Step::RemoveLog { path } => {
+            let previous = platform::previous_log(path);
+            std::iter::once(path.as_path())
+                .chain(previous.exists().then_some(previous.as_path()))
+                .map(|path| shell.remove_file(path))
+                .collect()
+        }
+        Step::RemoveDataDir { path } => vec![shell.remove_dir_all(path)],
+    }
+}
+
 /// Runs a step.
 fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
     let manager = target.manager;
@@ -445,7 +598,6 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
         Step::CopyBinary { from, to } => binary::install(from, to),
         Step::CreateDataDir { path } => manager.create_data_dir(target, path),
         Step::WriteDefinition { path, contents } => files::write_file(path, contents),
-        Step::WriteRecord { path, contents } => files::write_file(path, contents),
         Step::Register => manager.register(target),
         Step::AddFirewallRules => manager.add_firewall_rules(target),
         // A restart also replaces an old process that the plan could not stop,
@@ -461,6 +613,34 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
             files::remove_file(&platform::previous_log(path))
         }
         Step::RemoveDataDir { path } => files::remove_dir_all(path),
+    }
+}
+
+/// Returns the path of the running binary.
+fn current_exe() -> Result<PathBuf, Error> {
+    env::current_exe().map_err(|source| {
+        e!(Error::Os {
+            action: "find the running binary",
+            source
+        })
+    })
+}
+
+/// Returns whether only root or administrators can replace `binary`.
+///
+/// A system service may then run the binary where it is. On Windows that
+/// holds for the binary in the layout's place, `installed`.
+fn is_protected(binary: &Path, installed: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        let _ = installed;
+        binary
+            .parent()
+            .is_some_and(|dir| files::check_root_only(dir).is_ok())
+    }
+    #[cfg(not(unix))]
+    {
+        binary::is_same(binary, installed)
     }
 }
 
@@ -523,6 +703,15 @@ mod tests {
             step.text()
         }
 
+        fn step_commands(
+            &self,
+            step: ServiceStep,
+            _target: &Target<'_>,
+            _shell: Shell,
+        ) -> Vec<String> {
+            vec![format!("fake {step:?}")]
+        }
+
         fn register(&self, _target: &Target<'_>) -> Result<(), Error> {
             Ok(())
         }
@@ -563,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn install_over_a_running_service_stops_it_and_records_the_version() {
+    fn install_over_a_running_service_stops_it_first() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello").version("1.2.0");
         let target = setup_target(&daemon, dir.path(), RunState::Running);
@@ -586,10 +775,6 @@ mod tests {
                     path: dir.path().join("hello.service"),
                     contents: "definition".into(),
                 },
-                Step::WriteRecord {
-                    path: layout.data_dir.join("hello.installed"),
-                    contents: "version=1.2.0\n".into(),
-                },
                 Step::Register,
                 Step::Start,
             ]
@@ -601,9 +786,33 @@ mod tests {
     }
 
     #[test]
+    fn install_names_the_version_the_service_started_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello").version("1.3.0");
+        let recording = daemon.clone().start_record(true);
+        let target = setup_target(&daemon, dir.path(), RunState::Running);
+        fs::create_dir(&target.layout.data_dir).unwrap();
+        fs::write(target.record_file(), "version=1.2.0\n").unwrap();
+
+        let plain = Plan::install(target).unwrap().to_string();
+        let named = Plan::install(setup_target(&recording, dir.path(), RunState::Running))
+            .unwrap()
+            .to_string();
+
+        assert!(
+            plain.contains("updates the user service hello to 1.3.0"),
+            "{plain}"
+        );
+        assert!(
+            named.contains("updates the user service hello from 1.2.0 to 1.3.0"),
+            "{named}"
+        );
+    }
+
+    #[test]
     fn install_notes_arguments_that_change() {
         let dir = tempfile::tempdir().unwrap();
-        let daemon = Daemon::new("hello").arg("run");
+        let daemon = Daemon::new("hello").arg("run").start_record(true);
         let target = setup_target(&daemon, dir.path(), RunState::Stopped);
         fs::create_dir(&target.layout.data_dir).unwrap();
         fs::write(target.record_file(), "arg=run\narg=--port\narg=2 2\n").unwrap();
@@ -631,6 +840,118 @@ mod tests {
             Some(Step::CopyBinary { .. })
         ));
         assert!(!plan.steps().contains(&Step::Stop));
+    }
+
+    #[test]
+    fn manual_install_runs_this_binary_where_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
+        let data_dir = target.layout.data_dir.clone();
+        let current = env::current_exe().unwrap();
+
+        let plan = Plan::manual_install(target, None).unwrap();
+
+        assert_eq!(
+            plan.steps(),
+            [
+                Step::CreateDataDir { path: data_dir },
+                Step::WriteDefinition {
+                    path: dir.path().join("hello.service"),
+                    contents: "definition".into(),
+                },
+                Step::Register,
+                Step::Start,
+            ]
+        );
+        assert_eq!(plan.layout().binary, current);
+        assert_eq!(plan.definition(), Some("definition"));
+        assert_eq!(plan.action(), Action::Install);
+    }
+
+    #[test]
+    fn manual_install_runs_the_given_binary_and_stops_an_installed_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let binary = dir.path().join("elsewhere").join("hello");
+
+        let plan = Plan::manual_install(
+            setup_target(&daemon, dir.path(), RunState::Running),
+            Some(&binary),
+        )
+        .unwrap();
+
+        assert_eq!(plan.steps().first(), Some(&Step::Stop));
+        assert!(
+            !plan
+                .steps()
+                .iter()
+                .any(|step| matches!(step, Step::CopyBinary { .. }))
+        );
+        assert_eq!(plan.layout().binary, binary);
+        assert_eq!(plan.action(), Action::Update);
+    }
+
+    #[test]
+    fn manual_system_install_copies_a_binary_others_can_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let mut target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
+        target.scope = Scope::System;
+        target.layout.binary = PathBuf::from("/usr/bin/n0-daemon-test-hello");
+
+        let plan = Plan::manual_install(target, None).unwrap();
+
+        assert_eq!(
+            plan.steps().first(),
+            Some(&Step::CopyBinary {
+                from: env::current_exe().unwrap(),
+                to: PathBuf::from("/usr/bin/n0-daemon-test-hello"),
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manual_system_install_refuses_a_given_binary_others_can_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let mut target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
+        target.scope = Scope::System;
+
+        let err = Plan::manual_install(target, Some(&dir.path().join("hello"))).unwrap_err();
+
+        assert!(matches!(err, Error::InsecureDirectory { .. }), "{err}");
+    }
+
+    #[test]
+    fn script_lists_each_step_with_its_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello").version("1.2.0");
+        let target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
+        let data_dir = target.layout.data_dir.to_string_lossy().into_owned();
+        let quoted = Shell::new(Scope::User).quote(&data_dir);
+
+        let script = Plan::manual_install(target, None).unwrap().script();
+
+        assert!(
+            script.starts_with("# This script installs hello 1.2.0 as a user service.\n"),
+            "{script}"
+        );
+        assert!(
+            script.contains("\n# 2. Write the service definition "),
+            "{script}"
+        );
+        assert!(
+            script.contains("\n# 3. Register the service\nfake Register\n"),
+            "{script}"
+        );
+        assert!(script.contains("\n# Note: The service runs "), "{script}");
+        if cfg!(unix) {
+            let create = format!("# 1. Create the data directory {data_dir}\nmkdir -p {quoted}\n");
+            assert!(script.contains(&create), "{script}");
+            assert!(script.contains("<<'EOF'\ndefinition\nEOF\n"), "{script}");
+        }
     }
 
     #[test]

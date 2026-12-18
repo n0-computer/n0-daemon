@@ -25,7 +25,22 @@ pub enum Error {
     /// The platform has no supported service manager.
     #[error("{scope} services are not supported on this platform")]
     Unsupported {
-        /// The scope that was asked for.
+        /// The scope asked for.
+        scope: Scope,
+    },
+    /// The service manager does not run, or this process cannot reach it or change its services.
+    #[error("{hint}")]
+    ManagerUnavailable {
+        /// The reason and what to do instead.
+        hint: String,
+    },
+    /// Services in the scope have no definition file on this platform.
+    #[error(
+        "a {scope} service on this platform has no definition file. install --manual prints the \
+         commands that register it."
+    )]
+    NoDefinition {
+        /// The scope asked for.
         scope: Scope,
     },
     /// The process lacks the rights the scope needs.
@@ -37,11 +52,11 @@ pub enum Error {
     /// A directory the layout needs is unknown, such as the home directory.
     #[error("cannot determine the {what} directory")]
     NoDirectory {
-        /// The directory that is missing.
+        /// The kind of directory, such as "home".
         what: &'static str,
     },
     /// The daemon is installed in both scopes, and the command needs one.
-    #[error("{name} is installed as a system and a user service; pass --system or --user")]
+    #[error("{name} is installed as a system and a user service. Pass --system or --user.")]
     AmbiguousScope {
         /// The daemon's name.
         name: String,
@@ -51,7 +66,7 @@ pub enum Error {
     InsecureDirectory {
         /// The directory.
         path: PathBuf,
-        /// Why it is not safe.
+        /// The reason the directory is not safe.
         reason: &'static str,
     },
     /// Nothing is installed in the scope.
@@ -59,7 +74,7 @@ pub enum Error {
     NotInstalled {
         /// The daemon's name.
         name: String,
-        /// The scope that was asked for.
+        /// The scope asked for.
         scope: Scope,
     },
     /// The daemon already runs in this scope.
@@ -71,7 +86,7 @@ pub enum Error {
     /// A file operation failed.
     #[error("cannot {action} {}", path.display())]
     Io {
-        /// What was being done.
+        /// The failed action.
         action: &'static str,
         /// The file or directory.
         path: PathBuf,
@@ -82,13 +97,13 @@ pub enum Error {
     /// An operating system call that is not about a file failed.
     #[error("cannot {action}")]
     Os {
-        /// What was being done.
+        /// The failed action.
         action: &'static str,
         /// The cause.
         #[error(std_err)]
         source: io::Error,
     },
-    /// A command of the service manager could not be run.
+    /// A command of the service manager did not start.
     #[error("cannot run `{command}`")]
     Spawn {
         /// The command line.
@@ -110,9 +125,9 @@ pub enum Error {
     Timeout {
         /// The daemon's name.
         name: String,
-        /// The state change that was awaited, such as "stop".
+        /// The state change awaited, such as "stop".
         what: &'static str,
-        /// How long was waited.
+        /// The time waited, in seconds.
         seconds: u64,
     },
     /// The user declined the plan.
@@ -121,7 +136,7 @@ pub enum Error {
     /// Confirmation was needed, but standard input is not a terminal.
     #[error("cannot ask for confirmation without a terminal")]
     NoTerminal,
-    /// The launchd property list could not be written.
+    /// A write of the launchd property list failed.
     #[cfg(target_os = "macos")]
     #[error("cannot write the launchd property list")]
     Plist {
@@ -133,7 +148,7 @@ pub enum Error {
     #[cfg(windows)]
     #[error("cannot {action}")]
     Windows {
-        /// What was being done.
+        /// The failed action.
         action: &'static str,
         /// The cause.
         #[error(std_err)]

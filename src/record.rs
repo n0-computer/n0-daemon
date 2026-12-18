@@ -1,19 +1,58 @@
-//! The record of an install, kept in the data directory.
+//! The record of the version and arguments a service last started with.
 
-/// What an install recorded about the service.
+use std::{env, fs, path::PathBuf};
+
+use crate::{Daemon, Error, Layout, files};
+
+/// The version and arguments a service started with, kept in its data directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Record {
-    /// The installed version, if the daemon has one.
+    /// The version, if the daemon has one.
     pub(crate) version: Option<String>,
     /// The arguments the service runs with.
     pub(crate) args: Vec<String>,
 }
 
 impl Record {
+    /// Returns the record of this process, or `None` if an argument holds a control character.
+    pub(crate) fn of_this_process(daemon: &Daemon) -> Option<Self> {
+        let args = env::args_os()
+            .skip(1)
+            .map(|arg| {
+                arg.into_string()
+                    .ok()
+                    .filter(|arg| !arg.chars().any(char::is_control))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            version: daemon.version.clone(),
+            args,
+        })
+    }
+
+    /// Returns the file holding the record of `daemon` in `layout`.
+    pub(crate) fn path(daemon: &Daemon, layout: &Layout) -> PathBuf {
+        layout.data_dir.join(format!("{}.record", daemon.name))
+    }
+
+    /// Reads the record of `daemon` in `layout`, if the daemon keeps one.
+    pub(crate) fn read(daemon: &Daemon, layout: &Layout) -> Option<Self> {
+        if !daemon.start_record {
+            return None;
+        }
+        fs::read_to_string(Self::path(daemon, layout))
+            .ok()
+            .map(|text| Self::decode(&text))
+    }
+
+    /// Writes the record of `daemon` in `layout`.
+    pub(crate) fn write(&self, daemon: &Daemon, layout: &Layout) -> Result<(), Error> {
+        files::write_file(&Self::path(daemon, layout), &self.encode())
+    }
+
     /// Encodes the record as `version=` and `arg=` lines.
     ///
-    /// The daemon's validation rejects control characters, so a value never
-    /// spans lines.
+    /// A record holds no control characters, so a value never spans lines.
     pub(crate) fn encode(&self) -> String {
         let version = self
             .version
@@ -23,10 +62,14 @@ impl Record {
         version.chain(args).collect()
     }
 
-    /// Decodes a record, and skips the lines it does not know.
+    /// Decodes a record, and skips unknown lines and lines with control characters.
     pub(crate) fn decode(text: &str) -> Self {
         let mut record = Record::default();
         for line in text.lines() {
+            // The service writes the record, and the user's terminal shows it.
+            if line.chars().any(char::is_control) {
+                continue;
+            }
             match line.split_once('=') {
                 Some(("version", version)) if !version.is_empty() => {
                     record.version = Some(version.to_string());
@@ -58,8 +101,8 @@ mod tests {
     }
 
     #[test]
-    fn decode_skips_unknown_lines() {
-        let record = Record::decode("format=2\nversion=1.0\nflag\narg=run\n");
+    fn decode_skips_unknown_lines_and_control_characters() {
+        let record = Record::decode("format=2\nversion=1.0\nflag\narg=run\narg=\x1b[2J\n");
 
         assert_eq!(record.version.as_deref(), Some("1.0"));
         assert_eq!(record.args, ["run"]);

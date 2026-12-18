@@ -2,7 +2,9 @@
 
 use std::{fmt, path::Path};
 
-use crate::{Error, RunState, Scope, daemon::Target, files, platform, status::Observation};
+use crate::{
+    Error, RunState, Scope, daemon::Target, files, platform, script::Shell, status::Observation,
+};
 
 /// A step that only the service manager can run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,13 +39,33 @@ pub(crate) trait ServiceManager: fmt::Debug {
     /// Returns the contents of the service definition file, or `None` without one.
     fn definition(&self, target: &Target<'_>) -> Result<Option<String>, Error>;
 
+    /// Checks that the service manager runs, and that this process can reach it.
+    fn check_reachable(&self, _target: &Target<'_>) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// Checks that this process can install the service into the manager, or remove it.
+    fn check_installable(&self, target: &Target<'_>) -> Result<(), Error> {
+        self.check_reachable(target)
+    }
+
     /// Returns whether plans register and unregister the service in steps of their own.
     fn has_register_step(&self) -> bool;
+
+    /// Returns whether a plan done by hand stops an installed service before it replaces it.
+    fn has_stop_before_update(&self) -> bool {
+        true
+    }
 
     /// Returns whether only administrators and the service may change the data directory.
     ///
     /// Install plans then create the directory even if it exists, to set its permissions.
     fn has_data_dir_permissions(&self, _target: &Target<'_>) -> bool {
+        false
+    }
+
+    /// Returns whether the service manager creates the data directory when it starts the service.
+    fn creates_data_dir(&self, _target: &Target<'_>) -> bool {
         false
     }
 
@@ -60,14 +82,37 @@ pub(crate) trait ServiceManager: fmt::Debug {
     /// Returns the text for a step in this manager's terms.
     fn step_text(&self, step: ServiceStep, target: &Target<'_>) -> String;
 
+    /// Returns the commands of a step, for the user to run by hand.
+    fn step_commands(&self, step: ServiceStep, target: &Target<'_>, shell: Shell) -> Vec<String>;
+
     /// Creates the data directory.
     fn create_data_dir(&self, _target: &Target<'_>, path: &Path) -> Result<(), Error> {
         files::create_dir(path)
     }
 
+    /// Returns the commands creating the data directory, for the user to run by hand.
+    fn create_data_dir_commands(
+        &self,
+        _target: &Target<'_>,
+        path: &Path,
+        shell: Shell,
+    ) -> Vec<String> {
+        vec![shell.make_dir(path)]
+    }
+
     /// Removes the service definition file.
     fn remove_definition(&self, _target: &Target<'_>, path: &Path) -> Result<(), Error> {
         files::remove_file(path)
+    }
+
+    /// Returns the commands removing the service definition file, for the user to run by hand.
+    fn remove_definition_commands(
+        &self,
+        _target: &Target<'_>,
+        path: &Path,
+        shell: Shell,
+    ) -> Vec<String> {
+        vec![shell.remove_file(path)]
     }
 
     /// Registers the service to start at boot or login.
@@ -103,8 +148,10 @@ pub(crate) trait ServiceManager: fmt::Debug {
         self.observe(target).state
     }
 
-    /// Writes the service's log to standard output, from its last `lines` lines if set, and
-    /// with `follow` keeps writing new lines.
+    /// Writes the service's log to standard output.
+    ///
+    /// With `lines`, it starts at the last lines. With `follow`, it keeps
+    /// writing new lines.
     fn print_logs(
         &self,
         target: &Target<'_>,

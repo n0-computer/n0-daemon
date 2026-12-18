@@ -1,0 +1,288 @@
+//! Commands for the user to run, for a plan done by hand.
+
+use std::path::Path;
+
+use crate::{Scope, privilege};
+
+/// Characters a PowerShell argument may hold without quotes.
+const POWERSHELL_PLAIN: &str = "-_./\\:=";
+
+/// The shell a plan's commands are written for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shell {
+    /// A POSIX shell, with `sudo` before each command when `is_sudo` is set.
+    Sh {
+        /// Whether commands need sudo.
+        is_sudo: bool,
+    },
+    /// Windows PowerShell.
+    PowerShell,
+}
+
+impl Shell {
+    /// Returns the shell of this platform for commands in `scope`.
+    ///
+    /// Commands for the system scope get sudo on Unix, unless this process runs as root.
+    pub(crate) fn new(scope: Scope) -> Self {
+        if cfg!(windows) {
+            Shell::PowerShell
+        } else {
+            Shell::Sh {
+                is_sudo: scope == Scope::System && !privilege::is_elevated(),
+            }
+        }
+    }
+
+    /// Returns where to run the commands, if the commands do not say.
+    pub(crate) fn where_to_run(self, scope: Scope) -> Option<&'static str> {
+        match (self, scope) {
+            (Shell::Sh { .. }, _) => None,
+            (Shell::PowerShell, Scope::System) => {
+                Some("Run the commands in PowerShell opened with \"Run as administrator\".")
+            }
+            (Shell::PowerShell, Scope::User) => Some("Run the commands in PowerShell."),
+        }
+    }
+
+    /// Returns `text` as a comment.
+    #[allow(
+        clippy::unused_self,
+        reason = "sh and PowerShell share the comment syntax"
+    )]
+    pub(crate) fn comment(self, text: &str) -> String {
+        format!("# {text}")
+    }
+
+    /// Returns `word` quoted where it needs quotes.
+    pub(crate) fn quote(self, word: &str) -> String {
+        match self {
+            Shell::Sh { .. } => shell_escape::unix::escape(word.into()).into_owned(),
+            Shell::PowerShell => {
+                let is_plain = !word.is_empty()
+                    && word
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || POWERSHELL_PLAIN.contains(c));
+                if is_plain {
+                    word.to_string()
+                } else {
+                    literal(word)
+                }
+            }
+        }
+    }
+
+    /// Returns the command line of `program` and `args`, with sudo if the shell needs it.
+    pub(crate) fn command<'a>(
+        self,
+        program: &str,
+        args: impl IntoIterator<Item = &'a str>,
+    ) -> String {
+        let mut line = match self {
+            Shell::Sh { is_sudo: true } => format!("sudo {program}"),
+            Shell::Sh { is_sudo: false } | Shell::PowerShell => program.to_string(),
+        };
+        for arg in args {
+            line.push(' ');
+            line.push_str(&self.quote(arg));
+        }
+        line
+    }
+
+    /// Returns the command creating the directory `path` and its parents.
+    pub(crate) fn make_dir(self, path: &Path) -> String {
+        let path = path.to_string_lossy();
+        match self {
+            Shell::Sh { .. } => self.command("mkdir", ["-p", &path]),
+            Shell::PowerShell => format!(
+                "New-Item -ItemType Directory -Force -Path {} | Out-Null",
+                self.quote(&path)
+            ),
+        }
+    }
+
+    /// Returns the commands copying the executable `from` to `to`.
+    pub(crate) fn copy_binary(self, from: &Path, to: &Path) -> Vec<String> {
+        let mut commands = self.parent_dir(to);
+        let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
+        commands.push(match self {
+            Shell::Sh { .. } => self.command("install", ["-m", "0755", &from, &to]),
+            Shell::PowerShell => format!(
+                "Copy-Item -Force -Path {} -Destination {}",
+                self.quote(&from),
+                self.quote(&to)
+            ),
+        });
+        commands
+    }
+
+    /// Returns the commands writing `contents` to the file `path`.
+    pub(crate) fn write_file(self, path: &Path, contents: &str) -> Vec<String> {
+        let mut commands = self.parent_dir(path);
+        let quoted = self.quote(&path.to_string_lossy());
+        let contents = if contents.ends_with('\n') {
+            contents.to_string()
+        } else {
+            format!("{contents}\n")
+        };
+        commands.push(match self {
+            Shell::Sh { is_sudo } => {
+                let delimiter = heredoc_delimiter(&contents);
+                let writer = if is_sudo {
+                    format!("sudo tee {quoted} > /dev/null")
+                } else {
+                    format!("cat > {quoted}")
+                };
+                format!("{writer} <<'{delimiter}'\n{contents}{delimiter}")
+            }
+            // A here-string ends at a line starting with `'@`, and drops the newline before it.
+            Shell::PowerShell => {
+                format!("[IO.File]::WriteAllText({quoted}, @'\n{contents}\n'@)")
+            }
+        });
+        commands
+    }
+
+    /// Returns the command removing the file `path`, if it exists.
+    pub(crate) fn remove_file(self, path: &Path) -> String {
+        let path = path.to_string_lossy();
+        match self {
+            Shell::Sh { .. } => self.command("rm", ["-f", &path]),
+            Shell::PowerShell => format!(
+                "Remove-Item -Force -ErrorAction SilentlyContinue -Path {}",
+                self.quote(&path)
+            ),
+        }
+    }
+
+    /// Returns the command removing the directory `path` and everything in it.
+    pub(crate) fn remove_dir_all(self, path: &Path) -> String {
+        let path = path.to_string_lossy();
+        match self {
+            Shell::Sh { .. } => self.command("rm", ["-rf", &path]),
+            Shell::PowerShell => format!(
+                "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -Path {}",
+                self.quote(&path)
+            ),
+        }
+    }
+
+    /// Returns the command creating the directory of `path`, if it is missing.
+    fn parent_dir(self, path: &Path) -> Vec<String> {
+        match path.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() && !dir.is_dir() => vec![self.make_dir(dir)],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Quotes `text` as a PowerShell string literal.
+///
+/// PowerShell also ends a literal at the typographic single quotes, so this
+/// doubles them as well.
+pub(crate) fn literal(text: &str) -> String {
+    let mut quoted = String::from("'");
+    for c in text.chars() {
+        if matches!(c, '\'' | '\u{2018}'..='\u{201B}') {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    quoted.push('\'');
+    quoted
+}
+
+/// Returns a here-document delimiter unlike every line of `contents`.
+fn heredoc_delimiter(contents: &str) -> String {
+    let mut delimiter = String::from("EOF");
+    while contents.lines().any(|line| line == delimiter) {
+        delimiter.push('_');
+    }
+    delimiter
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    #[test]
+    fn sh_commands_quote_words_and_add_sudo() {
+        let user = Shell::Sh { is_sudo: false };
+        let system = Shell::Sh { is_sudo: true };
+
+        assert_eq!(
+            user.command("systemctl", ["--user", "enable", "a b.service"]),
+            "systemctl --user enable 'a b.service'"
+        );
+        assert_eq!(
+            system.make_dir(Path::new("/Library/Application Support/x")),
+            "sudo mkdir -p '/Library/Application Support/x'"
+        );
+    }
+
+    #[test]
+    fn sh_writes_a_file_through_a_here_document() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let path = dir.join("unit.service");
+
+        let quoted = Shell::Sh { is_sudo: false }.quote(&path.to_string_lossy());
+
+        let user = Shell::Sh { is_sudo: false }.write_file(&path, "[Unit]\nEOF\n");
+        let system = Shell::Sh { is_sudo: true }.write_file(&path, "a");
+
+        assert_eq!(
+            user,
+            [format!("cat > {quoted} <<'EOF_'\n[Unit]\nEOF\nEOF_")]
+        );
+        assert_eq!(
+            system,
+            [format!("sudo tee {quoted} > /dev/null <<'EOF'\na\nEOF")]
+        );
+    }
+
+    #[test]
+    fn sh_write_file_makes_the_parent_directory_first() {
+        let path = Path::new("/nonexistent-n0-daemon-test/unit.service");
+
+        let commands = Shell::Sh { is_sudo: false }.write_file(path, "a\n");
+
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[0], "mkdir -p /nonexistent-n0-daemon-test");
+    }
+
+    #[test]
+    fn powershell_quotes_only_what_needs_it() {
+        let shell = Shell::PowerShell;
+
+        assert_eq!(
+            shell.command(
+                "sc.exe",
+                ["config", "pigeons", "obj=", r"NT SERVICE\pigeons"]
+            ),
+            r"sc.exe config pigeons obj= 'NT SERVICE\pigeons'"
+        );
+        assert_eq!(
+            shell.quote(r"C:\ProgramData\pigeons"),
+            r"C:\ProgramData\pigeons"
+        );
+        assert_eq!(shell.quote("*S-1-5-18:(OI)(CI)F"), "'*S-1-5-18:(OI)(CI)F'");
+        assert_eq!(shell.quote("it's"), "'it''s'");
+        assert_eq!(shell.quote(""), "''");
+    }
+
+    #[test]
+    fn powershell_writes_a_file_through_a_here_string() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("record");
+
+        let commands = Shell::PowerShell.write_file(&path, "version=1\n");
+
+        assert_eq!(
+            commands,
+            [format!(
+                "[IO.File]::WriteAllText({}, @'\nversion=1\n\n'@)",
+                Shell::PowerShell.quote(&path.to_string_lossy())
+            )]
+        );
+    }
+}

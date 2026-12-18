@@ -1,18 +1,46 @@
 //! Running the command again with the rights a system service needs.
 
+#[cfg(any(unix, windows))]
+use std::io;
+#[cfg(unix)]
+use std::process::Command;
 use std::{env, ffi::OsString};
+#[cfg(windows)]
+use std::{
+    fs::File,
+    io::Write as _,
+    mem,
+    os::windows::{
+        fs::{MetadataExt as _, OpenOptionsExt as _},
+        io::IntoRawHandle as _,
+    },
+    path::Path,
+};
 
 use n0_error::e;
+#[cfg(windows)]
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, WAIT_FAILED, WAIT_OBJECT_0},
+    Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT},
+    System::{
+        Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle},
+        Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
+    },
+    UI::{
+        Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
+        WindowsAndMessaging::SW_HIDE,
+    },
+};
 
 use crate::Error;
+#[cfg(windows)]
+use crate::{files, windows::wide};
 
 /// Runs this process's command again as root through sudo, with `extra` arguments appended.
 ///
 /// Returns the copy's exit code, or `None` if sudo is not installed.
 #[cfg(unix)]
 pub(crate) fn rerun(_name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Error> {
-    use std::{io, process::Command};
-
     let mut command = Command::new("sudo");
     command
         .arg("--")
@@ -29,31 +57,13 @@ pub(crate) fn rerun(_name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Er
     }
 }
 
-/// Runs this process's command again elevated, after a UAC prompt, with `extra` arguments and
-/// the path of a file for its output appended.
+/// Runs this process's command again elevated, after a UAC prompt.
 ///
-/// The copy runs without a window and writes to that file, and this process
+/// The copy gets `extra` arguments, and then the path of a file for its
+/// output. It runs without a window and writes to that file, and this process
 /// prints what it writes. Returns the copy's exit code.
 #[cfg(windows)]
 pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Error> {
-    use std::{
-        io::{self, Write as _},
-        mem,
-    };
-
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, WAIT_FAILED, WAIT_OBJECT_0},
-        System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
-        UI::{
-            Shell::{
-                SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
-            },
-            WindowsAndMessaging::SW_HIDE,
-        },
-    };
-
-    use crate::{files, windows::wide};
-
     let exe = current_exe()?;
     let output = env::temp_dir().join(format!("{name}.{}.elevated.log", std::process::id()));
     files::create_new(&output).map_err(files::io_error("create", &output))?;
@@ -68,14 +78,14 @@ pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Err
     let (verb, file, parameters) = (wide("runas"), wide(&exe), wide(&parameters));
     // SAFETY: The structure is plain data, for which zero is a valid value.
     let mut info: SHELLEXECUTEINFOW = unsafe { mem::zeroed() };
-    info.cbSize = mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.cbSize = crate::windows::saturating_u32(mem::size_of::<SHELLEXECUTEINFOW>());
     info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
     info.lpVerb = verb.as_ptr();
     info.lpFile = file.as_ptr();
     info.lpParameters = parameters.as_ptr();
     info.nShow = SW_HIDE;
     // SAFETY: The strings outlive the call, and the structure has its size set.
-    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+    if unsafe { ShellExecuteExW(&raw mut info) } == 0 {
         // SAFETY: GetLastError has no preconditions.
         let code = unsafe { GetLastError() };
         files::remove_file(&output)?;
@@ -84,7 +94,7 @@ pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Err
         }
         return Err(e!(Error::Os {
             action: "run the command as administrator",
-            source: io::Error::from_raw_os_error(code as i32)
+            source: io::Error::from_raw_os_error(code.cast_signed())
         }));
     }
     let process = info.hProcess;
@@ -118,11 +128,11 @@ pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Err
     let mut code = 1u32;
     // SAFETY: The handle is open, and is closed once, here.
     unsafe {
-        GetExitCodeProcess(process, &mut code);
+        GetExitCodeProcess(process, &raw mut code);
         CloseHandle(process);
     }
     files::remove_file(&output)?;
-    Ok(Some(code as i32))
+    Ok(Some(code.cast_signed()))
 }
 
 /// Returns `None`, because this platform has no way to elevate.
@@ -133,23 +143,7 @@ pub(crate) fn rerun(_name: &str, _extra: Vec<OsString>) -> Result<Option<i32>, E
 
 /// Sends standard output and error to the file the command's unelevated original prints.
 #[cfg(windows)]
-pub(crate) fn send_output_to(path: &std::path::Path) -> Result<(), Error> {
-    use std::{
-        fs::File,
-        io,
-        os::windows::{
-            fs::{MetadataExt as _, OpenOptionsExt as _},
-            io::IntoRawHandle as _,
-        },
-    };
-
-    use windows_sys::Win32::{
-        Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT},
-        System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle},
-    };
-
-    use crate::files;
-
+pub(crate) fn send_output_to(path: &Path) -> Result<(), Error> {
     let file = File::options()
         .append(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)

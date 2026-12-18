@@ -1,19 +1,31 @@
 //! systemd services on Linux.
 
-use std::{path::Path, process::Command};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use n0_error::e;
+use tracing::debug;
 
 use crate::{
     Daemon, Error, Layout, RunState, Scope,
-    daemon::{SCOPE_ENV, Target},
+    daemon::{SCOPE_ENV, Target, words_text},
     files,
     manager::{ServiceManager, ServiceStep},
     platform,
+    script::Shell,
     status::Observation,
 };
 
+/// The directory present when systemd started the machine, as `sd_booted` checks.
+const BOOTED_DIR: &str = "/run/systemd/system";
+/// The file present on NixOS, where the system's units are read-only.
+const NIXOS_MARKER: &str = "/etc/NIXOS";
 /// Characters an `ExecStart=` word may hold without quotes.
 const PLAIN: &str = "/._:,@+=-";
-/// The settings of a sandboxed system unit, apart from the directory it may write.
+/// The settings of a sandboxed system unit.
 const SANDBOX: &str = "\
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -46,8 +58,46 @@ impl ServiceManager for Systemd {
         Ok(Some(unit(target.daemon, target.scope, &target.layout)))
     }
 
+    // The system unit's StateDirectory= creates it.
+    fn creates_data_dir(&self, target: &Target<'_>) -> bool {
+        target.scope == Scope::System
+    }
+
+    fn check_reachable(&self, target: &Target<'_>) -> Result<(), Error> {
+        let runtime_dir = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+        match unreachable_hint(
+            target,
+            Path::new(BOOTED_DIR).is_dir(),
+            runtime_dir.as_deref(),
+        ) {
+            Some(hint) => Err(e!(Error::ManagerUnavailable { hint })),
+            None => Ok(()),
+        }
+    }
+
+    fn check_installable(&self, target: &Target<'_>) -> Result<(), Error> {
+        self.check_reachable(target)?;
+        if target.scope == Scope::System && Path::new(NIXOS_MARKER).exists() {
+            return Err(e!(Error::ManagerUnavailable {
+                hint: format!(
+                    "NixOS declares its system services in its configuration, so {} cannot \
+                     install or remove itself as one. install --manual prints the unit to \
+                     declare there.",
+                    target.daemon.name
+                )
+            }));
+        }
+        Ok(())
+    }
+
     fn has_register_step(&self) -> bool {
         true
+    }
+
+    // systemd restarts a service as one job, and finishes it even when the terminal that
+    // asked for it goes away.
+    fn has_stop_before_update(&self) -> bool {
+        false
     }
 
     fn install_notes(&self, target: &Target<'_>) -> Vec<String> {
@@ -81,9 +131,35 @@ impl ServiceManager for Systemd {
         }
     }
 
+    fn step_commands(&self, step: ServiceStep, target: &Target<'_>, shell: Shell) -> Vec<String> {
+        let unit = unit_name(target);
+        match step {
+            ServiceStep::Stop => vec![systemctl_command(target, shell, &["stop", &unit])],
+            ServiceStep::Register => vec![
+                systemctl_command(target, shell, &["daemon-reload"]),
+                systemctl_command(target, shell, &["enable", &unit]),
+            ],
+            ServiceStep::Start => vec![systemctl_command(target, shell, &["restart", &unit])],
+            ServiceStep::Unregister => vec![systemctl_command(target, shell, &["disable", &unit])],
+            ServiceStep::AddFirewallRules | ServiceStep::RemoveFirewallRules => Vec::new(),
+        }
+    }
+
     fn remove_definition(&self, target: &Target<'_>, path: &Path) -> Result<(), Error> {
         files::remove_file(path)?;
         platform::run(systemctl(target.scope).arg("daemon-reload")).map(drop)
+    }
+
+    fn remove_definition_commands(
+        &self,
+        target: &Target<'_>,
+        path: &Path,
+        shell: Shell,
+    ) -> Vec<String> {
+        vec![
+            shell.remove_file(path),
+            systemctl_command(target, shell, &["daemon-reload"]),
+        ]
     }
 
     fn register(&self, target: &Target<'_>) -> Result<(), Error> {
@@ -116,7 +192,7 @@ impl ServiceManager for Systemd {
         match platform::run(systemctl(target.scope).args(show)) {
             Ok(stdout) => parse_show(&stdout),
             Err(err) => {
-                tracing::debug!("cannot ask systemd about {}: {err}", target.daemon.name);
+                debug!(name = %target.daemon.name, %err, "cannot ask systemd about the service");
                 RunState::Unknown.into()
             }
         }
@@ -151,7 +227,8 @@ fn unit(daemon: &Daemon, scope: Scope, layout: &Layout) -> String {
     let environment: String = std::iter::once((SCOPE_ENV, scope.as_env_value()))
         .chain(daemon.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .map(|(key, value)| format!("Environment={}\n", environment_assignment(key, value)))
-        .collect();
+        .collect::<Vec<_>>()
+        .concat();
     let (order, wanted_by) = match scope {
         Scope::System => {
             let after: String = daemon
@@ -164,7 +241,8 @@ fn unit(daemon: &Daemon, scope: Scope, layout: &Layout) -> String {
                         format!("After={name}.service\n")
                     }
                 })
-                .collect();
+                .collect::<Vec<_>>()
+                .concat();
             (
                 format!("After=network-online.target\nWants=network-online.target\n{after}"),
                 "multi-user.target",
@@ -173,10 +251,15 @@ fn unit(daemon: &Daemon, scope: Scope, layout: &Layout) -> String {
         Scope::User => (String::new(), "default.target"),
     };
     let working_directory = escape_specifiers(&layout.data_dir.to_string_lossy());
+    let state_directory = match scope {
+        Scope::System => format!("StateDirectory={}\n", daemon.name),
+        Scope::User => String::new(),
+    };
+    // StateDirectory= keeps the data directory writable under ProtectSystem=strict.
     let sandbox = if daemon.sandbox && scope == Scope::System {
-        format!("{SANDBOX}ReadWritePaths={working_directory}\n")
+        SANDBOX
     } else {
-        String::new()
+        ""
     };
     format!(
         "[Unit]\n\
@@ -185,6 +268,7 @@ fn unit(daemon: &Daemon, scope: Scope, layout: &Layout) -> String {
          [Service]\n\
          Type=simple\n\
          ExecStart={exec}\n\
+         {state_directory}\
          WorkingDirectory={working_directory}\n\
          {environment}\
          Restart=on-failure\n\
@@ -254,6 +338,51 @@ fn systemctl(scope: Scope) -> Command {
     command
 }
 
+/// Returns a `systemctl` command line with `args`, for the user to run.
+fn systemctl_command(target: &Target<'_>, shell: Shell, args: &[&str]) -> String {
+    let user = (target.scope == Scope::User).then_some("--user");
+    shell.command("systemctl", user.into_iter().chain(args.iter().copied()))
+}
+
+/// Returns why this process cannot reach the systemd of the target's scope, if it cannot.
+fn unreachable_hint(
+    target: &Target<'_>,
+    is_booted: bool,
+    runtime_dir: Option<&Path>,
+) -> Option<String> {
+    let name = &target.daemon.name;
+    if !is_booted {
+        let command = env::current_exe()
+            .map_or_else(|_| name.clone(), |exe| exe.to_string_lossy().into_owned());
+        let command = words_text(
+            std::iter::once(command.as_str()).chain(target.daemon.args.iter().map(String::as_str)),
+        );
+        return Some(format!(
+            "systemd does not run on this machine, so {name} cannot install or control itself \
+             as a service. Run `{command}` with the service manager you use instead."
+        ));
+    }
+    if target.scope == Scope::System {
+        return None;
+    }
+    match runtime_dir {
+        None => {
+            // SAFETY: getuid has no preconditions and cannot fail.
+            let uid = unsafe { libc::getuid() };
+            Some(format!(
+                "cannot reach your systemd user instance, because XDG_RUNTIME_DIR is not set, as \
+                 after su or sudo. Log in as yourself, or run: \
+                 export XDG_RUNTIME_DIR=/run/user/{uid}"
+            ))
+        }
+        Some(dir) if !dir.join("systemd/private").exists() => Some(format!(
+            "your systemd user instance does not run, so {name} cannot install or control itself \
+             as a user service. Pass --system to use the system service instead."
+        )),
+        Some(_) => None,
+    }
+}
+
 /// Reads the state from the output of `systemctl show`.
 fn parse_show(stdout: &str) -> Observation {
     let property = |name: &str| {
@@ -318,6 +447,7 @@ mod tests {
              [Service]\n\
              Type=simple\n\
              ExecStart=/usr/local/bin/pigeons roost --relay-url \"https://r.example/?a=1&b=$$x\"\n\
+             StateDirectory=pigeons\n\
              WorkingDirectory=/var/lib/pigeons\n\
              Environment=\"N0_DAEMON_SCOPE=system\"\n\
              Environment=\"RUST_LOG=info\"\n\
@@ -349,10 +479,7 @@ mod tests {
         let user = unit(&daemon, Scope::User, &layout());
 
         assert!(system.contains("ProtectSystem=strict\n"), "{system}");
-        assert!(
-            system.contains("ReadWritePaths=/var/lib/pigeons\n"),
-            "{system}"
-        );
+        assert!(system.contains("StateDirectory=pigeons\n"), "{system}");
         assert!(!user.contains("ProtectSystem"), "{user}");
     }
 
@@ -362,6 +489,7 @@ mod tests {
 
         assert!(unit.contains("WantedBy=default.target\n"), "{unit}");
         assert!(!unit.contains("network-online"), "{unit}");
+        assert!(!unit.contains("StateDirectory"), "{unit}");
     }
 
     #[test]
@@ -395,6 +523,79 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn setup_target(daemon: &Daemon, scope: Scope) -> Target<'_> {
+        Target {
+            daemon,
+            scope,
+            layout: layout(),
+            manager: &Systemd,
+        }
+    }
+
+    #[test]
+    fn unreachable_hint_explains_a_machine_without_systemd() {
+        let daemon = Daemon::new("pigeons").arg("roost");
+
+        let hint = unreachable_hint(&setup_target(&daemon, Scope::System), false, None).unwrap();
+
+        assert!(
+            hint.contains("systemd does not run on this machine"),
+            "{hint}"
+        );
+        assert!(hint.contains(" roost`"), "{hint}");
+    }
+
+    #[test]
+    fn unreachable_hint_checks_the_user_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("pigeons");
+        let user = setup_target(&daemon, Scope::User);
+
+        let unset = unreachable_hint(&user, true, None).unwrap();
+        let stopped = unreachable_hint(&user, true, Some(dir.path())).unwrap();
+        std::fs::create_dir(dir.path().join("systemd")).unwrap();
+        std::fs::write(dir.path().join("systemd/private"), "").unwrap();
+        let running = unreachable_hint(&user, true, Some(dir.path()));
+        let system = unreachable_hint(&setup_target(&daemon, Scope::System), true, None);
+
+        assert!(unset.contains("XDG_RUNTIME_DIR is not set"), "{unset}");
+        assert!(stopped.contains("user instance does not run"), "{stopped}");
+        assert_eq!(running, None);
+        assert_eq!(system, None);
+    }
+
+    #[test]
+    fn step_commands_run_systemctl_of_the_scope() {
+        let daemon = Daemon::new("pigeons");
+        let user = setup_target(&daemon, Scope::User);
+        let system = setup_target(&daemon, Scope::System);
+
+        let register =
+            Systemd.step_commands(ServiceStep::Register, &user, Shell::Sh { is_sudo: false });
+        let start = Systemd.step_commands(ServiceStep::Start, &system, Shell::Sh { is_sudo: true });
+        let remove = Systemd.remove_definition_commands(
+            &system,
+            Path::new("/etc/systemd/system/pigeons.service"),
+            Shell::Sh { is_sudo: true },
+        );
+
+        assert_eq!(
+            register,
+            [
+                "systemctl --user daemon-reload",
+                "systemctl --user enable pigeons.service"
+            ]
+        );
+        assert_eq!(start, ["sudo systemctl restart pigeons.service"]);
+        assert_eq!(
+            remove,
+            [
+                "sudo rm -f /etc/systemd/system/pigeons.service",
+                "sudo systemctl daemon-reload"
+            ]
+        );
     }
 
     #[test]

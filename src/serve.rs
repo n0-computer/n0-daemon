@@ -2,9 +2,12 @@
 
 use std::{env, time::Duration};
 
+#[cfg(unix)]
+use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
+use tracing::{info, warn};
 
-use crate::{Daemon, Error, Layout, Scope, daemon::SCOPE_ENV, platform};
+use crate::{Daemon, Error, Layout, Scope, daemon::SCOPE_ENV, platform, record::Record};
 
 /// How often a running daemon checks whether its log file needs rotating.
 const LOG_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -29,16 +32,19 @@ impl DaemonCtx {
     }
 
     /// Returns the token that is cancelled when the daemon should stop.
+    #[must_use]
     pub fn shutdown(&self) -> &CancellationToken {
         &self.shutdown
     }
 
     /// Returns the scope the daemon is installed in, or `None` when it runs outside one.
+    #[must_use]
     pub fn scope(&self) -> Option<Scope> {
         self.scope
     }
 
     /// Returns where the installed daemon's files are, or `None` when it runs outside a scope.
+    #[must_use]
     pub fn layout(&self) -> Option<&Layout> {
         self.layout.as_ref()
     }
@@ -57,8 +63,23 @@ where
     let token = CancellationToken::new();
     let _signals = AbortOnDropHandle::new(tokio::spawn(cancel_on_signal(token.clone())));
     let ctx = DaemonCtx::new(daemon, token);
+    write_start_record(daemon, &ctx);
     let _rotation = rotate_log_regularly(&ctx);
     main(ctx).await
+}
+
+/// Writes the start record of an installed daemon with [`Daemon::start_record`] set.
+pub(crate) fn write_start_record(daemon: &Daemon, ctx: &DaemonCtx) {
+    let Some(layout) = ctx.layout().filter(|_| daemon.start_record) else {
+        return;
+    };
+    let Some(record) = Record::of_this_process(daemon) else {
+        warn!("an argument holds a control character, so the start is not recorded");
+        return;
+    };
+    if let Err(err) = record.write(daemon, layout) {
+        warn!(%err, "cannot record the start");
+    }
 }
 
 /// Rotates the daemon's log file when it grows large, until the returned handle is dropped.
@@ -71,7 +92,7 @@ pub(crate) fn rotate_log_regularly(ctx: &DaemonCtx) -> Option<AbortOnDropHandle<
             let path = log.clone();
             let rotated = tokio::task::spawn_blocking(move || platform::rotate_log(&path)).await;
             if let Ok(Err(err)) = rotated {
-                tracing::warn!("{err}");
+                warn!(%err, "cannot rotate the log");
             }
         }
     };
@@ -95,31 +116,29 @@ where
 pub(crate) async fn cancel_on_signal(token: CancellationToken) {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{SignalKind, signal};
-
         match signal(SignalKind::terminate()) {
             Ok(mut terminate) => {
                 tokio::select! {
                     _ = terminate.recv() => {}
-                    _ = ctrl_c() => {}
+                    () = ctrl_c() => {}
                 }
             }
             Err(err) => {
-                tracing::warn!("cannot listen for SIGTERM: {err}");
+                warn!(%err, "cannot listen for SIGTERM");
                 ctrl_c().await;
             }
         }
     }
     #[cfg(not(unix))]
     ctrl_c().await;
-    tracing::info!("stopping");
+    info!("stopping");
     token.cancel();
 }
 
-/// Waits for Ctrl-C, or forever when it cannot be listened for.
+/// Waits for Ctrl-C, or forever if the process cannot listen for it.
 async fn ctrl_c() {
     if let Err(err) = tokio::signal::ctrl_c().await {
-        tracing::warn!("cannot listen for Ctrl-C: {err}");
+        warn!(%err, "cannot listen for Ctrl-C");
         std::future::pending::<()>().await;
     }
 }
@@ -154,4 +173,42 @@ fn scope_from_env() -> Option<Scope> {
     env::var(SCOPE_ENV)
         .ok()
         .and_then(|value| Scope::from_env_value(&value))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    fn setup_ctx(dir: &Path) -> DaemonCtx {
+        DaemonCtx {
+            shutdown: CancellationToken::new(),
+            scope: Some(Scope::User),
+            layout: Some(Layout {
+                binary: dir.join("hello"),
+                definition: None,
+                data_dir: dir.to_path_buf(),
+                log_file: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn write_start_record_writes_only_for_a_daemon_that_keeps_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = setup_ctx(dir.path());
+        let plain = Daemon::new("hello").version("1.0");
+        let recording = plain.clone().start_record(true);
+        let layout = ctx.layout().unwrap();
+
+        write_start_record(&plain, &ctx);
+        let before = Record::read(&recording, layout);
+        write_start_record(&recording, &ctx);
+        let after = Record::read(&recording, layout).unwrap();
+
+        assert_eq!(before, None);
+        assert_eq!(after.version.as_deref(), Some("1.0"));
+        assert_eq!(after.args, env::args().skip(1).collect::<Vec<_>>());
+    }
 }

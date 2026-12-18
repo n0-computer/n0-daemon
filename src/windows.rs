@@ -23,6 +23,7 @@ use std::{
 
 use n0_error::e;
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
+use tracing::{debug, error, warn};
 use windows_service::{
     Error as ServiceError, define_windows_service,
     service::{
@@ -81,15 +82,31 @@ use crate::{
     daemon::Target,
     files, firewall,
     manager::{ServiceManager, ServiceStep},
-    platform, serve,
+    platform,
+    script::Shell,
+    serve,
     status::Observation,
     windows_user,
 };
 
 /// How long a stop may take before it counts as failed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long to wait for the service control manager to remove a deleted service.
+/// How long the service control manager may take to remove a service.
 const UNREGISTER_TIMEOUT: Duration = Duration::from_secs(10);
+/// The SID of the local system account.
+const SYSTEM_SID: &str = "S-1-5-18";
+/// The SID of the built-in Administrators group.
+const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
+/// The SID of the built-in Users group.
+const USERS_SID: &str = "S-1-5-32-545";
+/// How long the service control manager waits before each restart after a failure.
+const RESTART_DELAYS: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(60),
+    Duration::from_secs(600),
+];
+/// How long a service runs without failing before its failure count starts over.
+const FAILURE_RESET_PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The daemon's main function, waiting for the service control manager to run it.
 ///
@@ -169,8 +186,46 @@ impl ServiceManager for WindowsService {
         }
     }
 
+    fn step_commands(&self, step: ServiceStep, target: &Target<'_>, shell: Shell) -> Vec<String> {
+        let name = &target.daemon.name;
+        match step {
+            ServiceStep::Stop => vec![format!("Stop-Service -Name {}", shell.quote(name))],
+            ServiceStep::Register => register_commands(target, shell),
+            ServiceStep::Start => vec![format!("Start-Service -Name {}", shell.quote(name))],
+            ServiceStep::Unregister => vec![shell.command("sc.exe", ["delete", name])],
+            ServiceStep::AddFirewallRules => firewall::add_commands(name, &target.layout.binary),
+            ServiceStep::RemoveFirewallRules => vec![firewall::remove_command(name)],
+        }
+    }
+
     fn create_data_dir(&self, _target: &Target<'_>, path: &Path) -> Result<(), Error> {
         create_data_dir(path)
+    }
+
+    fn create_data_dir_commands(
+        &self,
+        _target: &Target<'_>,
+        path: &Path,
+        shell: Shell,
+    ) -> Vec<String> {
+        let dir = path.to_string_lossy();
+        // icacls takes a SID after a `*`, so localized account names do not matter.
+        let owner = format!("*{ADMINISTRATORS_SID}");
+        let grants = [
+            format!("*{SYSTEM_SID}:(OI)(CI)F"),
+            format!("*{ADMINISTRATORS_SID}:(OI)(CI)F"),
+            format!("*{USERS_SID}:(OI)(CI)RX"),
+        ];
+        vec![
+            shell.make_dir(path),
+            shell.command("icacls.exe", [dir.as_ref(), "/setowner", owner.as_str()]),
+            shell.command(
+                "icacls.exe",
+                [dir.as_ref(), "/inheritance:r", "/grant:r"]
+                    .into_iter()
+                    .chain(grants.iter().map(String::as_str)),
+            ),
+        ]
     }
 
     fn register(&self, target: &Target<'_>) -> Result<(), Error> {
@@ -193,7 +248,7 @@ impl ServiceManager for WindowsService {
         let service = open(target, ServiceAccess::START | ServiceAccess::QUERY_STATUS)?;
         match service.start::<&OsStr>(&[]) {
             Err(ServiceError::Winapi(err))
-                if err.raw_os_error() == Some(ERROR_SERVICE_ALREADY_RUNNING as i32) =>
+                if err.raw_os_error() == Some(ERROR_SERVICE_ALREADY_RUNNING.cast_signed()) =>
             {
                 Ok(())
             }
@@ -205,7 +260,7 @@ impl ServiceManager for WindowsService {
         let service = open(target, ServiceAccess::STOP | ServiceAccess::QUERY_STATUS)?;
         match service.stop() {
             Err(ServiceError::Winapi(err))
-                if err.raw_os_error() == Some(ERROR_SERVICE_NOT_ACTIVE as i32) => {}
+                if err.raw_os_error() == Some(ERROR_SERVICE_NOT_ACTIVE.cast_signed()) => {}
             result => {
                 result.map_err(scm_error("stop the service"))?;
             }
@@ -228,23 +283,23 @@ impl ServiceManager for WindowsService {
             Err(Error::Windows {
                 source: ServiceError::Winapi(err),
                 ..
-            }) if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => {
+            }) if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.cast_signed()) => {
                 return RunState::NotInstalled.into();
             }
             Err(err) => {
-                tracing::debug!("cannot open the {} service: {err}", target.daemon.name);
+                debug!(name = %target.daemon.name, %err, "cannot open the service");
                 return RunState::Unknown.into();
             }
         };
         match service.query_status() {
             Ok(status) => {
                 let state = match (status.current_state, status.exit_code) {
-                    (ServiceState::Running, _) => RunState::Running,
                     (
                         ServiceState::Stopped,
                         ServiceExitCode::Win32(0 | ERROR_SERVICE_NEVER_STARTED),
                     ) => RunState::Stopped,
                     (ServiceState::Stopped, _) => RunState::Failed,
+                    // A pending or paused service still has its process.
                     _ => RunState::Running,
                 };
                 Observation {
@@ -254,7 +309,7 @@ impl ServiceManager for WindowsService {
                 }
             }
             Err(err) => {
-                tracing::debug!("cannot query the {} service: {err}", target.daemon.name);
+                debug!(name = %target.daemon.name, %err, "cannot query the service");
                 RunState::Unknown.into()
             }
         }
@@ -286,7 +341,7 @@ fn is_service_installed(name: &str) -> bool {
     !matches!(
         service,
         Err(ServiceError::Winapi(err))
-            if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32)
+            if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.cast_signed())
     )
 }
 
@@ -332,7 +387,7 @@ fn register(target: &Target<'_>) -> Result<(), Error> {
             service
         }
         Err(ServiceError::Winapi(err))
-            if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) =>
+            if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.cast_signed()) =>
         {
             manager
                 .create_service(&info, access)
@@ -349,16 +404,19 @@ fn register(target: &Target<'_>) -> Result<(), Error> {
     service
         .set_config_service_sid_info(ServiceSidType::Unrestricted)
         .map_err(scm_error("give the service its own security identifier"))?;
-    let restart = |seconds| ServiceAction {
-        action_type: ServiceActionType::Restart,
-        delay: Duration::from_secs(seconds),
-    };
+    let actions = RESTART_DELAYS
+        .iter()
+        .map(|&delay| ServiceAction {
+            action_type: ServiceActionType::Restart,
+            delay,
+        })
+        .collect();
     service
         .update_failure_actions(ServiceFailureActions {
-            reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(24 * 60 * 60)),
+            reset_period: ServiceFailureResetPeriod::After(FAILURE_RESET_PERIOD),
             reboot_msg: None,
             command: None,
-            actions: Some(vec![restart(5), restart(60), restart(600)]),
+            actions: Some(actions),
         })
         .map_err(scm_error("set the service's restart policy"))?;
     set_environment(daemon)?;
@@ -367,6 +425,108 @@ fn register(target: &Target<'_>) -> Result<(), Error> {
         .map_err(scm_error("restart the service when it fails"))?;
     // The service's account exists only once the service does.
     grant_modify(&target.layout.data_dir, &account_sid(&account(daemon))?)
+}
+
+/// Returns the PowerShell commands doing what [`register`] does.
+fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
+    let daemon = target.daemon;
+    let name = &daemon.name;
+    let quoted = shell.quote(name);
+    let image_path = shell.quote(&command_line(target));
+    let description = shell.quote(daemon.description_or_name());
+    // New-Service and the WMI method take the command line as one string. PowerShell 5
+    // breaks the quotes inside it on the way to sc.exe.
+    let mut commands = if is_service_installed(name) {
+        vec![
+            format!(
+                "Get-CimInstance -ClassName Win32_Service -Filter \"Name='{name}'\" | \
+                 Invoke-CimMethod -MethodName Change -Arguments @{{ PathName = {image_path} }} \
+                 | Out-Null"
+            ),
+            format!("Set-Service -Name {quoted} -Description {description}"),
+        ]
+    } else {
+        vec![format!(
+            "New-Service -Name {quoted} -DisplayName {quoted} -Description {description} \
+             -BinaryPathName {image_path} -StartupType Automatic | Out-Null"
+        )]
+    };
+    let after: Vec<&str> = daemon
+        .after
+        .iter()
+        .filter(|name| is_service_installed(name))
+        .map(String::as_str)
+        .collect();
+    // sc.exe clears the dependencies when given a lone `/`.
+    let depend = if after.is_empty() {
+        "/".to_string()
+    } else {
+        after.join("/")
+    };
+    let account = account(daemon);
+    let actions = RESTART_DELAYS
+        .iter()
+        .map(|delay| format!("restart/{}", delay.as_millis()))
+        .collect::<Vec<_>>()
+        .join("/");
+    let reset = FAILURE_RESET_PERIOD.as_secs().to_string();
+    let grant = format!("{account}:(OI)(CI)M");
+    let data_dir = target.layout.data_dir.to_string_lossy();
+    commands.extend([
+        shell.command(
+            "sc.exe",
+            [
+                "config",
+                name,
+                "start=",
+                "delayed-auto",
+                "obj=",
+                &account,
+                "depend=",
+                &depend,
+            ],
+        ),
+        shell.command("sc.exe", ["sidtype", name, "unrestricted"]),
+        shell.command(
+            "sc.exe",
+            ["failure", name, "reset=", &reset, "actions=", &actions],
+        ),
+        shell.command("sc.exe", ["failureflag", name, "1"]),
+        environment_command(daemon, shell),
+        shell.command("icacls.exe", [data_dir.as_ref(), "/grant", &grant]),
+    ]);
+    commands
+}
+
+/// Returns the PowerShell command doing what [`set_environment`] does.
+fn environment_command(daemon: &Daemon, shell: Shell) -> String {
+    let key = shell.quote(&format!(
+        r"HKLM:\SYSTEM\CurrentControlSet\Services\{}",
+        daemon.name
+    ));
+    if daemon.env.is_empty() {
+        return format!(
+            "Remove-ItemProperty -Path {key} -Name Environment -ErrorAction SilentlyContinue"
+        );
+    }
+    let values = daemon
+        .env
+        .iter()
+        .map(|(key, value)| shell.quote(&format!("{key}={value}")))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("Set-ItemProperty -Path {key} -Name Environment -Type MultiString -Value @({values})")
+}
+
+/// Returns the target's binary and arguments as a command line.
+///
+/// Each word is quoted the way Windows programs parse it.
+pub(crate) fn command_line(target: &Target<'_>) -> String {
+    iter::once(target.layout.binary.to_string_lossy().into_owned())
+        .chain(target.daemon.args.iter().cloned())
+        .map(|word| shell_escape::windows::escape(word.into()).into_owned())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Removes the dependencies of an existing service.
@@ -408,7 +568,7 @@ fn unregister(target: &Target<'_>) -> Result<(), Error> {
     let service = match manager.open_service(&target.daemon.name, ServiceAccess::DELETE) {
         Ok(service) => service,
         Err(ServiceError::Winapi(err))
-            if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) =>
+            if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.cast_signed()) =>
         {
             return Ok(());
         }
@@ -416,7 +576,7 @@ fn unregister(target: &Target<'_>) -> Result<(), Error> {
     };
     match service.delete() {
         Err(ServiceError::Winapi(err))
-            if err.raw_os_error() == Some(ERROR_SERVICE_MARKED_FOR_DELETE as i32) => {}
+            if err.raw_os_error() == Some(ERROR_SERVICE_MARKED_FOR_DELETE.cast_signed()) => {}
         result => result.map_err(scm_error("delete the service"))?,
     }
     drop(service);
@@ -428,13 +588,12 @@ fn unregister(target: &Target<'_>) -> Result<(), Error> {
             matches!(
                 manager.open_service(&target.daemon.name, ServiceAccess::QUERY_STATUS),
                 Err(ServiceError::Winapi(err))
-                    if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32)
+                    if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.cast_signed())
             )
         },
     );
     if let Err(err) = removed {
-        // Windows removes the service once no program has it open.
-        tracing::warn!("{err}; Windows removes the service once nothing uses it");
+        warn!(%err, "Windows removes the service once no program has it open");
     }
     Ok(())
 }
@@ -448,7 +607,7 @@ pub(crate) fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
 fn os_error(action: &'static str, code: u32) -> Error {
     e!(Error::Os {
         action,
-        source: std::io::Error::from_raw_os_error(code as i32)
+        source: std::io::Error::from_raw_os_error(code.cast_signed())
     })
 }
 
@@ -484,14 +643,14 @@ fn set_environment(daemon: &Daemon) -> Result<(), Error> {
                 value.as_ptr(),
                 REG_MULTI_SZ,
                 data.as_ptr().cast(),
-                (data.len() * 2) as u32,
+                saturating_u32(data.len() * 2),
             )
         }
     };
     if status != ERROR_SUCCESS {
         return Err(e!(Error::Os {
             action: "set the service's environment",
-            source: std::io::Error::from_raw_os_error(status as i32)
+            source: std::io::Error::from_raw_os_error(status.cast_signed())
         }));
     }
     Ok(())
@@ -510,10 +669,10 @@ fn account_sid(account: &str) -> Result<Vec<u8>, Error> {
             ptr::null(),
             account_wide.as_ptr(),
             ptr::null_mut(),
-            &mut sid_len,
+            &raw mut sid_len,
             ptr::null_mut(),
-            &mut domain_len,
-            &mut sid_use,
+            &raw mut domain_len,
+            &raw mut sid_use,
         );
         let code = GetLastError();
         if code != ERROR_INSUFFICIENT_BUFFER {
@@ -525,10 +684,10 @@ fn account_sid(account: &str) -> Result<Vec<u8>, Error> {
             ptr::null(),
             account_wide.as_ptr(),
             sid.as_mut_ptr().cast(),
-            &mut sid_len,
+            &raw mut sid_len,
             domain.as_mut_ptr(),
-            &mut domain_len,
-            &mut sid_use,
+            &raw mut domain_len,
+            &raw mut sid_use,
         ) == 0
         {
             return Err(os_error("look up the service's account", GetLastError()));
@@ -538,12 +697,12 @@ fn account_sid(account: &str) -> Result<Vec<u8>, Error> {
     }
 }
 
-/// Creates the system data directory, or checks an existing one, and lets
-/// only administrators change it.
+/// Creates the system data directory, or checks an existing one.
 ///
-/// Every user may create folders and files in `%ProgramData%`, so a directory
-/// another user created first, or one that inherits that right, would let
-/// them change the service's data.
+/// Afterwards only administrators can change the directory. Every user may
+/// create folders and files in `%ProgramData%`. A directory another user
+/// created first, or a directory that inherits that right, would let that
+/// user change the service's data.
 fn create_data_dir(path: &Path) -> Result<(), Error> {
     if let Ok(metadata) = fs::symlink_metadata(path) {
         let reason = if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -608,7 +767,7 @@ fn reset_security(path: &Path, owner: &[u8]) -> Result<(), Error> {
     // SAFETY: The owner outlives the call, and the empty ACL is freed once, after it.
     unsafe {
         let mut empty: *mut ACL = ptr::null_mut();
-        let status = SetEntriesInAclW(0, ptr::null(), ptr::null(), &mut empty);
+        let status = SetEntriesInAclW(0, ptr::null(), ptr::null(), &raw mut empty);
         if status != ERROR_SUCCESS {
             return Err(os_error(action, status));
         }
@@ -640,8 +799,7 @@ fn grant_modify(path: &Path, sid: &[u8]) -> Result<(), Error> {
     set_protected_dacl(path, &[entry], true)
 }
 
-/// Returns an access control entry that gives `sid` the `permissions` in a
-/// directory and everything in it.
+/// Returns an access control entry giving `sid` the `permissions` in a directory tree.
 fn access_entry(sid: &[u8], permissions: u32) -> EXPLICIT_ACCESS_W {
     // SAFETY: All zeros is a valid EXPLICIT_ACCESS_W.
     let mut access: EXPLICIT_ACCESS_W = unsafe { mem::zeroed() };
@@ -654,8 +812,9 @@ fn access_entry(sid: &[u8], permissions: u32) -> EXPLICIT_ACCESS_W {
     access
 }
 
-/// Sets the access control list of `path` to `entries`, added to the
-/// current list when `merge` is set, and stops it inheriting from its parent.
+/// Sets the access control list of `path` to `entries`, and stops it inheriting from its parent.
+///
+/// With `merge`, the entries are added to the current list.
 fn set_protected_dacl(
     path: &Path,
     entries: &[EXPLICIT_ACCESS_W],
@@ -675,9 +834,9 @@ fn set_protected_dacl(
                 DACL_SECURITY_INFORMATION,
                 ptr::null_mut(),
                 ptr::null_mut(),
-                &mut existing,
+                &raw mut existing,
                 ptr::null_mut(),
-                &mut descriptor,
+                &raw mut descriptor,
             );
             if status != ERROR_SUCCESS {
                 return Err(os_error(action, status));
@@ -685,10 +844,10 @@ fn set_protected_dacl(
         }
         let mut updated: *mut ACL = ptr::null_mut();
         let status = SetEntriesInAclW(
-            entries.len() as u32,
+            saturating_u32(entries.len()),
             entries.as_ptr(),
             existing,
-            &mut updated,
+            &raw mut updated,
         );
         if status != ERROR_SUCCESS {
             LocalFree(descriptor);
@@ -716,7 +875,7 @@ fn set_protected_dacl(
 fn is_owned_by_administrators(path: &Path) -> Result<bool, Error> {
     let path_wide = wide(path);
     let user = current_user_sid()?;
-    // SAFETY: The owner points into the descriptor, which is freed after its last use.
+    // SAFETY: The owner points into the descriptor, and the descriptor is freed after its last use.
     unsafe {
         let mut owner: PSID = ptr::null_mut();
         let mut descriptor: *mut c_void = ptr::null_mut();
@@ -724,20 +883,20 @@ fn is_owned_by_administrators(path: &Path) -> Result<bool, Error> {
             path_wide.as_ptr(),
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION,
-            &mut owner,
+            &raw mut owner,
             ptr::null_mut(),
             ptr::null_mut(),
             ptr::null_mut(),
-            &mut descriptor,
+            &raw mut descriptor,
         );
         if status != ERROR_SUCCESS {
             return Err(os_error("read the owner of the data directory", status));
         }
-        let owned = IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+        let is_trusted = IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
             || IsWellKnownSid(owner, WinLocalSystemSid) != 0
             || EqualSid(owner, user.as_ptr().cast_mut().cast()) != 0;
         LocalFree(descriptor);
-        Ok(owned)
+        Ok(is_trusted)
     }
 }
 
@@ -747,7 +906,7 @@ fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> Result<Vec<u8>, Error> {
     let mut len = SECURITY_MAX_SID_SIZE;
     // SAFETY: The buffer holds `len` bytes.
     let created =
-        unsafe { CreateWellKnownSid(kind, ptr::null_mut(), sid.as_mut_ptr().cast(), &mut len) };
+        unsafe { CreateWellKnownSid(kind, ptr::null_mut(), sid.as_mut_ptr().cast(), &raw mut len) };
     if created == 0 {
         return Err(e!(Error::Os {
             action: "look up a built-in account",
@@ -767,16 +926,22 @@ fn current_user_sid() -> Result<Vec<u8>, Error> {
         })
     };
     // SAFETY: The token is closed once. The buffer is sized by the first call
-    // and aligned for TOKEN_USER, whose SID points into the buffer.
+    // and aligned for TOKEN_USER. The SID of TOKEN_USER points into the buffer.
     unsafe {
         let mut token: HANDLE = ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0 {
             return Err(os_error());
         }
         let mut len = 0u32;
-        GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut len);
+        GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &raw mut len);
         let mut buffer = vec![0u64; (len as usize).div_ceil(8)];
-        let ok = GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), len, &mut len);
+        let ok = GetTokenInformation(
+            token,
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            len,
+            &raw mut len,
+        );
         CloseHandle(token);
         if ok == 0 {
             return Err(os_error());
@@ -786,6 +951,14 @@ fn current_user_sid() -> Result<Vec<u8>, Error> {
     }
 }
 
+/// Returns a buffer length as the `u32` Windows takes, capped at `u32::MAX`.
+///
+/// The cap can only understate a buffer, so Windows never reads or writes
+/// past its end.
+pub(crate) fn saturating_u32(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
 /// Returns the path of a program in the Windows system directory.
 ///
 /// Running it by name would look next to this binary first, where a download
@@ -793,7 +966,8 @@ fn current_user_sid() -> Result<Vec<u8>, Error> {
 pub(crate) fn system_program(name: &str) -> Result<PathBuf, Error> {
     let mut buffer = [0u16; 512];
     // SAFETY: The buffer holds the number of units passed.
-    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    let len =
+        unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), saturating_u32(buffer.len())) } as usize;
     let dir = buffer
         .get(..len)
         .filter(|dir| !dir.is_empty())
@@ -816,8 +990,8 @@ pub(crate) fn spawn_detached(command: &mut Command) -> io::Result<Child> {
         unsafe {
             let handle = GetStdHandle(which);
             let mut flags = 0;
-            let inherits =
-                GetHandleInformation(handle, &mut flags) != 0 && flags & HANDLE_FLAG_INHERIT != 0;
+            let inherits = GetHandleInformation(handle, &raw mut flags) != 0
+                && flags & HANDLE_FLAG_INHERIT != 0;
             if inherits {
                 SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
             }
@@ -843,7 +1017,7 @@ pub(crate) fn redirect_output(path: &Path) -> Result<(), Error> {
         files::create_dir(dir)?;
     }
     if let Err(err) = platform::rotate_log(path) {
-        tracing::warn!("{err}");
+        warn!(%err, "cannot rotate the log");
     }
     let file = File::options()
         .create(true)
@@ -869,11 +1043,12 @@ pub(crate) fn redirect_output(path: &Path) -> Result<(), Error> {
 /// Returns a folder Windows knows, such as `FOLDERID_ProgramData`.
 pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
     let mut path: PWSTR = ptr::null_mut();
-    // SAFETY: Windows allocates the path, which is read up to its terminating
-    // zero and freed once, also when the call fails.
+    // SAFETY: Windows allocates the path. It is read up to its terminating zero,
+    // and freed once, also when the call fails.
     unsafe {
-        let status = SHGetKnownFolderPath(id, 0, ptr::null_mut(), &mut path);
+        let status = SHGetKnownFolderPath(id, 0, ptr::null_mut(), &raw mut path);
         let folder = (status >= 0 && !path.is_null()).then(|| {
+            #[allow(clippy::maybe_infinite_iter, reason = "the path ends with a zero")]
             let len = (0..).take_while(|&i| *path.add(i) != 0).count();
             PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, len)))
         });
@@ -887,8 +1062,10 @@ pub(crate) fn is_dispatched() -> bool {
     DISPATCHED.load(Ordering::Relaxed)
 }
 
-/// Runs `main` under the service control manager when it started the
-/// process, and as a user daemon or in the foreground otherwise.
+/// Runs `main` as a Windows service, as a user daemon, or in the foreground.
+///
+/// It runs `main` as a service when the service control manager started the
+/// process.
 pub(crate) async fn serve<F, Fut, T, E>(daemon: &Daemon, main: F) -> Result<T, E>
 where
     F: FnOnce(serve::DaemonCtx) -> Fut + Send + 'static,
@@ -901,8 +1078,9 @@ where
     let runtime = tokio::runtime::Handle::current();
     let job_daemon = daemon.clone();
     let job: Job = Box::new(move |token| {
-        // The context is made here, once it is known whether the service control manager runs it.
+        // Only the job knows whether the service control manager runs it, so it makes the context.
         let ctx = serve::DaemonCtx::new(&job_daemon, token);
+        serve::write_start_record(&job_daemon, &ctx);
         // A panic must not unwind into the service control manager's thread.
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
             runtime.block_on(async {
@@ -931,7 +1109,8 @@ where
     match dispatched {
         Ok(Ok(())) => {}
         Ok(Err(ServiceError::Winapi(err)))
-            if err.raw_os_error() == Some(ERROR_FAILED_SERVICE_CONTROLLER_CONNECT as i32) =>
+            if err.raw_os_error()
+                == Some(ERROR_FAILED_SERVICE_CONTROLLER_CONNECT.cast_signed()) =>
         {
             let job = JOB.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(job) = job {
@@ -992,15 +1171,15 @@ fn service_main(_arguments: Vec<OsString>) {
     if let Some(log) = &service.log
         && let Err(err) = redirect_output(log)
     {
-        tracing::warn!("cannot log to {}: {err}", log.display());
+        warn!(log = %log.display(), %err, "cannot send the output to the log");
     }
     if let Some(dir) = &service.data_dir
         && let Err(err) = env::set_current_dir(dir)
     {
-        tracing::warn!("cannot work in {}: {err}", dir.display());
+        warn!(dir = %dir.display(), %err, "cannot change to the data directory");
     }
     if let Err(err) = run_service(&service.name, job) {
-        tracing::error!("the service failed: {err}");
+        error!(%err, "the service failed");
     }
 }
 

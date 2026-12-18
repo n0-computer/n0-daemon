@@ -6,6 +6,7 @@ use crate::{
     Error, RunState,
     daemon::Target,
     manager::{ServiceManager, ServiceStep},
+    script::Shell,
     status::Observation,
 };
 
@@ -24,6 +25,15 @@ impl ServiceManager for Unsupported {
 
     fn step_text(&self, step: ServiceStep, _target: &Target<'_>) -> String {
         step.text()
+    }
+
+    fn step_commands(
+        &self,
+        _step: ServiceStep,
+        _target: &Target<'_>,
+        _shell: Shell,
+    ) -> Vec<String> {
+        Vec::new()
     }
 
     fn register(&self, target: &Target<'_>) -> Result<(), Error> {
