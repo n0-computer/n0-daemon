@@ -1,0 +1,588 @@
+//! A clap subcommand that installs and controls the daemon.
+
+use std::{ffi::OsString, io::IsTerminal as _, path::PathBuf};
+
+use n0_error::e;
+
+use crate::{
+    Daemon, Error, Plan, RunState, Scope, Status, confirm, elevate, plan::Action, privilege,
+};
+
+/// Installs and controls the daemon as a service.
+///
+/// `A` holds the app's own install arguments, such as a port the service
+/// should use. Read them with [`DaemonCommand::install_args`] to build the
+/// [`Daemon`] that [`DaemonCommand::run`] installs.
+#[derive(Debug, Clone, clap::Subcommand)]
+#[non_exhaustive]
+pub enum DaemonCommand<A: clap::Args = NoArgs> {
+    /// Copy this binary into place and install it as a service.
+    ///
+    /// Run it from a newer binary to update an installed daemon.
+    #[non_exhaustive]
+    Install {
+        /// The app's install arguments.
+        #[command(flatten)]
+        args: A,
+        /// The scope to use.
+        #[command(flatten)]
+        scope: ScopeArgs,
+        /// Do not ask for confirmation.
+        #[arg(short, long)]
+        yes: bool,
+        /// Marks the copy of the command that runs elevated, with the file for its output on
+        /// Windows.
+        #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+        elevated: Option<PathBuf>,
+    },
+    /// Stop the service, and remove it and its binary. Its data is kept unless --purge is set.
+    #[non_exhaustive]
+    Uninstall {
+        /// The scope to use.
+        #[command(flatten)]
+        scope: ScopeArgs,
+        /// Do not ask for confirmation.
+        #[arg(short, long)]
+        yes: bool,
+        /// Also remove the data directory and the log file.
+        #[arg(long)]
+        purge: bool,
+        /// Marks the copy of the command that runs elevated, with the file for its output on
+        /// Windows.
+        #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+        elevated: Option<PathBuf>,
+    },
+    /// Start the service.
+    #[non_exhaustive]
+    Start {
+        /// The scope to use.
+        #[command(flatten)]
+        scope: ScopeArgs,
+        /// Marks the copy of the command that runs elevated, with the file for its output on
+        /// Windows.
+        #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+        elevated: Option<PathBuf>,
+    },
+    /// Stop the service until it is started again or the machine restarts.
+    #[non_exhaustive]
+    Stop {
+        /// The scope to use.
+        #[command(flatten)]
+        scope: ScopeArgs,
+        /// Marks the copy of the command that runs elevated, with the file for its output on
+        /// Windows.
+        #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+        elevated: Option<PathBuf>,
+    },
+    /// Restart the service.
+    #[non_exhaustive]
+    Restart {
+        /// The scope to use.
+        #[command(flatten)]
+        scope: ScopeArgs,
+        /// Marks the copy of the command that runs elevated, with the file for its output on
+        /// Windows.
+        #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+        elevated: Option<PathBuf>,
+    },
+    /// Show whether the service is installed and running.
+    ///
+    /// Exits with 3 if the service does not run, and 4 if it is not installed.
+    #[non_exhaustive]
+    Status {
+        /// The scope to use.
+        #[command(flatten)]
+        scope: ScopeArgs,
+    },
+    /// Print the service's log.
+    #[command(alias = "log")]
+    #[non_exhaustive]
+    Logs {
+        /// The scope to use.
+        #[command(flatten)]
+        scope: ScopeArgs,
+        /// Print only the last N lines.
+        #[arg(short = 'n', long, value_name = "N")]
+        lines: Option<usize>,
+        /// Keep printing new lines.
+        #[arg(short, long)]
+        follow: bool,
+    },
+}
+
+/// No install arguments beyond the scope and confirmation.
+#[derive(Debug, Clone, Copy, Default, clap::Args)]
+pub struct NoArgs {}
+
+/// The `--system` and `--user` flags.
+///
+/// Without either, a command uses the scope the daemon is installed in.
+#[derive(Debug, Clone, Copy, Default, clap::Args)]
+pub struct ScopeArgs {
+    /// Use the system-wide service, run as root or a Windows service account.
+    #[arg(long, conflicts_with = "user")]
+    system: bool,
+    /// Use the service of the current user.
+    #[arg(long)]
+    user: bool,
+}
+
+impl ScopeArgs {
+    /// Returns the scope the flags ask for, if any.
+    pub fn scope(self) -> Option<Scope> {
+        match (self.system, self.user) {
+            (true, _) => Some(Scope::System),
+            (_, true) => Some(Scope::User),
+            _ => None,
+        }
+    }
+
+    /// Returns the scope the flags ask for, else the only installed scope, else the default.
+    ///
+    /// # Errors
+    ///
+    /// With [`Error::AmbiguousScope`] if no flag is set and the daemon is
+    /// installed in both scopes.
+    pub fn resolve(self, daemon: &Daemon) -> Result<Scope, Error> {
+        if let Some(scope) = self.scope() {
+            return Ok(scope);
+        }
+        let installed: Vec<_> = Scope::ALL
+            .into_iter()
+            .filter(|&scope| daemon.status(scope).is_installed())
+            .collect();
+        match installed.as_slice() {
+            [scope] => Ok(*scope),
+            [] => Ok(daemon.scope_or_default(None)),
+            _ => Err(e!(Error::AmbiguousScope {
+                name: daemon.name().to_string()
+            })),
+        }
+    }
+}
+
+/// What an app adds to the commands of a [`DaemonCommand`].
+pub trait Hooks {
+    /// Returns extra `(label, value)` lines for the status of an installed daemon.
+    fn status_lines(&self, _status: &Status) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    /// Runs after a plan was applied, in the process that applied it.
+    fn after_apply(&self, _plan: &Plan) {}
+}
+
+impl Hooks for () {}
+
+/// The result of a command that ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outcome {
+    exit_code: i32,
+}
+
+impl Outcome {
+    /// The outcome of a command that did what it was asked.
+    const SUCCESS: Outcome = Outcome { exit_code: 0 };
+
+    /// Returns the code the process should exit with.
+    ///
+    /// It is 0, except when `status` finds a service that does not run (3) or
+    /// none installed (4), as `systemctl status` does, or when the elevated
+    /// copy of a command failed with another code.
+    pub fn exit_code(&self) -> i32 {
+        self.exit_code
+    }
+}
+
+impl<A: clap::Args> DaemonCommand<A> {
+    /// Returns the app's install arguments, if this command installs.
+    pub fn install_args(&self) -> Option<&A> {
+        match self {
+            DaemonCommand::Install { args, .. } => Some(args),
+            _ => None,
+        }
+    }
+
+    /// Returns whether the command only reports on the service.
+    pub fn is_read_only(&self) -> bool {
+        matches!(
+            self,
+            DaemonCommand::Status { .. } | DaemonCommand::Logs { .. }
+        )
+    }
+
+    /// Returns the scope the command acts on, as [`ScopeArgs::resolve`] picks it.
+    ///
+    /// `status` without flags reports every scope the daemon is installed in.
+    ///
+    /// # Errors
+    ///
+    /// With [`Error::AmbiguousScope`] if no flag is set and the daemon is
+    /// installed in both scopes.
+    pub fn scope(&self, daemon: &Daemon) -> Result<Scope, Error> {
+        self.scope_args().resolve(daemon)
+    }
+
+    /// Returns the command's `--system` and `--user` flags.
+    fn scope_args(&self) -> ScopeArgs {
+        match self {
+            DaemonCommand::Install { scope, .. }
+            | DaemonCommand::Uninstall { scope, .. }
+            | DaemonCommand::Start { scope, .. }
+            | DaemonCommand::Stop { scope, .. }
+            | DaemonCommand::Restart { scope, .. }
+            | DaemonCommand::Status { scope }
+            | DaemonCommand::Logs { scope, .. } => *scope,
+        }
+    }
+
+    /// Runs the command like [`DaemonCommand::run_with`], without hooks.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonCommand::run_with`].
+    pub fn run(self, daemon: &Daemon) -> Result<Outcome, Error> {
+        self.run_with(daemon, &())
+    }
+
+    /// Runs the command, and prints plans, questions and results to the terminal.
+    ///
+    /// A command that changes the system service without the rights for it
+    /// asks first, and then runs again through sudo, or elevated after a
+    /// Windows UAC prompt. The process should exit with the outcome's code.
+    /// It blocks while it waits for the service manager, so async code calls
+    /// it through `tokio::task::spawn_blocking`.
+    ///
+    /// # Errors
+    ///
+    /// If the process lacks the rights the scope needs and cannot get them,
+    /// with a message that says how to run it again, or if the user declines
+    /// the plan, with [`Error::Cancelled`].
+    pub fn run_with(self, daemon: &Daemon, hooks: &impl Hooks) -> Result<Outcome, Error> {
+        let name = daemon.name();
+        match self {
+            DaemonCommand::Install {
+                scope: flags,
+                yes,
+                elevated,
+                ..
+            } => {
+                let plan = daemon.install_plan(flags.resolve(daemon)?)?;
+                run_plan(daemon, &plan, flags, yes, elevated, hooks)
+            }
+            DaemonCommand::Uninstall {
+                scope: flags,
+                yes,
+                purge,
+                elevated,
+            } => {
+                let scope = flags.resolve(daemon)?;
+                let plan = if purge {
+                    daemon.purge_plan(scope)?
+                } else {
+                    daemon.uninstall_plan(scope)?
+                };
+                run_plan(daemon, &plan, flags, yes, elevated, hooks)
+            }
+            DaemonCommand::Start {
+                scope: flags,
+                elevated,
+            } => control(daemon, flags, elevated, hooks, Daemon::start),
+            DaemonCommand::Stop {
+                scope: flags,
+                elevated,
+            } => control(daemon, flags, elevated, hooks, Daemon::stop),
+            DaemonCommand::Restart {
+                scope: flags,
+                elevated,
+            } => control(daemon, flags, elevated, hooks, Daemon::restart),
+            DaemonCommand::Status { scope } => {
+                let statuses: Vec<_> = match scope.scope() {
+                    Some(scope) => vec![daemon.status(scope)],
+                    None => Scope::ALL
+                        .into_iter()
+                        .map(|scope| daemon.status(scope))
+                        .filter(Status::is_installed)
+                        .collect(),
+                };
+                match statuses.as_slice() {
+                    [] => println!("{name} is not installed."),
+                    [status] if !status.is_installed() => {
+                        println!("{name} is not installed as a {} service.", status.scope)
+                    }
+                    statuses => {
+                        for (index, status) in statuses.iter().enumerate() {
+                            if index > 0 {
+                                println!();
+                            }
+                            let lines = hooks.status_lines(status);
+                            print!(
+                                "{}",
+                                status_text(daemon, status, is_color_enabled(), &lines)
+                            );
+                        }
+                    }
+                }
+                let exit_code = if !statuses.iter().any(Status::is_installed) {
+                    4
+                } else if statuses
+                    .iter()
+                    .any(|status| status.state != RunState::Running)
+                {
+                    3
+                } else {
+                    0
+                };
+                Ok(Outcome { exit_code })
+            }
+            DaemonCommand::Logs {
+                scope,
+                lines,
+                follow,
+            } => {
+                daemon.print_logs(scope.resolve(daemon)?, lines, follow)?;
+                Ok(Outcome::SUCCESS)
+            }
+        }
+    }
+}
+
+/// Shows a plan, asks for confirmation, and applies it, in an elevated copy if it needs one.
+///
+/// The elevated copy of a command neither shows the plan nor asks again.
+fn run_plan(
+    daemon: &Daemon,
+    plan: &Plan,
+    flags: ScopeArgs,
+    yes: bool,
+    elevated: Option<PathBuf>,
+    hooks: &impl Hooks,
+) -> Result<Outcome, Error> {
+    let is_copy = start_copy(elevated)?;
+    if !is_copy {
+        println!("{plan}");
+    }
+    let scope = plan.scope();
+    if scope == Scope::System && !privilege::is_elevated() && !is_copy {
+        ask(yes)?;
+        return rerun_elevated(daemon, flags);
+    }
+    plan.check_privileges()?;
+    if !is_copy {
+        ask(yes)?;
+    }
+    let total = plan.steps().len();
+    plan.apply_with(|index, text| println!("[{}/{total}] {text}", index + 1))?;
+    hooks.after_apply(plan);
+    let name = daemon.name();
+    if plan.action() == Action::Uninstall {
+        println!("{name} is no longer installed as a {scope} service.");
+    } else {
+        println!("{name} is installed as a {scope} service.");
+        print_status(daemon, scope, hooks);
+    }
+    Ok(Outcome::SUCCESS)
+}
+
+/// Starts, stops or restarts the service, in an elevated copy if it needs one.
+fn control(
+    daemon: &Daemon,
+    flags: ScopeArgs,
+    elevated: Option<PathBuf>,
+    hooks: &impl Hooks,
+    change: fn(&Daemon, Scope) -> Result<(), Error>,
+) -> Result<Outcome, Error> {
+    let is_copy = start_copy(elevated)?;
+    let scope = flags.resolve(daemon)?;
+    if scope == Scope::System && !privilege::is_elevated() && !is_copy {
+        return rerun_elevated(daemon, flags);
+    }
+    change(daemon, scope)?;
+    print_status(daemon, scope, hooks);
+    Ok(Outcome::SUCCESS)
+}
+
+/// Returns whether this process is the elevated copy of a command, and sends a Windows copy's
+/// output to the original.
+fn start_copy(elevated: Option<PathBuf>) -> Result<bool, Error> {
+    let Some(output) = elevated else {
+        return Ok(false);
+    };
+    #[cfg(windows)]
+    if !output.as_os_str().is_empty() {
+        elevate::send_output_to(&output)?;
+    }
+    #[cfg(not(windows))]
+    drop(output);
+    Ok(true)
+}
+
+/// Runs this command again with the rights of the system scope, and returns its outcome.
+fn rerun_elevated(daemon: &Daemon, flags: ScopeArgs) -> Result<Outcome, Error> {
+    let mut extra: Vec<OsString> = Vec::new();
+    if flags.scope().is_none() {
+        extra.push("--system".into());
+    }
+    extra.push("--elevated".into());
+    match elevate::rerun(daemon.name(), extra)? {
+        Some(exit_code) => Ok(Outcome { exit_code }),
+        // Without a way to elevate, this fails with how to run the command again.
+        None => privilege::check(Scope::System).map(|()| Outcome::SUCCESS),
+    }
+}
+
+/// Asks for confirmation unless `yes` is set.
+fn ask(yes: bool) -> Result<(), Error> {
+    if yes {
+        return Ok(());
+    }
+    match confirm("Continue?") {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(e!(Error::Cancelled)),
+        Err(err) => {
+            eprintln!("Pass --yes to proceed without being asked.");
+            Err(err)
+        }
+    }
+}
+
+/// Prints the state of the daemon in `scope`.
+fn print_status(daemon: &Daemon, scope: Scope, hooks: &impl Hooks) {
+    let status = daemon.status(scope);
+    let lines = hooks.status_lines(&status);
+    print!(
+        "{}",
+        status_text(daemon, &status, is_color_enabled(), &lines)
+    );
+}
+
+/// Returns a status block in the style of `systemctl status`.
+fn status_text(
+    daemon: &Daemon,
+    status: &Status,
+    color: bool,
+    extra: &[(String, String)],
+) -> String {
+    let paint = |text: &str, code: &str| {
+        if color {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    };
+    let (bullet, code) = match status.state {
+        RunState::Running => ("\u{25cf}", "1;32"),
+        RunState::Failed => ("\u{25cf}", "1;31"),
+        RunState::Unknown => ("\u{25cf}", "1;33"),
+        RunState::Stopped | RunState::NotInstalled => ("\u{25cb}", "1"),
+    };
+    let name = daemon.name();
+    let mut text = match &daemon.description {
+        Some(description) => format!("{} {name} - {description}\n", paint(bullet, code)),
+        None => format!("{} {name}\n", paint(bullet, code)),
+    };
+    let mut line = |label: &str, value: &str| text.push_str(&format!("{label:>9}: {value}\n"));
+    line("Scope", &status.scope.to_string());
+    match (&status.version, &daemon.version) {
+        (Some(installed), Some(own)) if installed != own => {
+            line("Version", &format!("{installed} (this binary is {own})"))
+        }
+        (Some(installed), _) => line("Version", installed),
+        (None, _) => {}
+    }
+    let state = paint(&status.state.to_string(), code);
+    match &status.since {
+        Some(since) => line("State", &format!("{state} since {since}")),
+        None => line("State", &state),
+    }
+    if let Some(pid) = status.pid {
+        line("PID", &pid.to_string());
+    }
+    if let Some(layout) = &status.layout {
+        line("Binary", &layout.binary.display().to_string());
+        match &layout.definition {
+            Some(definition) => line("Service", &definition.display().to_string()),
+            None if cfg!(windows) && status.scope == Scope::System => {
+                line("Service", &format!("Windows service {name}"))
+            }
+            None if cfg!(windows) => line(
+                "Service",
+                &format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\{name}"),
+            ),
+            None => {}
+        }
+        line("Data", &layout.data_dir.display().to_string());
+        match &layout.log_file {
+            Some(log) => line("Log", &log.display().to_string()),
+            None => {
+                let unit = match status.scope {
+                    Scope::System => format!("-u {name}.service"),
+                    Scope::User => format!("--user-unit {name}.service"),
+                };
+                line("Log", &format!("journalctl {unit}"));
+            }
+        }
+    }
+    for (label, value) in extra {
+        line(label, value);
+    }
+    text
+}
+
+/// Returns whether to color the output.
+///
+/// Windows consoles show escape codes only in Windows Terminal, unless the
+/// program enables them.
+fn is_color_enabled() -> bool {
+    std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none()
+        && (!cfg!(windows) || std::env::var_os("WT_SESSION").is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::Layout;
+
+    #[test]
+    fn status_text_lists_what_systemctl_would() {
+        let daemon = Daemon::new("pigeons")
+            .description("carrier pigeons")
+            .version("0.3.0");
+        let status = Status {
+            scope: Scope::User,
+            state: RunState::Running,
+            pid: Some(1234),
+            since: Some("Fri 2026-12-18 10:00:00 CET".into()),
+            version: Some("0.2.6".into()),
+            args: Some(vec!["run".into()]),
+            layout: Some(Layout {
+                binary: PathBuf::from("/home/me/.local/bin/pigeons"),
+                definition: Some(PathBuf::from(
+                    "/home/me/.config/systemd/user/pigeons.service",
+                )),
+                data_dir: PathBuf::from("/home/me/.local/share/pigeons"),
+                log_file: Some(PathBuf::from("/home/me/pigeons.log")),
+            }),
+        };
+
+        let plain = status_text(&daemon, &status, false, &[]);
+        let colored = status_text(&daemon, &status, true, &[]);
+
+        assert_eq!(
+            plain,
+            "\u{25cf} pigeons - carrier pigeons\n\
+             \x20   Scope: user\n\
+             \x20 Version: 0.2.6 (this binary is 0.3.0)\n\
+             \x20   State: running since Fri 2026-12-18 10:00:00 CET\n\
+             \x20     PID: 1234\n\
+             \x20  Binary: /home/me/.local/bin/pigeons\n\
+             \x20 Service: /home/me/.config/systemd/user/pigeons.service\n\
+             \x20    Data: /home/me/.local/share/pigeons\n\
+             \x20     Log: /home/me/pigeons.log\n"
+        );
+        assert!(colored.contains("\x1b[1;32mrunning\x1b[0m"), "{colored}");
+    }
+}

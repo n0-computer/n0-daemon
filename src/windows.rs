@@ -1,0 +1,1045 @@
+//! Windows services for the system scope, and dispatch to the user scope.
+
+use std::{
+    env,
+    ffi::{OsStr, OsString, c_void},
+    fs::{self, File},
+    io, iter, mem,
+    os::windows::{
+        ffi::{OsStrExt as _, OsStringExt as _},
+        fs::MetadataExt as _,
+        io::IntoRawHandle as _,
+    },
+    panic::{self, AssertUnwindSafe},
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    ptr,
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use n0_error::e;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
+use windows_service::{
+    Error as ServiceError, define_windows_service,
+    service::{
+        Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceControl,
+        ServiceControlAccept, ServiceDependency, ServiceErrorControl, ServiceExitCode,
+        ServiceFailureActions, ServiceFailureResetPeriod, ServiceInfo, ServiceSidType,
+        ServiceStartType, ServiceState, ServiceStatus, ServiceType,
+    },
+    service_control_handler::{self, ServiceControlHandlerResult},
+    service_dispatcher,
+    service_manager::{ServiceManager as Scm, ServiceManagerAccess},
+};
+use windows_sys::{
+    Win32::{
+        Foundation::{
+            CloseHandle, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, ERROR_FILE_NOT_FOUND,
+            ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
+            ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NEVER_STARTED, ERROR_SERVICE_NOT_ACTIVE,
+            ERROR_SUCCESS, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
+            LocalFree, SetHandleInformation,
+        },
+        Security::{
+            ACL,
+            Authorization::{
+                EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS,
+                SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN,
+            },
+            CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid,
+            GetLengthSid, GetTokenInformation, IsWellKnownSid, LookupAccountNameW,
+            OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+            PSID, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+            UNPROTECTED_DACL_SECURITY_INFORMATION, WELL_KNOWN_SID_TYPE,
+            WinBuiltinAdministratorsSid, WinBuiltinUsersSid, WinLocalSystemSid,
+        },
+        Storage::FileSystem::{
+            DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT, FILE_GENERIC_EXECUTE,
+            FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+        },
+        System::{
+            Com::CoTaskMemFree,
+            Console::{
+                GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+            },
+            Registry::{HKEY_LOCAL_MACHINE, REG_MULTI_SZ, RegDeleteKeyValueW, RegSetKeyValueW},
+            Services::{ChangeServiceConfigW, SERVICE_NO_CHANGE},
+            SystemInformation::GetSystemDirectoryW,
+            Threading::{GetCurrentProcess, OpenProcessToken},
+        },
+        UI::Shell::SHGetKnownFolderPath,
+    },
+    core::{GUID, PWSTR},
+};
+
+use crate::{
+    Daemon, Error, RunState, Scope,
+    daemon::Target,
+    files, firewall,
+    manager::{ServiceManager, ServiceStep},
+    platform, serve,
+    status::Observation,
+    windows_user,
+};
+
+/// How long a stop may take before it counts as failed.
+const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long to wait for the service control manager to remove a deleted service.
+const UNREGISTER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The daemon's main function, waiting for the service control manager to run it.
+///
+/// It returns whether the daemon succeeded.
+type Job = Box<dyn FnOnce(CancellationToken) -> bool + Send>;
+
+/// The job [`service_main`] runs.
+static JOB: Mutex<Option<Job>> = Mutex::new(None);
+/// The service's name, log file and data directory.
+static SERVICE: OnceLock<ServiceFiles> = OnceLock::new();
+/// Whether the service control manager has called [`service_main`].
+static DISPATCHED: AtomicBool = AtomicBool::new(false);
+
+/// What [`service_main`] needs to know about the service.
+struct ServiceFiles {
+    name: String,
+    log: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+}
+
+/// The service control manager, running the system service as a virtual account.
+#[derive(Debug)]
+pub(crate) struct WindowsService;
+
+impl ServiceManager for WindowsService {
+    fn definition(&self, _target: &Target<'_>) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
+
+    fn has_register_step(&self) -> bool {
+        true
+    }
+
+    fn has_data_dir_permissions(&self, _target: &Target<'_>) -> bool {
+        true
+    }
+
+    fn has_firewall_rules(&self, target: &Target<'_>) -> bool {
+        target.daemon.windows_firewall
+    }
+
+    fn install_notes(&self, target: &Target<'_>) -> Vec<String> {
+        target
+            .daemon
+            .after
+            .iter()
+            .filter(|name| !is_service_installed(name))
+            .map(|name| {
+                format!(
+                    "The Windows service {name} is not installed, so {} does not wait for it.",
+                    target.daemon.name
+                )
+            })
+            .collect()
+    }
+
+    fn step_text(&self, step: ServiceStep, target: &Target<'_>) -> String {
+        let name = &target.daemon.name;
+        match step {
+            ServiceStep::Stop => format!("Stop the Windows service {name}"),
+            ServiceStep::Register => format!(
+                "Register the Windows service {name} to run `{}` at boot as {account}, and let \
+                 {account} change {}",
+                target.command_text(),
+                target.layout.data_dir.display(),
+                account = account(target.daemon)
+            ),
+            ServiceStep::AddFirewallRules => format!(
+                "Allow {} through Windows Firewall for UDP and HTTPS",
+                target.layout.binary.display()
+            ),
+            ServiceStep::Start => format!("Start the Windows service {name}"),
+            ServiceStep::Unregister => format!("Delete the Windows service {name}"),
+            ServiceStep::RemoveFirewallRules => {
+                format!("Remove the Windows Firewall rules for {name}")
+            }
+        }
+    }
+
+    fn create_data_dir(&self, _target: &Target<'_>, path: &Path) -> Result<(), Error> {
+        create_data_dir(path)
+    }
+
+    fn register(&self, target: &Target<'_>) -> Result<(), Error> {
+        register(target)
+    }
+
+    fn unregister(&self, target: &Target<'_>) -> Result<(), Error> {
+        unregister(target)
+    }
+
+    fn add_firewall_rules(&self, target: &Target<'_>) -> Result<(), Error> {
+        firewall::add(&target.daemon.name, &target.layout.binary)
+    }
+
+    fn remove_firewall_rules(&self, target: &Target<'_>) -> Result<(), Error> {
+        firewall::remove(&target.daemon.name)
+    }
+
+    fn start(&self, target: &Target<'_>) -> Result<(), Error> {
+        let service = open(target, ServiceAccess::START | ServiceAccess::QUERY_STATUS)?;
+        match service.start::<&OsStr>(&[]) {
+            Err(ServiceError::Winapi(err))
+                if err.raw_os_error() == Some(ERROR_SERVICE_ALREADY_RUNNING as i32) =>
+            {
+                Ok(())
+            }
+            result => result.map_err(scm_error("start the service")),
+        }
+    }
+
+    fn stop(&self, target: &Target<'_>) -> Result<(), Error> {
+        let service = open(target, ServiceAccess::STOP | ServiceAccess::QUERY_STATUS)?;
+        match service.stop() {
+            Err(ServiceError::Winapi(err))
+                if err.raw_os_error() == Some(ERROR_SERVICE_NOT_ACTIVE as i32) => {}
+            result => {
+                result.map_err(scm_error("stop the service"))?;
+            }
+        }
+        platform::wait_until(&target.daemon.name, "stop", STOP_TIMEOUT, || {
+            service
+                .query_status()
+                .is_ok_and(|status| status.current_state == ServiceState::Stopped)
+        })
+    }
+
+    fn restart(&self, target: &Target<'_>) -> Result<(), Error> {
+        self.stop(target)?;
+        self.start(target)
+    }
+
+    fn observe(&self, target: &Target<'_>) -> Observation {
+        let service = match open(target, ServiceAccess::QUERY_STATUS) {
+            Ok(service) => service,
+            Err(Error::Windows {
+                source: ServiceError::Winapi(err),
+                ..
+            }) if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => {
+                return RunState::NotInstalled.into();
+            }
+            Err(err) => {
+                tracing::debug!("cannot open the {} service: {err}", target.daemon.name);
+                return RunState::Unknown.into();
+            }
+        };
+        match service.query_status() {
+            Ok(status) => {
+                let state = match (status.current_state, status.exit_code) {
+                    (ServiceState::Running, _) => RunState::Running,
+                    (
+                        ServiceState::Stopped,
+                        ServiceExitCode::Win32(0 | ERROR_SERVICE_NEVER_STARTED),
+                    ) => RunState::Stopped,
+                    (ServiceState::Stopped, _) => RunState::Failed,
+                    _ => RunState::Running,
+                };
+                Observation {
+                    state,
+                    pid: status.process_id,
+                    since: None,
+                }
+            }
+            Err(err) => {
+                tracing::debug!("cannot query the {} service: {err}", target.daemon.name);
+                RunState::Unknown.into()
+            }
+        }
+    }
+}
+
+/// Returns the virtual account the service runs as.
+fn account(daemon: &Daemon) -> String {
+    format!(r"NT SERVICE\{}", daemon.name)
+}
+
+/// Returns a function that wraps an error of the service control manager.
+fn scm_error(action: &'static str) -> impl FnOnce(ServiceError) -> Error {
+    move |source| e!(Error::Windows { action, source })
+}
+
+/// Opens the service with `access`.
+fn open(target: &Target<'_>, access: ServiceAccess) -> Result<Service, Error> {
+    Scm::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(scm_error("connect to the service control manager"))?
+        .open_service(&target.daemon.name, access)
+        .map_err(scm_error("open the service"))
+}
+
+/// Returns whether a Windows service called `name` is installed, or may be.
+fn is_service_installed(name: &str) -> bool {
+    let service = Scm::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|manager| manager.open_service(name, ServiceAccess::QUERY_STATUS));
+    !matches!(
+        service,
+        Err(ServiceError::Winapi(err))
+            if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32)
+    )
+}
+
+/// Creates the service, or updates the configuration of an existing one.
+fn register(target: &Target<'_>) -> Result<(), Error> {
+    let daemon = target.daemon;
+    let manager = Scm::local_computer(
+        None::<&str>,
+        ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
+    )
+    .map_err(scm_error("connect to the service control manager"))?;
+    // A dependency on a missing service would keep this one from starting.
+    let after: Vec<&String> = daemon
+        .after
+        .iter()
+        .filter(|name| is_service_installed(name))
+        .collect();
+    // A restart action in the failure actions needs the right to start the service.
+    let access = ServiceAccess::CHANGE_CONFIG | ServiceAccess::QUERY_CONFIG | ServiceAccess::START;
+    let info = ServiceInfo {
+        name: OsString::from(&daemon.name),
+        display_name: OsString::from(&daemon.name),
+        service_type: ServiceType::OWN_PROCESS,
+        start_type: ServiceStartType::AutoStart,
+        error_control: ServiceErrorControl::Normal,
+        executable_path: target.layout.binary.clone(),
+        launch_arguments: daemon.args.iter().map(OsString::from).collect(),
+        dependencies: after
+            .iter()
+            .map(|name| ServiceDependency::Service(OsString::from(name)))
+            .collect(),
+        account_name: Some(OsString::from(account(daemon))),
+        account_password: None,
+    };
+    let service = match manager.open_service(&daemon.name, access) {
+        Ok(service) => {
+            service
+                .change_config(&info)
+                .map_err(scm_error("update the service configuration"))?;
+            if after.is_empty() {
+                clear_dependencies(&service)?;
+            }
+            service
+        }
+        Err(ServiceError::Winapi(err))
+            if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) =>
+        {
+            manager
+                .create_service(&info, access)
+                .map_err(scm_error("create the service"))?
+        }
+        Err(source) => return Err(scm_error("open the service")(source)),
+    };
+    service
+        .set_description(daemon.description_or_name())
+        .map_err(scm_error("set the service description"))?;
+    service
+        .set_delayed_auto_start(true)
+        .map_err(scm_error("delay the service's start"))?;
+    service
+        .set_config_service_sid_info(ServiceSidType::Unrestricted)
+        .map_err(scm_error("give the service its own security identifier"))?;
+    let restart = |seconds| ServiceAction {
+        action_type: ServiceActionType::Restart,
+        delay: Duration::from_secs(seconds),
+    };
+    service
+        .update_failure_actions(ServiceFailureActions {
+            reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(24 * 60 * 60)),
+            reboot_msg: None,
+            command: None,
+            actions: Some(vec![restart(5), restart(60), restart(600)]),
+        })
+        .map_err(scm_error("set the service's restart policy"))?;
+    set_environment(daemon)?;
+    service
+        .set_failure_actions_on_non_crash_failures(true)
+        .map_err(scm_error("restart the service when it fails"))?;
+    // The service's account exists only once the service does.
+    grant_modify(&target.layout.data_dir, &account_sid(&account(daemon))?)
+}
+
+/// Removes the dependencies of an existing service.
+///
+/// An empty list in [`ServiceInfo`] leaves them unchanged.
+fn clear_dependencies(service: &Service) -> Result<(), Error> {
+    let none = [0u16; 2];
+    // SAFETY: The handle is open for the lifetime of `service`, and the
+    // dependency list is an empty double-null-terminated string. Null pointers
+    // leave the other settings unchanged.
+    let changed = unsafe {
+        ChangeServiceConfigW(
+            service.raw_handle(),
+            SERVICE_NO_CHANGE,
+            SERVICE_NO_CHANGE,
+            SERVICE_NO_CHANGE,
+            ptr::null(),
+            ptr::null(),
+            ptr::null_mut(),
+            none.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+        )
+    };
+    if changed == 0 {
+        return Err(e!(Error::Os {
+            action: "remove the service's dependencies",
+            source: io::Error::last_os_error()
+        }));
+    }
+    Ok(())
+}
+
+/// Deletes the service, and waits until the service control manager has removed it.
+fn unregister(target: &Target<'_>) -> Result<(), Error> {
+    let manager = Scm::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(scm_error("connect to the service control manager"))?;
+    let service = match manager.open_service(&target.daemon.name, ServiceAccess::DELETE) {
+        Ok(service) => service,
+        Err(ServiceError::Winapi(err))
+            if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) =>
+        {
+            return Ok(());
+        }
+        Err(source) => return Err(scm_error("open the service")(source)),
+    };
+    match service.delete() {
+        Err(ServiceError::Winapi(err))
+            if err.raw_os_error() == Some(ERROR_SERVICE_MARKED_FOR_DELETE as i32) => {}
+        result => result.map_err(scm_error("delete the service"))?,
+    }
+    drop(service);
+    let removed = platform::wait_until(
+        &target.daemon.name,
+        "unregister",
+        UNREGISTER_TIMEOUT,
+        || {
+            matches!(
+                manager.open_service(&target.daemon.name, ServiceAccess::QUERY_STATUS),
+                Err(ServiceError::Winapi(err))
+                    if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32)
+            )
+        },
+    );
+    if let Err(err) = removed {
+        // Windows removes the service once no program has it open.
+        tracing::warn!("{err}; Windows removes the service once nothing uses it");
+    }
+    Ok(())
+}
+
+/// Returns a null-terminated UTF-16 copy of `text`.
+pub(crate) fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
+    text.as_ref().encode_wide().chain(iter::once(0)).collect()
+}
+
+/// Returns an error for a failed Windows call.
+fn os_error(action: &'static str, code: u32) -> Error {
+    e!(Error::Os {
+        action,
+        source: std::io::Error::from_raw_os_error(code as i32)
+    })
+}
+
+/// Writes the service's environment variables where the service control manager reads them.
+fn set_environment(daemon: &Daemon) -> Result<(), Error> {
+    let key = wide(format!(
+        r"SYSTEM\CurrentControlSet\Services\{}",
+        daemon.name
+    ));
+    let value = wide("Environment");
+    let status = if daemon.env.is_empty() {
+        // SAFETY: The key and value names are null-terminated.
+        let status =
+            unsafe { RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr()) };
+        if status == ERROR_FILE_NOT_FOUND {
+            ERROR_SUCCESS
+        } else {
+            status
+        }
+    } else {
+        // A multi-string is a list of null-terminated strings, ended by one more null.
+        let data: Vec<u16> = daemon
+            .env
+            .iter()
+            .flat_map(|(key, value)| wide(format!("{key}={value}")))
+            .chain(iter::once(0))
+            .collect();
+        // SAFETY: The names are null-terminated and the data has the length passed.
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                value.as_ptr(),
+                REG_MULTI_SZ,
+                data.as_ptr().cast(),
+                (data.len() * 2) as u32,
+            )
+        }
+    };
+    if status != ERROR_SUCCESS {
+        return Err(e!(Error::Os {
+            action: "set the service's environment",
+            source: std::io::Error::from_raw_os_error(status as i32)
+        }));
+    }
+    Ok(())
+}
+
+/// Looks up the security identifier of an account.
+fn account_sid(account: &str) -> Result<Vec<u8>, Error> {
+    let account_wide = wide(account);
+    let mut sid_len = 0u32;
+    let mut domain_len = 0u32;
+    let mut sid_use = 0;
+    // SAFETY: The first call only asks for the buffer sizes. The second gets
+    // buffers of exactly those sizes.
+    unsafe {
+        LookupAccountNameW(
+            ptr::null(),
+            account_wide.as_ptr(),
+            ptr::null_mut(),
+            &mut sid_len,
+            ptr::null_mut(),
+            &mut domain_len,
+            &mut sid_use,
+        );
+        let code = GetLastError();
+        if code != ERROR_INSUFFICIENT_BUFFER {
+            return Err(os_error("look up the service's account", code));
+        }
+        let mut sid = vec![0u8; sid_len as usize];
+        let mut domain = vec![0u16; domain_len as usize];
+        if LookupAccountNameW(
+            ptr::null(),
+            account_wide.as_ptr(),
+            sid.as_mut_ptr().cast(),
+            &mut sid_len,
+            domain.as_mut_ptr(),
+            &mut domain_len,
+            &mut sid_use,
+        ) == 0
+        {
+            return Err(os_error("look up the service's account", GetLastError()));
+        }
+        sid.truncate(sid_len as usize);
+        Ok(sid)
+    }
+}
+
+/// Creates the system data directory, or checks an existing one, and lets
+/// only administrators change it.
+///
+/// Every user may create folders and files in `%ProgramData%`, so a directory
+/// another user created first, or one that inherits that right, would let
+/// them change the service's data.
+fn create_data_dir(path: &Path) -> Result<(), Error> {
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        let reason = if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            Some("it is a link")
+        } else if !is_owned_by_administrators(path)? {
+            Some("it belongs to a user who is not an administrator")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return Err(e!(Error::InsecureDirectory {
+                path: path.into(),
+                reason
+            }));
+        }
+    }
+    files::create_dir(path)?;
+    visit_contents(path, &mut |_| Ok(()))?;
+    let system = well_known_sid(WinLocalSystemSid)?;
+    let administrators = well_known_sid(WinBuiltinAdministratorsSid)?;
+    let users = well_known_sid(WinBuiltinUsersSid)?;
+    let entries = [
+        access_entry(&system, FILE_ALL_ACCESS),
+        access_entry(&administrators, FILE_ALL_ACCESS),
+        access_entry(&users, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE),
+    ];
+    set_protected_dacl(path, &entries, false)?;
+    // A user who created an entry before would otherwise keep changing it as its owner.
+    visit_contents(path, &mut |entry| reset_security(entry, &administrators))
+}
+
+/// Calls `visit` for every entry below `dir`, each before the entries inside it.
+///
+/// # Errors
+///
+/// With [`Error::InsecureDirectory`] if an entry is a link, because it could lead outside `dir`.
+fn visit_contents(
+    dir: &Path,
+    visit: &mut impl FnMut(&Path) -> Result<(), Error>,
+) -> Result<(), Error> {
+    for entry in fs::read_dir(dir).map_err(files::io_error("read", dir))? {
+        let path = entry.map_err(files::io_error("read", dir))?.path();
+        let metadata = fs::symlink_metadata(&path).map_err(files::io_error("read", &path))?;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(e!(Error::InsecureDirectory {
+                path: path.clone(),
+                reason: "it is a link"
+            }));
+        }
+        visit(&path)?;
+        if metadata.is_dir() {
+            visit_contents(&path, visit)?;
+        }
+    }
+    Ok(())
+}
+
+/// Makes `owner` own `path`, and leaves it only the access it inherits from its directory.
+fn reset_security(path: &Path, owner: &[u8]) -> Result<(), Error> {
+    let path_wide = wide(path);
+    let action = "take over a file in the data directory";
+    // SAFETY: The owner outlives the call, and the empty ACL is freed once, after it.
+    unsafe {
+        let mut empty: *mut ACL = ptr::null_mut();
+        let status = SetEntriesInAclW(0, ptr::null(), ptr::null(), &mut empty);
+        if status != ERROR_SUCCESS {
+            return Err(os_error(action, status));
+        }
+        let status = SetNamedSecurityInfoW(
+            path_wide.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION
+                | DACL_SECURITY_INFORMATION
+                | UNPROTECTED_DACL_SECURITY_INFORMATION,
+            owner.as_ptr().cast_mut().cast(),
+            ptr::null_mut(),
+            empty,
+            ptr::null_mut(),
+        );
+        LocalFree(empty.cast());
+        if status != ERROR_SUCCESS {
+            return Err(os_error(action, status));
+        }
+    }
+    Ok(())
+}
+
+/// Lets the account with security identifier `sid` read, write and delete in `path`.
+fn grant_modify(path: &Path, sid: &[u8]) -> Result<(), Error> {
+    let entry = access_entry(
+        sid,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE,
+    );
+    set_protected_dacl(path, &[entry], true)
+}
+
+/// Returns an access control entry that gives `sid` the `permissions` in a
+/// directory and everything in it.
+fn access_entry(sid: &[u8], permissions: u32) -> EXPLICIT_ACCESS_W {
+    // SAFETY: All zeros is a valid EXPLICIT_ACCESS_W.
+    let mut access: EXPLICIT_ACCESS_W = unsafe { mem::zeroed() };
+    access.grfAccessPermissions = permissions;
+    access.grfAccessMode = SET_ACCESS;
+    access.grfInheritance = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+    access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    access.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
+    access.Trustee.ptstrName = sid.as_ptr().cast_mut().cast();
+    access
+}
+
+/// Sets the access control list of `path` to `entries`, added to the
+/// current list when `merge` is set, and stops it inheriting from its parent.
+fn set_protected_dacl(
+    path: &Path,
+    entries: &[EXPLICIT_ACCESS_W],
+    merge: bool,
+) -> Result<(), Error> {
+    let path_wide = wide(path);
+    let action = "set who may change the data directory";
+    // SAFETY: The entries point into SIDs that outlive the calls. The security
+    // descriptor and the new ACL are freed once, after their last use.
+    unsafe {
+        let mut descriptor: *mut c_void = ptr::null_mut();
+        let mut existing: *mut ACL = ptr::null_mut();
+        if merge {
+            let status = GetNamedSecurityInfoW(
+                path_wide.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut existing,
+                ptr::null_mut(),
+                &mut descriptor,
+            );
+            if status != ERROR_SUCCESS {
+                return Err(os_error(action, status));
+            }
+        }
+        let mut updated: *mut ACL = ptr::null_mut();
+        let status = SetEntriesInAclW(
+            entries.len() as u32,
+            entries.as_ptr(),
+            existing,
+            &mut updated,
+        );
+        if status != ERROR_SUCCESS {
+            LocalFree(descriptor);
+            return Err(os_error(action, status));
+        }
+        let status = SetNamedSecurityInfoW(
+            path_wide.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            updated,
+            ptr::null_mut(),
+        );
+        LocalFree(updated.cast());
+        LocalFree(descriptor);
+        if status != ERROR_SUCCESS {
+            return Err(os_error(action, status));
+        }
+    }
+    Ok(())
+}
+
+/// Returns whether the Administrators group, the system, or this process's user owns `path`.
+fn is_owned_by_administrators(path: &Path) -> Result<bool, Error> {
+    let path_wide = wide(path);
+    let user = current_user_sid()?;
+    // SAFETY: The owner points into the descriptor, which is freed after its last use.
+    unsafe {
+        let mut owner: PSID = ptr::null_mut();
+        let mut descriptor: *mut c_void = ptr::null_mut();
+        let status = GetNamedSecurityInfoW(
+            path_wide.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut descriptor,
+        );
+        if status != ERROR_SUCCESS {
+            return Err(os_error("read the owner of the data directory", status));
+        }
+        let owned = IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+            || IsWellKnownSid(owner, WinLocalSystemSid) != 0
+            || EqualSid(owner, user.as_ptr().cast_mut().cast()) != 0;
+        LocalFree(descriptor);
+        Ok(owned)
+    }
+}
+
+/// Returns a well-known security identifier, such as the Administrators group's.
+fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> Result<Vec<u8>, Error> {
+    let mut sid = vec![0u8; SECURITY_MAX_SID_SIZE as usize];
+    let mut len = SECURITY_MAX_SID_SIZE;
+    // SAFETY: The buffer holds `len` bytes.
+    let created =
+        unsafe { CreateWellKnownSid(kind, ptr::null_mut(), sid.as_mut_ptr().cast(), &mut len) };
+    if created == 0 {
+        return Err(e!(Error::Os {
+            action: "look up a built-in account",
+            source: io::Error::last_os_error()
+        }));
+    }
+    sid.truncate(len as usize);
+    Ok(sid)
+}
+
+/// Returns the security identifier of the user this process runs as.
+fn current_user_sid() -> Result<Vec<u8>, Error> {
+    let os_error = || {
+        e!(Error::Os {
+            action: "look up the current user",
+            source: io::Error::last_os_error()
+        })
+    };
+    // SAFETY: The token is closed once. The buffer is sized by the first call
+    // and aligned for TOKEN_USER, whose SID points into the buffer.
+    unsafe {
+        let mut token: HANDLE = ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(os_error());
+        }
+        let mut len = 0u32;
+        GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut len);
+        let mut buffer = vec![0u64; (len as usize).div_ceil(8)];
+        let ok = GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), len, &mut len);
+        CloseHandle(token);
+        if ok == 0 {
+            return Err(os_error());
+        }
+        let sid = (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        Ok(std::slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize).to_vec())
+    }
+}
+
+/// Returns the path of a program in the Windows system directory.
+///
+/// Running it by name would look next to this binary first, where a download
+/// folder may hold a planted copy.
+pub(crate) fn system_program(name: &str) -> Result<PathBuf, Error> {
+    let mut buffer = [0u16; 512];
+    // SAFETY: The buffer holds the number of units passed.
+    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    let dir = buffer
+        .get(..len)
+        .filter(|dir| !dir.is_empty())
+        .ok_or_else(|| {
+            e!(Error::Os {
+                action: "find the Windows system directory",
+                source: io::Error::last_os_error()
+            })
+        })?;
+    Ok(PathBuf::from(OsString::from_wide(dir)).join(name))
+}
+
+/// Spawns `command` without passing it this process's standard handles.
+///
+/// Windows hands every inheritable handle to a child, so a long-lived child
+/// would keep the pipes of a caller such as `| tee` open.
+pub(crate) fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    let inherited = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|which| {
+        // SAFETY: Both calls fail harmlessly on a null or invalid handle.
+        unsafe {
+            let handle = GetStdHandle(which);
+            let mut flags = 0;
+            let inherits =
+                GetHandleInformation(handle, &mut flags) != 0 && flags & HANDLE_FLAG_INHERIT != 0;
+            if inherits {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+            (handle, inherits)
+        }
+    });
+    let child = command.spawn();
+    for (handle, inherits) in inherited {
+        if inherits {
+            // SAFETY: The handle was valid above and is still open.
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
+        }
+    }
+    child
+}
+
+/// Sends standard output and error to `path`, because a service has no console.
+///
+/// The standard library looks the handles up on every write, so this also
+/// redirects a logger that writes to standard output.
+pub(crate) fn redirect_output(path: &Path) -> Result<(), Error> {
+    if let Some(dir) = path.parent() {
+        files::create_dir(dir)?;
+    }
+    if let Err(err) = platform::rotate_log(path) {
+        tracing::warn!("{err}");
+    }
+    let file = File::options()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|source| {
+            e!(Error::Io {
+                action: "open",
+                path: path.into(),
+                source
+            })
+        })?;
+    // The handle stays open for the rest of the process.
+    let handle = file.into_raw_handle();
+    // SAFETY: The handle is a valid file handle that is never closed.
+    unsafe {
+        SetStdHandle(STD_OUTPUT_HANDLE, handle);
+        SetStdHandle(STD_ERROR_HANDLE, handle);
+    }
+    Ok(())
+}
+
+/// Returns a folder Windows knows, such as `FOLDERID_ProgramData`.
+pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
+    let mut path: PWSTR = ptr::null_mut();
+    // SAFETY: Windows allocates the path, which is read up to its terminating
+    // zero and freed once, also when the call fails.
+    unsafe {
+        let status = SHGetKnownFolderPath(id, 0, ptr::null_mut(), &mut path);
+        let folder = (status >= 0 && !path.is_null()).then(|| {
+            let len = (0..).take_while(|&i| *path.add(i) != 0).count();
+            PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, len)))
+        });
+        CoTaskMemFree(path.cast());
+        folder
+    }
+}
+
+/// Returns whether the service control manager runs this process as a service.
+pub(crate) fn is_dispatched() -> bool {
+    DISPATCHED.load(Ordering::Relaxed)
+}
+
+/// Runs `main` under the service control manager when it started the
+/// process, and as a user daemon or in the foreground otherwise.
+pub(crate) async fn serve<F, Fut, T, E>(daemon: &Daemon, main: F) -> Result<T, E>
+where
+    F: FnOnce(serve::DaemonCtx) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<T, E>>,
+    T: Send + 'static,
+    E: From<Error> + Send + 'static,
+{
+    let result = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&result);
+    let runtime = tokio::runtime::Handle::current();
+    let job_daemon = daemon.clone();
+    let job: Job = Box::new(move |token| {
+        // The context is made here, once it is known whether the service control manager runs it.
+        let ctx = serve::DaemonCtx::new(&job_daemon, token);
+        // A panic must not unwind into the service control manager's thread.
+        let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                let _rotation = serve::rotate_log_regularly(&ctx);
+                main(ctx).await
+            })
+        }));
+        let succeeded = matches!(outcome, Ok(Ok(_)));
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
+        succeeded
+    });
+    *JOB.lock().unwrap_or_else(PoisonError::into_inner) = Some(job);
+    let layout = daemon.layout(Scope::System).ok();
+    SERVICE
+        .set(ServiceFiles {
+            name: daemon.name.clone(),
+            log: layout.as_ref().and_then(|layout| layout.log_file.clone()),
+            data_dir: layout.map(|layout| layout.data_dir),
+        })
+        .ok();
+
+    let name = daemon.name.clone();
+    let dispatched =
+        tokio::task::spawn_blocking(move || service_dispatcher::start(name, ffi_service_main))
+            .await;
+    match dispatched {
+        Ok(Ok(())) => {}
+        Ok(Err(ServiceError::Winapi(err)))
+            if err.raw_os_error() == Some(ERROR_FAILED_SERVICE_CONTROLLER_CONNECT as i32) =>
+        {
+            let job = JOB.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(job) = job {
+                run_outside_service_manager(daemon, job).await?;
+            }
+        }
+        Ok(Err(source)) => {
+            return Err(scm_error("connect to the service control manager")(source).into());
+        }
+        Err(join_error) => match join_error.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(_) => return Err(e!(Error::NotDispatched).into()),
+        },
+    }
+    let outcome = result.lock().unwrap_or_else(PoisonError::into_inner).take();
+    match outcome {
+        Some(Ok(outcome)) => outcome,
+        Some(Err(panic)) => panic::resume_unwind(panic),
+        None => Err(e!(Error::NotDispatched).into()),
+    }
+}
+
+/// Runs the job of a process the service control manager did not start.
+async fn run_outside_service_manager(daemon: &Daemon, job: Job) -> Result<(), Error> {
+    let token = CancellationToken::new();
+    let _signals = AbortOnDropHandle::new(tokio::spawn(serve::cancel_on_signal(token.clone())));
+    let _instance = match serve::current_scope(daemon) {
+        Some(Scope::User) => {
+            let layout = daemon.layout(Scope::User)?;
+            if windows_user::relaunch_hidden(daemon, &layout)? {
+                std::process::exit(0);
+            }
+            Some(windows_user::Instance::hold(
+                daemon,
+                &layout,
+                token.clone(),
+            )?)
+        }
+        _ => None,
+    };
+    if let Err(join_error) = tokio::task::spawn_blocking(move || job(token)).await
+        && let Ok(panic) = join_error.try_into_panic()
+    {
+        std::panic::resume_unwind(panic);
+    }
+    Ok(())
+}
+
+define_windows_service!(ffi_service_main, service_main);
+
+/// Runs the job when the service control manager starts the service.
+fn service_main(_arguments: Vec<OsString>) {
+    DISPATCHED.store(true, Ordering::Relaxed);
+    let job = JOB.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let (Some(job), Some(service)) = (job, SERVICE.get()) else {
+        return;
+    };
+    if let Some(log) = &service.log
+        && let Err(err) = redirect_output(log)
+    {
+        tracing::warn!("cannot log to {}: {err}", log.display());
+    }
+    if let Some(dir) = &service.data_dir
+        && let Err(err) = env::set_current_dir(dir)
+    {
+        tracing::warn!("cannot work in {}: {err}", dir.display());
+    }
+    if let Err(err) = run_service(&service.name, job) {
+        tracing::error!("the service failed: {err}");
+    }
+}
+
+/// Reports the service as running, runs the job, and reports it as stopped.
+fn run_service(name: &str, job: Job) -> windows_service::Result<()> {
+    let token = CancellationToken::new();
+    let stop = token.clone();
+    let status = service_control_handler::register(name, move |control| match control {
+        ServiceControl::Stop | ServiceControl::Shutdown => {
+            stop.cancel();
+            ServiceControlHandlerResult::NoError
+        }
+        ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+        _ => ServiceControlHandlerResult::NotImplemented,
+    })?;
+    let report = |state, controls_accepted, exit_code| ServiceStatus {
+        service_type: ServiceType::OWN_PROCESS,
+        current_state: state,
+        controls_accepted,
+        exit_code,
+        checkpoint: 0,
+        wait_hint: Duration::default(),
+        process_id: None,
+    };
+    status.set_service_status(report(
+        ServiceState::Running,
+        ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+        ServiceExitCode::Win32(0),
+    ))?;
+    let succeeded = job(token);
+    // A service-specific exit code counts as a failure, so the restart policy applies.
+    let exit_code = if succeeded {
+        ServiceExitCode::Win32(0)
+    } else {
+        ServiceExitCode::ServiceSpecific(1)
+    };
+    status.set_service_status(report(
+        ServiceState::Stopped,
+        ServiceControlAccept::empty(),
+        exit_code,
+    ))
+}

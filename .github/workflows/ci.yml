@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --all-features --all-targets
+      - run: cargo test --all-features
+
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check -- --config unstable_features=true --config imports_granularity=Crate,group_imports=StdExternalCrate,reorder_imports=true,format_code_in_doc_comments=true
+
+  # Installs the example as a real service, drives it through every command,
+  # updates it in place, and removes it again.
+  end-to-end:
+    name: end-to-end (${{ matrix.os }}, ${{ matrix.scope }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, scope: system, sudo: sudo }
+          - { os: macos-latest, scope: system, sudo: sudo }
+          - { os: macos-latest, scope: user, sudo: "" }
+          - { os: windows-latest, scope: system, sudo: "" }
+          - { os: windows-latest, scope: user, sudo: "" }
+    runs-on: ${{ matrix.os }}
+    # A hidden daemon that holds an output pipe open would hang a step.
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      SCOPE: ${{ matrix.scope }}
+      SUDO: ${{ matrix.sudo }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --example hello --features clap
+      - name: install
+        run: $SUDO target/debug/examples/hello daemon install --$SCOPE --yes
+      - name: runs after install
+        run: |
+          sleep 3
+          target/debug/examples/hello daemon status --$SCOPE | tee status.txt
+          grep -q "State: running" status.txt
+      - name: stop and start
+        run: |
+          $SUDO target/debug/examples/hello daemon stop --$SCOPE | tee status.txt
+          grep -q "State: stopped" status.txt
+          $SUDO target/debug/examples/hello daemon start --$SCOPE | tee status.txt
+          grep -q "State: running" status.txt
+      - name: restart, and status without a scope flag
+        run: |
+          $SUDO target/debug/examples/hello daemon restart --$SCOPE | tee status.txt
+          grep -q "State: running" status.txt
+          target/debug/examples/hello daemon status | tee status.txt
+          grep -q "Scope: $SCOPE" status.txt
+          grep -q "State: running" status.txt
+      - name: restart elevates itself through sudo
+        if: matrix.scope == 'system' && runner.os != 'Windows'
+        run: |
+          target/debug/examples/hello daemon restart --system | tee status.txt
+          grep -q "State: running" status.txt
+      - name: install again updates in place
+        run: |
+          $SUDO target/debug/examples/hello daemon install --$SCOPE --yes | tee plan.txt
+          grep -q "reinstalls the $SCOPE service" plan.txt
+          grep -q "State: running" plan.txt
+      - name: logs reach the log
+        run: |
+          sleep 2
+          $SUDO target/debug/examples/hello daemon logs --$SCOPE --lines 50 | tee logs.txt
+          grep -q "started, scope Some" logs.txt
+      - name: purge with the installed binary
+        run: |
+          target/debug/examples/hello daemon status --$SCOPE > status.txt
+          installed=$(sed -n 's/^ *Binary: //p' status.txt)
+          data=$(sed -n 's/^ *Data: //p' status.txt)
+          echo "installed binary: $installed, data: $data"
+          $SUDO "$installed" daemon uninstall --$SCOPE --purge --yes
+          sleep 3
+          code=0
+          target/debug/examples/hello daemon status --$SCOPE > status.txt || code=$?
+          cat status.txt
+          test "$code" -eq 4
+          grep -q "not installed as a $SCOPE service" status.txt
+          test ! -e "$installed"
+          test ! -e "$data"

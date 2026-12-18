@@ -1,0 +1,92 @@
+//! What the service manager reports about a daemon.
+
+use crate::{Layout, Scope};
+
+/// The state of a service, from not installed to running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, derive_more::Display)]
+#[non_exhaustive]
+pub enum RunState {
+    /// The service is running.
+    #[display("running")]
+    Running,
+    /// The service is installed but not running.
+    #[display("stopped")]
+    Stopped,
+    /// The service is installed, and stopped because it failed.
+    #[display("failed")]
+    Failed,
+    /// The service manager does not know the service.
+    #[display("not installed")]
+    NotInstalled,
+    /// The service manager could not be asked, or its answer was not understood.
+    #[display("unknown")]
+    Unknown,
+}
+
+/// The state of a daemon in one scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Status {
+    /// The scope that was asked about.
+    pub scope: Scope,
+    /// What the service manager reports.
+    pub state: RunState,
+    /// The process id of the running service, where the service manager reports it.
+    pub pid: Option<u32>,
+    /// When the service entered its state, as the service manager writes it.
+    pub since: Option<String>,
+    /// The installed version, if the install recorded one.
+    pub version: Option<String>,
+    /// The arguments the service runs with, if the install recorded them.
+    ///
+    /// An update can keep the values of options the user did not pass again.
+    pub args: Option<Vec<String>>,
+    /// Where the daemon's files go, or `None` if that is unknown.
+    pub layout: Option<Layout>,
+}
+
+impl Status {
+    /// Returns whether the daemon is installed in the scope.
+    ///
+    /// When the service manager cannot be asked, an installed binary or
+    /// service definition counts.
+    pub fn is_installed(&self) -> bool {
+        is_installed(self.state, self.layout.as_ref())
+    }
+}
+
+/// Returns whether a daemon in `state` with files in `layout` counts as installed.
+pub(crate) fn is_installed(state: RunState, layout: Option<&Layout>) -> bool {
+    match state {
+        RunState::NotInstalled => false,
+        RunState::Unknown => layout.is_some_and(|layout| {
+            layout.binary.exists() || layout.definition.as_ref().is_some_and(|d| d.exists())
+        }),
+        RunState::Running | RunState::Stopped | RunState::Failed => true,
+    }
+}
+
+impl RunState {
+    /// Returns whether the service manager knows the service.
+    pub(crate) fn is_known_installed(self) -> bool {
+        matches!(self, Self::Running | Self::Stopped | Self::Failed)
+    }
+}
+
+/// What a backend learns from the service manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Observation {
+    pub(crate) state: RunState,
+    pub(crate) pid: Option<u32>,
+    pub(crate) since: Option<String>,
+}
+
+impl From<RunState> for Observation {
+    fn from(state: RunState) -> Self {
+        Self {
+            state,
+            pid: None,
+            since: None,
+        }
+    }
+}
