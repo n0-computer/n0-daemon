@@ -621,6 +621,15 @@ pub(crate) fn check_status(status: u32, action: &'static str) -> Result<(), Erro
     Ok(())
 }
 
+/// Returns an error naming `path` unless the status of a Windows call on it is `ERROR_SUCCESS`.
+fn check_path_status(status: u32, action: &'static str, path: &Path) -> Result<(), Error> {
+    if status != ERROR_SUCCESS {
+        let source = io::Error::from_raw_os_error(status.cast_signed());
+        return Err(files::io_error(action, path)(source));
+    }
+    Ok(())
+}
+
 /// Returns an error for a failed Windows call, from the calling thread's last error.
 pub(crate) fn last_error(action: &'static str) -> Error {
     e!(Error::Os {
@@ -784,7 +793,9 @@ impl Descriptor {
             | PROTECTED_DACL_SECURITY_INFORMATION;
         // SAFETY: The path is null-terminated, and the descriptor is valid.
         if unsafe { SetFileSecurityW(wide(path).as_ptr(), parts, self.0) } == 0 {
-            return Err(last_error("set who may change the data directory"));
+            return Err(files::io_error("set who may change", path)(
+                io::Error::last_os_error(),
+            ));
         }
         Ok(())
     }
@@ -822,7 +833,6 @@ fn access_entry(sid: &[u8], permissions: u32) -> EXPLICIT_ACCESS_W {
 /// Adds `entries` to the access control list of `path`, and stops it inheriting from its parent.
 fn add_to_dacl(path: &Path, entries: &[EXPLICIT_ACCESS_W]) -> Result<(), Error> {
     let path_wide = wide(path);
-    let action = "set who may change the data directory";
     // SAFETY: The entries point into SIDs that outlive the calls. The security
     // descriptor and the new ACL are freed once, after their last use.
     unsafe {
@@ -838,7 +848,7 @@ fn add_to_dacl(path: &Path, entries: &[EXPLICIT_ACCESS_W]) -> Result<(), Error> 
             ptr::null_mut(),
             &raw mut descriptor,
         );
-        check_status(status, action)?;
+        check_path_status(status, "set who may change", path)?;
         let _descriptor = Descriptor(descriptor);
         let mut updated: *mut ACL = ptr::null_mut();
         let status = SetEntriesInAclW(
@@ -847,7 +857,7 @@ fn add_to_dacl(path: &Path, entries: &[EXPLICIT_ACCESS_W]) -> Result<(), Error> 
             existing,
             &raw mut updated,
         );
-        check_status(status, action)?;
+        check_path_status(status, "set who may change", path)?;
         let status = SetNamedSecurityInfoW(
             path_wide.as_ptr(),
             SE_FILE_OBJECT,
@@ -858,7 +868,7 @@ fn add_to_dacl(path: &Path, entries: &[EXPLICIT_ACCESS_W]) -> Result<(), Error> 
             ptr::null_mut(),
         );
         LocalFree(updated.cast());
-        check_status(status, action)
+        check_path_status(status, "set who may change", path)
     }
 }
 
@@ -882,7 +892,7 @@ fn has_trusted_owner(path: &Path) -> Result<bool, Error> {
             ptr::null_mut(),
             &raw mut descriptor,
         );
-        check_status(status, "read the owner of the data directory")?;
+        check_path_status(status, "read the owner of", path)?;
         let _descriptor = Descriptor(descriptor);
         let is_service = (*GetSidIdentifierAuthority(owner)).Value == SECURITY_NT_AUTHORITY.Value
             && *GetSidSubAuthorityCount(owner) > 0
