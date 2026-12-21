@@ -171,7 +171,11 @@ pub(crate) fn current_scope(daemon: &Daemon) -> Option<Scope> {
     }
     let exe = env::current_exe().ok()?;
     let paths = daemon.paths(Scope::User).ok()?;
-    crate::binary::is_same(&exe, &paths.binary).then_some(Scope::User)
+    // An install in place registers its own binary.
+    let registered = crate::windows_user::registered_binary(&daemon.name);
+    let is_user = crate::binary::is_same(&exe, &paths.binary)
+        || registered.is_some_and(|binary| crate::binary::is_same(&exe, &binary));
+    is_user.then_some(Scope::User)
 }
 
 /// Returns the scope the service definition set in the environment.

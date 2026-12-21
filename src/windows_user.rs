@@ -172,11 +172,15 @@ impl ServiceManager for RunKey {
                 scope: Scope::User
             })
         })?;
-        let binary = windows::join_words([paths.binary.to_string_lossy().as_ref()]);
-        let mut command = Command::new(&paths.binary);
-        match registered.strip_prefix(&binary) {
-            Some(args) => command.raw_arg(args.trim_start()),
-            None => command.args(&daemon.args),
+        // An install in place registers a binary other than the copy's.
+        let command = if let Some((program, args)) = windows::split_command(&registered) {
+            let mut command = Command::new(program);
+            command.raw_arg(args);
+            command
+        } else {
+            let mut command = Command::new(&paths.binary);
+            command.args(&daemon.args);
+            command
         };
         spawn_hidden(daemon, paths, command)?;
         platform::wait_until(&daemon.name, "start", TIMEOUT, || is_running(daemon, paths))
@@ -429,6 +433,11 @@ fn delete_run_value(name: &str) -> Result<(), Error> {
         return Err(windows::os_error("write the registry's Run key", status));
     }
     Ok(())
+}
+
+/// Returns the binary the Run key starts as `name` at sign-in.
+pub(crate) fn registered_binary(name: &str) -> Option<PathBuf> {
+    run_value(name).as_deref().and_then(windows::command_binary)
 }
 
 /// Returns the command line of the Run value `name`, if it exists as a string.

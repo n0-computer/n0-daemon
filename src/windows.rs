@@ -485,14 +485,17 @@ fn configured_binary(target: &Target<'_>) -> Option<PathBuf> {
 
 /// Returns the program a Windows command line starts, quoted or not.
 pub(crate) fn command_binary(line: &str) -> Option<PathBuf> {
+    split_command(line).map(|(program, _)| program)
+}
+
+/// Splits a Windows command line into the program it starts and the arguments after it.
+pub(crate) fn split_command(line: &str) -> Option<(PathBuf, &str)> {
     let line = line.trim_start();
-    let program = match line.strip_prefix('"') {
-        Some(quoted) => quoted.split('"').next(),
-        None => line.split_whitespace().next(),
+    let (program, args) = match line.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
+        None => line.split_once(char::is_whitespace).unwrap_or((line, "")),
     };
-    program
-        .filter(|program| !program.is_empty())
-        .map(PathBuf::from)
+    (!program.is_empty()).then(|| (PathBuf::from(program), args.trim_start()))
 }
 
 /// Returns whether a Windows service called `name` is installed, or may be.
@@ -1286,5 +1289,17 @@ mod tests {
             Some(PathBuf::from(r"C:\Windows\System32\svchost.exe"))
         );
         assert_eq!(command_binary("  "), None);
+    }
+
+    #[test]
+    fn split_command_keeps_the_arguments_as_written() {
+        let quoted = split_command(r#""C:\Program Files\x\x.exe" run "a b""#);
+        let bare = split_command(r"C:\x\x.exe");
+
+        assert_eq!(
+            quoted,
+            Some((PathBuf::from(r"C:\Program Files\x\x.exe"), r#"run "a b""#))
+        );
+        assert_eq!(bare, Some((PathBuf::from(r"C:\x\x.exe"), "")));
     }
 }
