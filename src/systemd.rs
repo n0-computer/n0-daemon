@@ -44,10 +44,26 @@ RestrictNamespaces=yes
 LockPersonality=yes
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 ";
+/// The architectures a sandboxed unit may make system calls for, in systemd's names.
+///
+/// The binary's own can differ from systemd's, as for a 64-bit binary on 32-bit
+/// Raspberry Pi OS.
+const SYSTEM_CALL_ARCHITECTURES: &str = if cfg!(target_arch = "x86_64") {
+    "native x86-64"
+} else if cfg!(target_arch = "aarch64") {
+    "native arm64"
+} else if cfg!(target_arch = "x86") {
+    "native x86"
+} else if cfg!(target_arch = "arm") {
+    "native arm"
+} else if cfg!(target_arch = "riscv64") {
+    "native riscv64"
+} else {
+    "native"
+};
 
 /// The systemd service manager, of the system or of the user.
 #[derive(Debug)]
@@ -288,11 +304,20 @@ fn unit(daemon: &Daemon, scope: Scope, paths: &Paths) -> String {
             (
                 format!("After=network-online.target\nWants=network-online.target\n{after}"),
                 format!("StateDirectory={}\n{cache}", daemon.name),
-                if daemon.sandbox { SANDBOX } else { "" },
+                if daemon.sandbox {
+                    format!("{SANDBOX}SystemCallArchitectures={SYSTEM_CALL_ARCHITECTURES}\n")
+                } else {
+                    String::new()
+                },
                 "multi-user.target",
             )
         }
-        Scope::User => (String::new(), String::new(), "", "default.target"),
+        Scope::User => (
+            String::new(),
+            String::new(),
+            String::new(),
+            "default.target",
+        ),
     };
     format!(
         "[Unit]\n\
@@ -527,6 +552,11 @@ mod tests {
 
         assert!(system.contains("ProtectSystem=strict\n"), "{system}");
         assert!(system.contains("StateDirectory=pigeons\n"), "{system}");
+        assert!(
+            system.contains("SystemCallArchitectures=native x86-64\n")
+                || !cfg!(target_arch = "x86_64"),
+            "{system}"
+        );
         assert!(!user.contains("ProtectSystem"), "{user}");
     }
 
