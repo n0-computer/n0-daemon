@@ -5,7 +5,7 @@
 //! target/debug/examples/hello daemon install --user
 //! target/debug/examples/hello daemon status
 //! target/debug/examples/hello daemon logs --follow
-//! ~/.local/bin/n0-daemon-hello daemon uninstall
+//! ~/.local/bin/hello daemon uninstall
 //! ```
 
 use std::time::Duration;
@@ -31,8 +31,8 @@ enum Command {
 }
 
 fn daemon() -> Daemon {
-    Daemon::new("n0-daemon-hello")
-        .label("computer.n0.daemon-hello")
+    Daemon::new("hello")
+        .label("computer.n0.hello")
         .description("n0-daemon example that logs a line every ten seconds")
         .version(env!("CARGO_PKG_VERSION"))
         .start_record(true)
