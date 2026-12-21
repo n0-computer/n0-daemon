@@ -178,6 +178,7 @@ impl Plan {
             Some(binary) => {
                 let binary =
                     std::path::absolute(binary).map_err(files::io_error("find", binary))?;
+                files::check_path(&binary)?;
                 #[cfg(unix)]
                 if target.scope == Scope::System
                     && let Some(dir) = binary.parent()

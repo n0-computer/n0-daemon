@@ -66,6 +66,17 @@ pub(crate) fn create_new(path: &Path) -> io::Result<fs::File> {
     options.open(path)
 }
 
+/// Checks that `path` holds no control character, because a newline would end a line of a script.
+pub(crate) fn check_path(path: &Path) -> Result<(), Error> {
+    let text = path.to_string_lossy();
+    if text.chars().any(char::is_control) {
+        return Err(e!(Error::InvalidText {
+            text: text.into_owned()
+        }));
+    }
+    Ok(())
+}
+
 /// Checks that only root can change `dir` and the directories above it.
 ///
 /// A root service must not run a binary that another user can replace.
@@ -131,6 +142,14 @@ mod tests {
         create_new(&temp).unwrap().write_all(b"x").unwrap();
 
         assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    }
+
+    #[test]
+    fn check_path_rejects_a_newline() {
+        let err = check_path(Path::new("/tmp/a\nb")).unwrap_err();
+
+        assert!(matches!(err, Error::InvalidText { .. }), "{err}");
+        assert!(check_path(Path::new("/tmp/a b")).is_ok());
     }
 
     #[cfg(unix)]

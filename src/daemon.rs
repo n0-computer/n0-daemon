@@ -9,7 +9,7 @@ use n0_error::e;
 use tracing::debug;
 
 use crate::{
-    Error, Layout, Plan, RunState, Status,
+    Error, Layout, Plan, RunState, Status, files,
     manager::{self, ServiceManager},
     privilege,
     record::Record,
@@ -236,10 +236,20 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// If the daemon fails [`Daemon::validate`], or a user directory is unknown.
+    /// If the daemon fails [`Daemon::validate`], a user directory is unknown, or
+    /// a path holds a control character.
     pub fn layout(&self, scope: Scope) -> Result<Layout, Error> {
         self.validate()?;
-        Layout::new(self, scope)
+        let layout = Layout::new(self, scope)?;
+        let paths = [layout.definition.as_ref(), layout.log_file.as_ref()];
+        for path in paths
+            .into_iter()
+            .flatten()
+            .chain([&layout.binary, &layout.data_dir])
+        {
+            files::check_path(path)?;
+        }
+        Ok(layout)
     }
 
     /// Returns the steps installing this binary as a service in `scope`.
