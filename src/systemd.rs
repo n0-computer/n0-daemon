@@ -399,18 +399,21 @@ fn program(name: &str) -> PathBuf {
 }
 
 /// Returns the unit of the target's name in a package's directory, if one is there.
+///
+/// systemd looks in the directories after the install's own, as its search path orders them.
 fn package_unit(target: &Target<'_>) -> Option<PathBuf> {
-    let dirs: &[&str] = match target.scope {
-        Scope::System => &[
-            "/usr/local/lib/systemd/system",
-            "/usr/lib/systemd/system",
-            "/lib/systemd/system",
-        ],
-        Scope::User => &["/usr/local/lib/systemd/user", "/usr/lib/systemd/user"],
-    };
+    let own_dir = target.paths.definition.as_deref()?.parent()?;
+    let mut command = Command::new(program("systemd-analyze"));
+    if target.scope == Scope::User {
+        command.arg("--user");
+    }
+    let dirs = platform::run(command.arg("unit-paths")).ok()?;
     let unit = unit_name(target);
-    dirs.iter()
-        .map(|dir| Path::new(dir).join(&unit))
+    dirs.lines()
+        .map(Path::new)
+        .skip_while(|dir| *dir != own_dir)
+        .skip(1)
+        .map(|dir| dir.join(&unit))
         .find(|path| path.exists())
 }
 
