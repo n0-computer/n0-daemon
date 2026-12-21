@@ -11,7 +11,7 @@
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use n0_daemon::{Daemon, DaemonCommand, Scope};
+use n0_daemon::{Daemon, DaemonCommand, DaemonCtx, Scope};
 use n0_error::{AnyError, Result};
 use tracing::info;
 
@@ -45,22 +45,7 @@ fn daemon() -> Daemon {
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
     match Cli::parse().command {
-        Command::Run => {
-            daemon()
-                .serve(|ctx| async move {
-                    info!(scope = ?ctx.scope(), "started");
-                    let mut ticks = tokio::time::interval(Duration::from_secs(10));
-                    loop {
-                        tokio::select! {
-                            _ = ctx.shutdown().cancelled() => break,
-                            _ = ticks.tick() => info!("still here"),
-                        }
-                    }
-                    info!("stopped");
-                    Ok::<_, AnyError>(())
-                })
-                .await
-        }
+        Command::Run => daemon().serve(run).await,
         Command::Daemon(command) => {
             let outcome = tokio::task::spawn_blocking(move || command.run(&daemon()))
                 .await
@@ -68,4 +53,18 @@ async fn main() -> Result<()> {
             std::process::exit(outcome.exit_code());
         }
     }
+}
+
+/// Logs a line every ten seconds until shutdown.
+async fn run(ctx: DaemonCtx) -> Result<()> {
+    info!(scope = ?ctx.scope(), "started");
+    let mut ticks = tokio::time::interval(Duration::from_secs(10));
+    loop {
+        tokio::select! {
+            _ = ctx.shutdown().cancelled() => break,
+            _ = ticks.tick() => info!("still here"),
+        }
+    }
+    info!("stopped");
+    Ok(())
 }
