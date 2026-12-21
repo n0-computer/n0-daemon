@@ -258,7 +258,7 @@ impl ServiceManager for Systemd {
         lines: Option<usize>,
         follow: bool,
     ) -> Result<(), Error> {
-        let mut command = Command::new("journalctl");
+        let mut command = Command::new(program("journalctl"));
         match target.scope {
             Scope::System => command.args(["-u", &unit_name(target)]),
             Scope::User => command.args(["--user-unit", &unit_name(target)]),
@@ -379,12 +379,23 @@ fn unit_name(target: &Target<'_>) -> String {
 
 /// Returns a `systemctl` command for the scope's service manager.
 fn systemctl(scope: Scope) -> Command {
-    // The command searches the path for systemctl, because NixOS keeps it outside /usr/bin.
-    let mut command = Command::new("systemctl");
+    let mut command = Command::new(program("systemctl"));
     if scope == Scope::User {
         command.arg("--user");
     }
     command
+}
+
+/// Returns the path of the systemd program `name`, or else `name` for a search of the path.
+///
+/// Root under sudo may keep a search path its user can change. NixOS keeps the
+/// programs outside /usr/bin.
+fn program(name: &str) -> PathBuf {
+    ["/usr/bin", "/bin", "/run/current-system/sw/bin"]
+        .into_iter()
+        .map(|dir| Path::new(dir).join(name))
+        .find(|path| path.exists())
+        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 /// Returns the unit of the target's name in a package's directory, if one is there.
