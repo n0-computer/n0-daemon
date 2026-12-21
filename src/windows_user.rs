@@ -403,9 +403,7 @@ impl OpenRunKey {
                 &raw mut key,
             )
         };
-        if status != ERROR_SUCCESS {
-            return Err(windows::os_error("open the registry's Run key", status));
-        }
+        windows::check_status(status, "open the registry's Run key")?;
         Ok(Self(key))
     }
 }
@@ -432,10 +430,7 @@ fn set_run_value(name: &str, command: &str) -> Result<(), Error> {
             windows::saturating_u32(data.len() * 2),
         )
     };
-    if status != ERROR_SUCCESS {
-        return Err(windows::os_error("write the registry's Run key", status));
-    }
-    Ok(())
+    windows::check_status(status, "write the registry's Run key")
 }
 
 /// Deletes the Run value `name`, and succeeds if it does not exist.
@@ -465,9 +460,7 @@ fn run_value(name: &str) -> Option<String> {
             ptr::null_mut(),
             &raw mut len,
         );
-        if status != ERROR_SUCCESS {
-            return None;
-        }
+        windows::check_status(status, "read the registry's Run key").ok()?;
         let mut data = vec![0u16; (len as usize).div_ceil(2)];
         let status = RegQueryValueExW(
             key.0,
@@ -477,9 +470,7 @@ fn run_value(name: &str) -> Option<String> {
             data.as_mut_ptr().cast(),
             &raw mut len,
         );
-        if status != ERROR_SUCCESS {
-            return None;
-        }
+        windows::check_status(status, "read the registry's Run key").ok()?;
         data.truncate((len as usize) / 2);
         while data.last() == Some(&0) {
             data.pop();

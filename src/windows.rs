@@ -2,7 +2,7 @@
 
 use std::{
     env,
-    ffi::{OsStr, OsString, c_void},
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io, iter, mem,
     os::windows::{
@@ -611,6 +611,14 @@ pub(crate) fn os_error(action: &'static str, code: u32) -> Error {
     })
 }
 
+/// Returns an error unless the status of a Windows call is `ERROR_SUCCESS`.
+pub(crate) fn check_status(status: u32, action: &'static str) -> Result<(), Error> {
+    if status != ERROR_SUCCESS {
+        return Err(os_error(action, status));
+    }
+    Ok(())
+}
+
 /// Returns an error for a failed Windows call, from the calling thread's last error.
 pub(crate) fn last_error(action: &'static str) -> Error {
     e!(Error::Os {
@@ -655,10 +663,7 @@ fn set_environment(daemon: &Daemon) -> Result<(), Error> {
             )
         }
     };
-    if status != ERROR_SUCCESS {
-        return Err(os_error("set the service's environment", status));
-    }
-    Ok(())
+    check_status(status, "set the service's environment")
 }
 
 /// Looks up the security identifier of an account.
@@ -828,7 +833,7 @@ fn add_to_dacl(path: &Path, entries: &[EXPLICIT_ACCESS_W]) -> Result<(), Error> 
     // SAFETY: The entries point into SIDs that outlive the calls. The security
     // descriptor and the new ACL are freed once, after their last use.
     unsafe {
-        let mut descriptor: *mut c_void = ptr::null_mut();
+        let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
         let mut existing: *mut ACL = ptr::null_mut();
         let status = GetNamedSecurityInfoW(
             path_wide.as_ptr(),
@@ -840,9 +845,8 @@ fn add_to_dacl(path: &Path, entries: &[EXPLICIT_ACCESS_W]) -> Result<(), Error> 
             ptr::null_mut(),
             &raw mut descriptor,
         );
-        if status != ERROR_SUCCESS {
-            return Err(os_error(action, status));
-        }
+        check_status(status, action)?;
+        let _descriptor = Descriptor(descriptor);
         let mut updated: *mut ACL = ptr::null_mut();
         let status = SetEntriesInAclW(
             saturating_u32(entries.len()),
@@ -850,10 +854,7 @@ fn add_to_dacl(path: &Path, entries: &[EXPLICIT_ACCESS_W]) -> Result<(), Error> 
             existing,
             &raw mut updated,
         );
-        if status != ERROR_SUCCESS {
-            LocalFree(descriptor);
-            return Err(os_error(action, status));
-        }
+        check_status(status, action)?;
         let status = SetNamedSecurityInfoW(
             path_wide.as_ptr(),
             SE_FILE_OBJECT,
@@ -864,12 +865,8 @@ fn add_to_dacl(path: &Path, entries: &[EXPLICIT_ACCESS_W]) -> Result<(), Error> 
             ptr::null_mut(),
         );
         LocalFree(updated.cast());
-        LocalFree(descriptor);
-        if status != ERROR_SUCCESS {
-            return Err(os_error(action, status));
-        }
+        check_status(status, action)
     }
-    Ok(())
 }
 
 /// Returns whether the Administrators group, the system, a service or this process's user owns `path`.
@@ -881,7 +878,7 @@ fn has_trusted_owner(path: &Path) -> Result<bool, Error> {
     // SAFETY: The owner points into the descriptor, and the descriptor is freed after its last use.
     unsafe {
         let mut owner: PSID = ptr::null_mut();
-        let mut descriptor: *mut c_void = ptr::null_mut();
+        let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
         let status = GetNamedSecurityInfoW(
             path_wide.as_ptr(),
             SE_FILE_OBJECT,
@@ -892,9 +889,8 @@ fn has_trusted_owner(path: &Path) -> Result<bool, Error> {
             ptr::null_mut(),
             &raw mut descriptor,
         );
-        if status != ERROR_SUCCESS {
-            return Err(os_error("read the owner of the data directory", status));
-        }
+        check_status(status, "read the owner of the data directory")?;
+        let _descriptor = Descriptor(descriptor);
         let is_service = (*GetSidIdentifierAuthority(owner)).Value == SECURITY_NT_AUTHORITY.Value
             && *GetSidSubAuthorityCount(owner) > 0
             && *GetSidSubAuthority(owner, 0) == SERVICE_ID_BASE_RID;
@@ -902,7 +898,6 @@ fn has_trusted_owner(path: &Path) -> Result<bool, Error> {
             || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
             || IsWellKnownSid(owner, WinLocalSystemSid) != 0
             || EqualSid(owner, user.as_ptr().cast_mut().cast()) != 0;
-        LocalFree(descriptor);
         Ok(is_trusted)
     }
 }
