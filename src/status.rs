@@ -84,6 +84,8 @@ pub(crate) struct Observation {
     pub(crate) pid: Option<u32>,
     pub(crate) since: Option<String>,
     pub(crate) binary: Option<PathBuf>,
+    /// The arguments after the binary, if the service manager shows them word by word.
+    pub(crate) args: Option<Vec<String>>,
     pub(crate) definition: Option<PathBuf>,
 }
 
@@ -94,6 +96,7 @@ impl From<RunState> for Observation {
             pid: None,
             since: None,
             binary: None,
+            args: None,
             definition: None,
         }
     }

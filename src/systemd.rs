@@ -491,6 +491,15 @@ fn parse_show(stdout: &str) -> Observation {
         binary: property("ExecStart")
             .and_then(|exec| exec.strip_prefix("{ path=")?.split(" ;").next())
             .map(PathBuf::from),
+        // The words of argv[] lose their quotes, which is enough to tell a change.
+        args: property("ExecStart")
+            .and_then(|exec| exec.split_once("argv[]=")?.1.split(" ;").next())
+            .map(|argv| {
+                argv.split_whitespace()
+                    .skip(1)
+                    .map(str::to_string)
+                    .collect()
+            }),
         definition: property("FragmentPath").map(PathBuf::from),
     }
 }
@@ -738,6 +747,7 @@ mod tests {
                 pid: Some(1234),
                 since: Some("Fri 2026-12-18 10:00:00 CET".into()),
                 binary: Some(PathBuf::from("/usr/bin/x")),
+                args: Some(vec!["run".into()]),
                 definition: Some(PathBuf::from("/usr/lib/systemd/system/x.service")),
             }
         );

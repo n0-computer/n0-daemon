@@ -231,6 +231,7 @@ impl ServiceManager for RunKey {
                     .and_then(|pid| pid.trim().parse().ok()),
                 since: None,
                 binary,
+                args: None,
                 definition: None,
             }
         } else if command.is_some() {

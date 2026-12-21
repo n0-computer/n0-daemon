@@ -139,7 +139,8 @@ impl Plan {
         check_install(&target)?;
         let (binary, source) = service_binary(&target)?;
         target.paths.binary.clone_from(&binary);
-        let state = manager.state(&target);
+        let observation = manager.observe(&target);
+        let state = observation.state;
         let mut steps = Vec::new();
         if let Some(from) = source {
             steps.push(Step::CopyBinary { from, to: binary });
@@ -156,12 +157,17 @@ impl Plan {
         push_service_steps(&mut steps, &target, has_stop)?;
 
         let mut notes = manager.install_notes(&target);
-        if let Some(installed) = target.record()
-            && installed.args != daemon.args
+        // Without a start record, as after an older install, the service manager tells.
+        let installed_args = target
+            .record()
+            .map(|record| record.args)
+            .or(observation.args);
+        if let Some(installed) = installed_args
+            && installed != daemon.args
         {
             notes.push(format!(
                 "The service's arguments change from {} to {}.",
-                args_text(&installed.args),
+                args_text(&installed),
                 args_text(&daemon.args)
             ));
         }

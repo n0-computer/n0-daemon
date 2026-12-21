@@ -289,6 +289,20 @@ fn wait_until_running(target: &Target<'_>) -> Result<(), Error> {
     })
 }
 
+/// Reads the arguments after the program from the output of `launchctl print`.
+///
+/// They are the lines two tabs deep in the job's `arguments` block.
+fn arguments(stdout: &str) -> Option<Vec<String>> {
+    let mut lines = stdout.lines().skip_while(|line| *line != "\targuments = {");
+    lines.next()?;
+    let words = lines
+        .take_while(|line| line.starts_with("\t\t"))
+        .map(|line| line.trim().to_string())
+        .skip(1)
+        .collect();
+    Some(words)
+}
+
 /// Reads the state from the output of `launchctl print`.
 fn parse_print(stdout: &str) -> Observation {
     // Lines one tab deep are the job's own. Deeper lines belong to nested values.
@@ -319,6 +333,7 @@ fn parse_print(stdout: &str) -> Observation {
         pid,
         since: None,
         binary: value("program").map(PathBuf::from),
+        args: arguments(stdout),
         definition: value("path").map(PathBuf::from),
     }
 }
@@ -396,6 +411,8 @@ mod tests {
         let killed = "gui/501/computer.n0.pigeons = {\n\tlast terminating signal = Killed: 9\n}";
         let tricked = "gui/501/x = {\n\targuments = {\n\t\tpid = 1\n\t}\n\tstate = not running\n}";
         let renamed = "gui/501/computer.n0.pigeons = {\n\tstate = spawned\n\tpid = 812\n}";
+        let arguments = "system/computer.n0.pigeons = {\n\targuments = {\n\t\t/usr/local/bin/pigeons\n\t\t\
+                         roost\n\t\t--ssh-port\n\t\t2222\n\t}\n\tstate = running\n}";
 
         assert_eq!(parse_print(running).state, RunState::Running);
         assert_eq!(parse_print(running).pid, Some(812));
@@ -412,5 +429,10 @@ mod tests {
         assert_eq!(parse_print(tricked).pid, None);
         assert_eq!(parse_print(tricked).state, RunState::Stopped);
         assert_eq!(parse_print(renamed).state, RunState::Running);
+        assert_eq!(parse_print(running).args, None);
+        assert_eq!(
+            parse_print(arguments).args,
+            Some(vec!["roost".into(), "--ssh-port".into(), "2222".into()])
+        );
     }
 }

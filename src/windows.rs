@@ -436,6 +436,7 @@ impl ServiceManager for WindowsService {
                     pid: status.process_id,
                     since: None,
                     binary: configured_binary(target),
+                    args: None,
                     definition: None,
                 }
             }
