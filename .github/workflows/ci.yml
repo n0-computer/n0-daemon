@@ -229,7 +229,7 @@ jobs:
           target/debug/examples/hello daemon install --manual --$SCOPE > install.script
           cat install.script
           if [ "$RUNNER_OS" = Windows ]; then
-            { echo '$ErrorActionPreference = "Stop"'; cat install.script; } > install.ps1
+            cp install.script install.ps1
             powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
           else
             sh -e install.script
@@ -250,7 +250,7 @@ jobs:
           target/debug/examples/hello daemon uninstall --manual --purge --$SCOPE > uninstall.script
           cat uninstall.script
           if [ "$RUNNER_OS" = Windows ]; then
-            { echo '$ErrorActionPreference = "Stop"'; cat uninstall.script; } > uninstall.ps1
+            cp uninstall.script uninstall.ps1
             powershell -NoProfile -ExecutionPolicy Bypass -File uninstall.ps1
           else
             sh -e uninstall.script

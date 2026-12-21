@@ -108,8 +108,9 @@ impl ServiceManager for RunKey {
                 // The process object stays bound to the daemon, even once its id is reused.
                 vec![
                     format!(
-                        "$process = Get-Process -Id (Get-Content -LiteralPath {pid_file}) \
-                         -ErrorAction SilentlyContinue"
+                        "$process = Get-Content -LiteralPath {pid_file} \
+                         -ErrorAction SilentlyContinue | ForEach-Object \
+                         {{ Get-Process -Id $_ -ErrorAction SilentlyContinue }}"
                     ),
                     format!("New-Item -ItemType File -Force -Path {stop_file} | Out-Null"),
                     format!(

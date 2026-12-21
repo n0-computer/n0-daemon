@@ -373,6 +373,10 @@ impl Plan {
         if let Some(text) = shell.where_to_run(self.scope) {
             lines.push(shell.comment(text));
         }
+        // A saved PowerShell script then stops at the first failing command.
+        if shell == Shell::PowerShell {
+            lines.push("$ErrorActionPreference = 'Stop'".into());
+        }
         // A step with no command has nothing to do now, such as stopping a stopped daemon.
         let steps = self
             .steps
