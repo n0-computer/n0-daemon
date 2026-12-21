@@ -244,7 +244,6 @@ fn spawn_hidden(daemon: &Daemon, layout: &Layout, mut command: Command) -> Resul
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        // A process group of its own keeps a Ctrl-C in the caller's terminal from the daemon.
         .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     windows::spawn_detached(&mut command)
         .map(drop)
