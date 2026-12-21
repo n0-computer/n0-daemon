@@ -225,7 +225,7 @@ impl ServiceManager for WindowsService {
         &self,
         _target: &Target<'_>,
         path: &Path,
-        shell: Shell,
+        _shell: Shell,
     ) -> Vec<String> {
         // A method's argument is an expression, where only a quoted string is a string.
         let dir = script::literal(&path.to_string_lossy());
