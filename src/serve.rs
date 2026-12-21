@@ -65,9 +65,21 @@ where
     let token = CancellationToken::new();
     let _signals = AbortOnDropHandle::new(tokio::spawn(cancel_on_signal(token.clone())));
     let ctx = DaemonCtx::new(daemon, token);
+    create_data_dir(&ctx);
     write_start_record(daemon, &ctx);
     let _rotation = rotate_log_regularly(&ctx);
     main(ctx).await
+}
+
+/// Creates the installed daemon's data directory if it is missing.
+#[cfg(not(windows))]
+fn create_data_dir(ctx: &DaemonCtx) {
+    let Some(layout) = ctx.layout() else {
+        return;
+    };
+    if let Err(err) = crate::files::create_dir(&layout.data_dir) {
+        warn!(%err, "cannot create the data directory");
+    }
 }
 
 /// Writes the start record of an installed daemon with [`Daemon::start_record`] set.
