@@ -138,6 +138,7 @@ impl ServiceManager for Launchd {
     fn observe(&self, target: &Target<'_>) -> Observation {
         match platform::run(launchctl().args(["print", &service(target)])) {
             Ok(stdout) => parse_print(&stdout),
+            // launchctl knows only loaded jobs, and a stop unloads the job.
             Err(_) => match &target.layout.definition {
                 Some(plist) if plist.exists() => RunState::Stopped.into(),
                 _ => RunState::NotInstalled.into(),
@@ -156,6 +157,8 @@ fn property_list(daemon: &Daemon, scope: Scope, layout: &Layout) -> Result<Strin
         .chain(daemon.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .map(|(key, value)| (key.to_string(), Value::from(value)))
         .collect();
+    // KeepAlive restarts the job only after a failed exit, at most every
+    // ThrottleInterval seconds. A stop waits ExitTimeOut seconds before SIGKILL.
     let keep_alive = Dictionary::from_iter([("SuccessfulExit".to_string(), Value::Boolean(false))]);
     let log = layout.log_file.as_deref().map(path);
     let values = [

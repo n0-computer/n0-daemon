@@ -296,6 +296,7 @@ impl ServiceManager for WindowsService {
         service
             .set_description(daemon.description_or_name())
             .map_err(scm_error("set the service description"))?;
+        // A delayed start comes after the other automatic services, such as the network's.
         service
             .set_delayed_auto_start(true)
             .map_err(scm_error("delay the service's start"))?;
