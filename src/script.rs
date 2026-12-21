@@ -162,7 +162,7 @@ impl Shell {
         commands
     }
 
-    /// Returns the `install` command creating `to` and its missing directories, where `install` can.
+    /// Returns the `install` command creating `to` and its missing directories, if it can.
     ///
     /// GNU and busybox `install` can. The BSD one on macOS has no `-D`, and
     /// refuses to read a pipe.

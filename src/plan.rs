@@ -318,7 +318,7 @@ impl Plan {
         self.script_with(None)
     }
 
-    /// Returns the steps as commands like [`Plan::script`], with `definition` writing the service definition.
+    /// Returns the script, with `definition` writing the service definition.
     ///
     /// `definition` is a command line printing the definition. The script then
     /// runs it, and holds no copy of the definition.

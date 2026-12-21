@@ -304,10 +304,11 @@ impl Daemon {
     /// Returns the steps installing this binary as a service in `scope`.
     ///
     /// The service runs a copy in [`Layout::binary`], unless the daemon runs
-    /// [in place](Daemon::in_place). Installing over an existing installation replaces its binary and
-    /// definition and restarts it, so running `install` from a newer binary
-    /// updates the daemon. Building the plan changes nothing and needs no
-    /// rights, so an app can show the plan before it asks for them.
+    /// [in place](Daemon::in_place). Installing over an existing installation
+    /// replaces its binary and definition and restarts it, so running `install`
+    /// from a newer binary updates the daemon. Building the plan changes
+    /// nothing and needs no rights, so an app can show the plan before it asks
+    /// for them.
     ///
     /// # Errors
     ///

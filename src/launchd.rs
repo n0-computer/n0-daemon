@@ -252,7 +252,7 @@ fn wait_until_running(target: &Target<'_>) -> Result<(), Error> {
 
 /// Reads the state from the output of `launchctl print`.
 fn parse_print(stdout: &str) -> Observation {
-    // Lines one tab deep are the job's own. Deeper lines belong to nested values, such as its arguments.
+    // Lines one tab deep are the job's own. Deeper lines belong to nested values.
     let value = |name: &str| {
         stdout.lines().find_map(|line| {
             let line = line

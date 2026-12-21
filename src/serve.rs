@@ -71,7 +71,7 @@ where
     main(ctx).await
 }
 
-/// Creates the installed daemon's data directory if it is missing, and makes it the working directory.
+/// Creates the installed daemon's data directory if needed, and makes it the working directory.
 #[cfg(not(windows))]
 fn enter_data_dir(ctx: &DaemonCtx) {
     use crate::files;
