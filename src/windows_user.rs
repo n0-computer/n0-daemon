@@ -247,12 +247,9 @@ fn spawn_hidden(daemon: &Daemon, layout: &Layout, mut command: Command) -> Resul
         .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     windows::spawn_detached(&mut command)
         .map(drop)
-        .map_err(|source| {
-            e!(Error::Spawn {
-                command: command.get_program().to_string_lossy().into_owned(),
-                source
-            })
-        })
+        .map_err(platform::spawn_error(
+            command.get_program().to_string_lossy(),
+        ))
 }
 
 /// Starts a hidden copy of the daemon if Windows opened a console window for this process.

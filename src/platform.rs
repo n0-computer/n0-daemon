@@ -33,12 +33,7 @@ const TAIL_CHUNK: u64 = 64 * 1024;
 pub(crate) fn run(command: &mut Command) -> Result<String, Error> {
     let line = command_line(command);
     debug!(command = %line, "running a command");
-    let output = command.output().map_err(|source| {
-        e!(Error::Spawn {
-            command: line.clone(),
-            source
-        })
-    })?;
+    let output = command.output().map_err(spawn_error(line.clone()))?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if output.status.success() {
         return Ok(stdout);
@@ -63,12 +58,7 @@ pub(crate) fn run(command: &mut Command) -> Result<String, Error> {
 #[cfg(target_os = "linux")]
 pub(crate) fn run_attached(command: &mut Command) -> Result<(), Error> {
     let line = command_line(command);
-    let status = command.status().map_err(|source| {
-        e!(Error::Spawn {
-            command: line.clone(),
-            source
-        })
-    })?;
+    let status = command.status().map_err(spawn_error(line.clone()))?;
     if status.success() {
         Ok(())
     } else {
@@ -77,6 +67,13 @@ pub(crate) fn run_attached(command: &mut Command) -> Result<(), Error> {
             output: status.to_string()
         }))
     }
+}
+
+/// Returns a function that wraps the error of a command that did not start.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(crate) fn spawn_error(command: impl Into<String>) -> impl FnOnce(io::Error) -> Error {
+    let command = command.into();
+    move |source| e!(Error::Spawn { command, source })
 }
 
 /// Returns a command line for messages.

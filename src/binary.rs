@@ -11,8 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(windows)]
-use n0_error::e;
 #[cfg(any(windows, target_os = "macos"))]
 use tracing::debug;
 #[cfg(windows)]
@@ -143,12 +141,9 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
                 .creation_flags(CREATE_NO_WINDOW);
             crate::windows::spawn_detached(&mut command)
                 .map(drop)
-                .map_err(|source| {
-                    e!(Error::Spawn {
-                        command: format!("powershell.exe -Command {script}"),
-                        source
-                    })
-                })
+                .map_err(crate::platform::spawn_error(format!(
+                    "powershell.exe -Command {script}"
+                )))
         }
         Err(err) => Err(err),
     }
