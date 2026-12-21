@@ -54,7 +54,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<PathBuf>,
     },
-    /// Stop and remove the service and its binary. Its data and config stay unless --purge is set.
+    /// Stop and remove the service, and the binary an install copied. Data and config stay.
     #[non_exhaustive]
     Uninstall {
         /// The scope the command acts on.

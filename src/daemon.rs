@@ -661,6 +661,17 @@ impl Target<'_> {
         Record::path(self.daemon, &self.paths)
     }
 
+    /// Returns the file an install writes when it copies the binary into place.
+    ///
+    /// An uninstall removes only a binary an install copied, and keeps one that
+    /// an install script or package put there.
+    pub(crate) fn copy_record_file(&self) -> PathBuf {
+        self.paths
+            .dirs
+            .data
+            .join(format!("{}.copied", self.daemon.name))
+    }
+
     /// Returns the command the service runs, quoted for the user to read.
     pub(crate) fn command_text(&self) -> String {
         let binary = self.paths.binary.to_string_lossy();

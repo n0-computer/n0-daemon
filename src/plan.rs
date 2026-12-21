@@ -206,7 +206,8 @@ impl Plan {
         check_own(&target, MANAGE_HINT)?;
         let state = manager.state(&target);
         let definition = target.paths.definition.clone().filter(|p| p.exists());
-        let binary = Some(target.paths.binary.clone()).filter(|p| p.exists());
+        let is_copied = target.copy_record_file().exists();
+        let binary = Some(target.paths.binary.clone()).filter(|p| p.exists() && is_copied);
         let dirs = &target.paths.dirs;
         let data_dir = Some(dirs.data.clone()).filter(|p| p.exists());
         let config_dir = Some(dirs.config.clone()).filter(|p| *p != dirs.data && p.exists());
@@ -226,6 +227,12 @@ impl Plan {
         }
         let mut steps = Vec::new();
         let mut notes = Vec::new();
+        if !is_copied && target.paths.binary.exists() {
+            notes.push(format!(
+                "{} stays, because no install copied it there.",
+                target.paths.binary.display()
+            ));
+        }
         if state.is_known_installed() {
             steps.push(Step::Stop);
             if manager.has_register_step() {
@@ -700,12 +707,17 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
     let manager = target.manager;
     match step {
         Step::Stop => manager.stop(target),
-        // The plan copies the running binary. /proc/self/exe is that binary,
-        // even if another file took its place at `from` since it started.
-        Step::CopyBinary { to, .. } if cfg!(target_os = "linux") => {
-            binary::install(Path::new("/proc/self/exe"), to)
+        Step::CopyBinary { from, to } => {
+            // The plan copies the running binary. /proc/self/exe is that binary,
+            // even if another file took its place at `from` since it started.
+            let from = if cfg!(target_os = "linux") {
+                Path::new("/proc/self/exe")
+            } else {
+                from
+            };
+            binary::install(from, to)?;
+            files::write_file(&target.copy_record_file(), &format!("{}\n", to.display()))
         }
-        Step::CopyBinary { from, to } => binary::install(from, to),
         Step::CreateDataDir { path } => manager.create_data_dir(target, path),
         Step::WriteDefinition { path, contents } => files::write_file(path, contents),
         Step::Register => manager.register(target),
@@ -719,7 +731,10 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
         Step::Unregister => manager.unregister(target),
         Step::RemoveFirewallRules => manager.remove_firewall_rules(target),
         Step::RemoveDefinition { path } => manager.remove_definition(target, path),
-        Step::RemoveBinary { path } => binary::remove(path),
+        Step::RemoveBinary { path } => {
+            binary::remove(path)?;
+            files::remove_file(&target.copy_record_file())
+        }
         Step::RemoveRecord { path } => files::remove_file(path),
         Step::RemoveLog { path } => {
             files::remove_file(path)?;
@@ -1215,6 +1230,45 @@ mod tests {
         );
 
         assert!(matches!(result, Err(Error::NotInstalled { .. })));
+    }
+
+    #[test]
+    fn uninstall_keeps_a_binary_no_install_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let target = setup_target(&daemon, dir.path(), RunState::Stopped);
+        let binary = target.paths.binary.clone();
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::write(&binary, "binary").unwrap();
+
+        let plan = Plan::uninstall(target, false).unwrap();
+
+        assert_eq!(plan.steps(), [Step::Stop, Step::Unregister]);
+        assert!(plan.notes()[0].contains("stays, because no install copied it there"));
+    }
+
+    #[test]
+    fn uninstall_removes_a_copied_binary_and_its_copy_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
+        let (binary, record) = (target.paths.binary.clone(), target.copy_record_file());
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::write(&binary, "binary").unwrap();
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(&record, "copied").unwrap();
+
+        let plan = Plan::uninstall(target, false).unwrap();
+        plan.apply_with(|_, _| {}).unwrap();
+
+        assert_eq!(
+            plan.steps(),
+            [Step::RemoveBinary {
+                path: binary.clone()
+            }]
+        );
+        assert!(!binary.exists());
+        assert!(!record.exists());
     }
 
     #[test]
