@@ -272,38 +272,26 @@ impl Plan {
         if manager.has_firewall_rules(&target) {
             steps.push(Step::RemoveFirewallRules);
         }
-        if let Some(path) = definition {
-            steps.push(Step::RemoveDefinition { path });
-        }
-        if let Some(path) = binary {
-            steps.push(Step::RemoveBinary { path });
-        }
+        steps.extend(definition.map(|path| Step::RemoveDefinition { path }));
+        steps.extend(binary.map(|path| Step::RemoveBinary { path }));
         let log = target
             .layout
             .log_file
             .clone()
             .filter(|log| !log.starts_with(&target.layout.data_dir))
             .filter(|log| log.exists() || platform::previous_log(log).exists());
-        match (purge, data_dir) {
-            (true, data_dir) => {
-                if let Some(path) = log {
-                    steps.push(Step::RemoveLog { path });
-                }
-                if let Some(path) = data_dir {
-                    steps.push(Step::RemoveDataDir { path });
-                }
+        if purge {
+            steps.extend(log.map(|path| Step::RemoveLog { path }));
+            steps.extend(data_dir.map(|path| Step::RemoveDataDir { path }));
+        } else if let Some(data_dir) = data_dir {
+            let record_file = target.record_file();
+            if record_file.exists() {
+                steps.push(Step::RemoveRecord { path: record_file });
             }
-            (false, Some(data_dir)) => {
-                let record_file = target.record_file();
-                if record_file.exists() {
-                    steps.push(Step::RemoveRecord { path: record_file });
-                }
-                notes.push(format!(
-                    "The data in {} is kept. Remove the directory yourself if you do not need it.",
-                    data_dir.display()
-                ));
-            }
-            (false, None) => {}
+            notes.push(format!(
+                "The data in {} is kept. Remove the directory yourself if you do not need it.",
+                data_dir.display()
+            ));
         }
         Ok(Self::new(target, Action::Uninstall, steps, notes))
     }
