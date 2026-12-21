@@ -582,6 +582,11 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
     let manager = target.manager;
     match step {
         Step::Stop => manager.stop(target),
+        // The plan copies the running binary. /proc/self/exe is that binary,
+        // even if another file took its place at `from` since it started.
+        Step::CopyBinary { to, .. } if cfg!(target_os = "linux") => {
+            binary::install(Path::new("/proc/self/exe"), to)
+        }
         Step::CopyBinary { from, to } => binary::install(from, to),
         Step::CreateDataDir { path } => manager.create_data_dir(target, path),
         Step::WriteDefinition { path, contents } => files::write_file(path, contents),
