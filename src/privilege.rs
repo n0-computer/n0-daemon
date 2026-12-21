@@ -4,7 +4,7 @@ use n0_error::e;
 #[cfg(windows)]
 use windows_sys::Win32::Security::{TOKEN_ELEVATION, TokenElevation};
 
-use crate::{Error, Scope};
+use crate::{Error, Scope, script::Shell};
 
 /// Checks that the process may install and control services in `scope`.
 ///
@@ -54,7 +54,7 @@ pub fn is_elevated() -> bool {
     })
 }
 
-/// Returns the command line of this process, for the user to run again.
+/// Returns the command line of this process, for the user to run again in sh or PowerShell.
 ///
 /// It names the running binary by its path, because a bare name might find
 /// another, such as an older installed copy, in root's search path.
@@ -62,9 +62,16 @@ fn rerun_command() -> String {
     let exe = std::env::current_exe()
         .map(std::path::PathBuf::into_os_string)
         .unwrap_or_default();
-    std::iter::once(exe)
+    let shell = Shell::new(Scope::User);
+    let line = std::iter::once(exe)
         .chain(std::env::args_os().skip(1))
-        .map(|arg| shell_escape::escape(arg.to_string_lossy().into_owned().into()).into_owned())
+        .map(|arg| shell.quote(&arg.to_string_lossy()))
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    // PowerShell runs a quoted program only after the call operator.
+    if shell == Shell::PowerShell {
+        format!("& {line}")
+    } else {
+        line
+    }
 }
