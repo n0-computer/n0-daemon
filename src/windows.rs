@@ -198,8 +198,41 @@ impl ServiceManager for WindowsService {
         }
     }
 
+    /// Creates the system data directory, or checks an existing one.
+    ///
+    /// Afterwards only administrators can change the directory. Every user may
+    /// create folders and files in `%ProgramData%`. A directory another user
+    /// created first, or a directory that inherits that right, would let that
+    /// user change the service's data.
     fn create_data_dir(&self, _target: &Target<'_>, path: &Path) -> Result<(), Error> {
-        create_data_dir(path)
+        if let Ok(metadata) = fs::symlink_metadata(path) {
+            let reason = if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                Some("it is a link")
+            } else if !is_owned_by_administrators(path)? {
+                Some("it belongs to a user who is not an administrator")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                return Err(e!(Error::InsecureDirectory {
+                    path: path.into(),
+                    reason
+                }));
+            }
+        }
+        files::create_dir(path)?;
+        visit_contents(path, &mut |_| Ok(()))?;
+        let system = well_known_sid(WinLocalSystemSid)?;
+        let administrators = well_known_sid(WinBuiltinAdministratorsSid)?;
+        let users = well_known_sid(WinBuiltinUsersSid)?;
+        let entries = [
+            access_entry(&system, FILE_ALL_ACCESS),
+            access_entry(&administrators, FILE_ALL_ACCESS),
+            access_entry(&users, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE),
+        ];
+        set_protected_dacl(path, &entries, false)?;
+        // A user who created an entry before would otherwise keep changing it as its owner.
+        visit_contents(path, &mut |entry| reset_security(entry, &administrators))
     }
 
     fn create_data_dir_commands(
@@ -228,12 +261,99 @@ impl ServiceManager for WindowsService {
         ]
     }
 
+    /// Creates the service, or updates the configuration of an existing one.
     fn register(&self, target: &Target<'_>) -> Result<(), Error> {
-        register(target)
+        let daemon = target.daemon;
+        let manager = connect(ServiceManagerAccess::CREATE_SERVICE)?;
+        let after = installed_after(daemon);
+        // A restart action in the failure actions needs the right to start the service.
+        let access =
+            ServiceAccess::CHANGE_CONFIG | ServiceAccess::QUERY_CONFIG | ServiceAccess::START;
+        let info = ServiceInfo {
+            name: OsString::from(&daemon.name),
+            display_name: OsString::from(&daemon.name),
+            service_type: ServiceType::OWN_PROCESS,
+            start_type: ServiceStartType::AutoStart,
+            error_control: ServiceErrorControl::Normal,
+            executable_path: target.layout.binary.clone(),
+            launch_arguments: daemon.args.iter().map(OsString::from).collect(),
+            dependencies: after
+                .iter()
+                .map(|name| ServiceDependency::Service(OsString::from(name)))
+                .collect(),
+            account_name: Some(OsString::from(account(daemon))),
+            account_password: None,
+        };
+        let service = match manager.open_service(&daemon.name, access) {
+            Ok(service) => {
+                service
+                    .change_config(&info)
+                    .map_err(scm_error("update the service configuration"))?;
+                if after.is_empty() {
+                    clear_dependencies(&service)?;
+                }
+                service
+            }
+            Err(err) if is_code(&err, ERROR_SERVICE_DOES_NOT_EXIST) => manager
+                .create_service(&info, access)
+                .map_err(scm_error("create the service"))?,
+            Err(source) => return Err(scm_error("open the service")(source)),
+        };
+        service
+            .set_description(daemon.description_or_name())
+            .map_err(scm_error("set the service description"))?;
+        service
+            .set_delayed_auto_start(true)
+            .map_err(scm_error("delay the service's start"))?;
+        service
+            .set_config_service_sid_info(ServiceSidType::Unrestricted)
+            .map_err(scm_error("give the service its own security identifier"))?;
+        let actions = RESTART_DELAYS
+            .iter()
+            .map(|&delay| ServiceAction {
+                action_type: ServiceActionType::Restart,
+                delay,
+            })
+            .collect();
+        service
+            .update_failure_actions(ServiceFailureActions {
+                reset_period: ServiceFailureResetPeriod::After(FAILURE_RESET_PERIOD),
+                reboot_msg: None,
+                command: None,
+                actions: Some(actions),
+            })
+            .map_err(scm_error("set the service's restart policy"))?;
+        set_environment(daemon)?;
+        service
+            .set_failure_actions_on_non_crash_failures(true)
+            .map_err(scm_error("restart the service when it fails"))?;
+        // The service's account exists only once the service does.
+        grant_modify(&target.layout.data_dir, &account_sid(&account(daemon))?)
     }
 
+    /// Deletes the service, and waits until the service control manager has removed it.
     fn unregister(&self, target: &Target<'_>) -> Result<(), Error> {
-        unregister(target)
+        let manager = connect(ServiceManagerAccess::CONNECT)?;
+        let name = &target.daemon.name;
+        let service = match manager.open_service(name, ServiceAccess::DELETE) {
+            Ok(service) => service,
+            Err(err) if is_code(&err, ERROR_SERVICE_DOES_NOT_EXIST) => return Ok(()),
+            Err(source) => return Err(scm_error("open the service")(source)),
+        };
+        match service.delete() {
+            Err(err) if is_code(&err, ERROR_SERVICE_MARKED_FOR_DELETE) => {}
+            result => result.map_err(scm_error("delete the service"))?,
+        }
+        drop(service);
+        let removed = platform::wait_until(name, "unregister", UNREGISTER_TIMEOUT, || {
+            manager
+                .open_service(name, ServiceAccess::QUERY_STATUS)
+                .is_err_and(|err| is_code(&err, ERROR_SERVICE_DOES_NOT_EXIST))
+        });
+        if let Err(err) = removed {
+            warn!(%err, "Windows removes the service once no program has it open");
+        }
+        Ok(())
     }
 
     fn add_firewall_rules(&self, target: &Target<'_>) -> Result<(), Error> {
@@ -247,11 +367,7 @@ impl ServiceManager for WindowsService {
     fn start(&self, target: &Target<'_>) -> Result<(), Error> {
         let service = open(target, ServiceAccess::START | ServiceAccess::QUERY_STATUS)?;
         match service.start::<&OsStr>(&[]) {
-            Err(ServiceError::Winapi(err))
-                if err.raw_os_error() == Some(ERROR_SERVICE_ALREADY_RUNNING.cast_signed()) =>
-            {
-                Ok(())
-            }
+            Err(err) if is_code(&err, ERROR_SERVICE_ALREADY_RUNNING) => Ok(()),
             result => result.map_err(scm_error("start the service")),
         }
     }
@@ -259,8 +375,7 @@ impl ServiceManager for WindowsService {
     fn stop(&self, target: &Target<'_>) -> Result<(), Error> {
         let service = open(target, ServiceAccess::STOP | ServiceAccess::QUERY_STATUS)?;
         match service.stop() {
-            Err(ServiceError::Winapi(err))
-                if err.raw_os_error() == Some(ERROR_SERVICE_NOT_ACTIVE.cast_signed()) => {}
+            Err(err) if is_code(&err, ERROR_SERVICE_NOT_ACTIVE) => {}
             result => {
                 result.map_err(scm_error("stop the service"))?;
             }
@@ -280,10 +395,9 @@ impl ServiceManager for WindowsService {
     fn observe(&self, target: &Target<'_>) -> Observation {
         let service = match open(target, ServiceAccess::QUERY_STATUS) {
             Ok(service) => service,
-            Err(Error::Windows {
-                source: ServiceError::Winapi(err),
-                ..
-            }) if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.cast_signed()) => {
+            Err(Error::Windows { source, .. })
+                if is_code(&source, ERROR_SERVICE_DOES_NOT_EXIST) =>
+            {
                 return RunState::NotInstalled.into();
             }
             Err(err) => {
@@ -326,105 +440,37 @@ fn scm_error(action: &'static str) -> impl FnOnce(ServiceError) -> Error {
     move |source| e!(Error::Windows { action, source })
 }
 
+/// Returns whether `err` is the Windows error `code`.
+fn is_code(err: &ServiceError, code: u32) -> bool {
+    matches!(err, ServiceError::Winapi(err) if err.raw_os_error() == Some(code.cast_signed()))
+}
+
+/// Connects to the service control manager with `access`.
+fn connect(access: ServiceManagerAccess) -> Result<Scm, Error> {
+    Scm::local_computer(None::<&str>, ServiceManagerAccess::CONNECT | access)
+        .map_err(scm_error("connect to the service control manager"))
+}
+
 /// Opens the service with `access`.
 fn open(target: &Target<'_>, access: ServiceAccess) -> Result<Service, Error> {
-    Scm::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-        .map_err(scm_error("connect to the service control manager"))?
+    connect(ServiceManagerAccess::CONNECT)?
         .open_service(&target.daemon.name, access)
         .map_err(scm_error("open the service"))
 }
 
 /// Returns whether a Windows service called `name` is installed, or may be.
 fn is_service_installed(name: &str) -> bool {
-    let service = Scm::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-        .and_then(|manager| manager.open_service(name, ServiceAccess::QUERY_STATUS));
-    !matches!(
-        service,
-        Err(ServiceError::Winapi(err))
-            if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.cast_signed())
-    )
+    !Scm::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|manager| manager.open_service(name, ServiceAccess::QUERY_STATUS))
+        .is_err_and(|err| is_code(&err, ERROR_SERVICE_DOES_NOT_EXIST))
 }
 
-/// Creates the service, or updates the configuration of an existing one.
-fn register(target: &Target<'_>) -> Result<(), Error> {
-    let daemon = target.daemon;
-    let manager = Scm::local_computer(
-        None::<&str>,
-        ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
-    )
-    .map_err(scm_error("connect to the service control manager"))?;
-    // A dependency on a missing service would keep this one from starting.
-    let after: Vec<&String> = daemon
-        .after
-        .iter()
-        .filter(|name| is_service_installed(name))
-        .collect();
-    // A restart action in the failure actions needs the right to start the service.
-    let access = ServiceAccess::CHANGE_CONFIG | ServiceAccess::QUERY_CONFIG | ServiceAccess::START;
-    let info = ServiceInfo {
-        name: OsString::from(&daemon.name),
-        display_name: OsString::from(&daemon.name),
-        service_type: ServiceType::OWN_PROCESS,
-        start_type: ServiceStartType::AutoStart,
-        error_control: ServiceErrorControl::Normal,
-        executable_path: target.layout.binary.clone(),
-        launch_arguments: daemon.args.iter().map(OsString::from).collect(),
-        dependencies: after
-            .iter()
-            .map(|name| ServiceDependency::Service(OsString::from(name)))
-            .collect(),
-        account_name: Some(OsString::from(account(daemon))),
-        account_password: None,
-    };
-    let service = match manager.open_service(&daemon.name, access) {
-        Ok(service) => {
-            service
-                .change_config(&info)
-                .map_err(scm_error("update the service configuration"))?;
-            if after.is_empty() {
-                clear_dependencies(&service)?;
-            }
-            service
-        }
-        Err(ServiceError::Winapi(err))
-            if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.cast_signed()) =>
-        {
-            manager
-                .create_service(&info, access)
-                .map_err(scm_error("create the service"))?
-        }
-        Err(source) => return Err(scm_error("open the service")(source)),
-    };
-    service
-        .set_description(daemon.description_or_name())
-        .map_err(scm_error("set the service description"))?;
-    service
-        .set_delayed_auto_start(true)
-        .map_err(scm_error("delay the service's start"))?;
-    service
-        .set_config_service_sid_info(ServiceSidType::Unrestricted)
-        .map_err(scm_error("give the service its own security identifier"))?;
-    let actions = RESTART_DELAYS
-        .iter()
-        .map(|&delay| ServiceAction {
-            action_type: ServiceActionType::Restart,
-            delay,
-        })
-        .collect();
-    service
-        .update_failure_actions(ServiceFailureActions {
-            reset_period: ServiceFailureResetPeriod::After(FAILURE_RESET_PERIOD),
-            reboot_msg: None,
-            command: None,
-            actions: Some(actions),
-        })
-        .map_err(scm_error("set the service's restart policy"))?;
-    set_environment(daemon)?;
-    service
-        .set_failure_actions_on_non_crash_failures(true)
-        .map_err(scm_error("restart the service when it fails"))?;
-    // The service's account exists only once the service does.
-    grant_modify(&target.layout.data_dir, &account_sid(&account(daemon))?)
+/// Returns the services in [`Daemon::after`] that are installed.
+///
+/// A dependency on a missing service would keep this one from starting.
+fn installed_after(daemon: &Daemon) -> Vec<&str> {
+    let after = daemon.after.iter().map(String::as_str);
+    after.filter(|name| is_service_installed(name)).collect()
 }
 
 /// Returns the PowerShell commands doing what [`register`] does.
@@ -451,12 +497,7 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
              -BinaryPathName {image_path} -StartupType Automatic | Out-Null"
         )]
     };
-    let after: Vec<&str> = daemon
-        .after
-        .iter()
-        .filter(|name| is_service_installed(name))
-        .map(String::as_str)
-        .collect();
+    let after = installed_after(daemon);
     // sc.exe clears the dependencies when given a lone `/`.
     let depend = if after.is_empty() {
         "/".to_string()
@@ -522,11 +563,16 @@ fn environment_command(daemon: &Daemon, shell: Shell) -> String {
 ///
 /// Each word is quoted the way Windows programs parse it.
 pub(crate) fn command_line(target: &Target<'_>) -> String {
-    iter::once(target.layout.binary.to_string_lossy().into_owned())
-        .chain(target.daemon.args.iter().cloned())
-        .map(|word| shell_escape::windows::escape(word.into()).into_owned())
-        .collect::<Vec<_>>()
-        .join(" ")
+    let binary = target.layout.binary.to_string_lossy();
+    join_words(iter::once(binary.as_ref()).chain(target.daemon.args.iter().map(String::as_str)))
+}
+
+/// Returns words quoted the way Windows programs parse them, and joined.
+pub(crate) fn join_words<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    let words = words
+        .into_iter()
+        .map(|word| shell_escape::windows::escape(word.into()));
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// Removes the dependencies of an existing service.
@@ -553,47 +599,7 @@ fn clear_dependencies(service: &Service) -> Result<(), Error> {
         )
     };
     if changed == 0 {
-        return Err(e!(Error::Os {
-            action: "remove the service's dependencies",
-            source: io::Error::last_os_error()
-        }));
-    }
-    Ok(())
-}
-
-/// Deletes the service, and waits until the service control manager has removed it.
-fn unregister(target: &Target<'_>) -> Result<(), Error> {
-    let manager = Scm::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-        .map_err(scm_error("connect to the service control manager"))?;
-    let service = match manager.open_service(&target.daemon.name, ServiceAccess::DELETE) {
-        Ok(service) => service,
-        Err(ServiceError::Winapi(err))
-            if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.cast_signed()) =>
-        {
-            return Ok(());
-        }
-        Err(source) => return Err(scm_error("open the service")(source)),
-    };
-    match service.delete() {
-        Err(ServiceError::Winapi(err))
-            if err.raw_os_error() == Some(ERROR_SERVICE_MARKED_FOR_DELETE.cast_signed()) => {}
-        result => result.map_err(scm_error("delete the service"))?,
-    }
-    drop(service);
-    let removed = platform::wait_until(
-        &target.daemon.name,
-        "unregister",
-        UNREGISTER_TIMEOUT,
-        || {
-            matches!(
-                manager.open_service(&target.daemon.name, ServiceAccess::QUERY_STATUS),
-                Err(ServiceError::Winapi(err))
-                    if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.cast_signed())
-            )
-        },
-    );
-    if let Err(err) = removed {
-        warn!(%err, "Windows removes the service once no program has it open");
+        return Err(last_error("remove the service's dependencies"));
     }
     Ok(())
 }
@@ -604,10 +610,18 @@ pub(crate) fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
 }
 
 /// Returns an error for a failed Windows call.
-fn os_error(action: &'static str, code: u32) -> Error {
+pub(crate) fn os_error(action: &'static str, code: u32) -> Error {
     e!(Error::Os {
         action,
         source: std::io::Error::from_raw_os_error(code.cast_signed())
+    })
+}
+
+/// Returns an error for a failed Windows call, from the calling thread's last error.
+pub(crate) fn last_error(action: &'static str) -> Error {
+    e!(Error::Os {
+        action,
+        source: io::Error::last_os_error()
     })
 }
 
@@ -648,10 +662,7 @@ fn set_environment(daemon: &Daemon) -> Result<(), Error> {
         }
     };
     if status != ERROR_SUCCESS {
-        return Err(e!(Error::Os {
-            action: "set the service's environment",
-            source: std::io::Error::from_raw_os_error(status.cast_signed())
-        }));
+        return Err(os_error("set the service's environment", status));
     }
     Ok(())
 }
@@ -695,43 +706,6 @@ fn account_sid(account: &str) -> Result<Vec<u8>, Error> {
         sid.truncate(sid_len as usize);
         Ok(sid)
     }
-}
-
-/// Creates the system data directory, or checks an existing one.
-///
-/// Afterwards only administrators can change the directory. Every user may
-/// create folders and files in `%ProgramData%`. A directory another user
-/// created first, or a directory that inherits that right, would let that
-/// user change the service's data.
-fn create_data_dir(path: &Path) -> Result<(), Error> {
-    if let Ok(metadata) = fs::symlink_metadata(path) {
-        let reason = if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            Some("it is a link")
-        } else if !is_owned_by_administrators(path)? {
-            Some("it belongs to a user who is not an administrator")
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
-            return Err(e!(Error::InsecureDirectory {
-                path: path.into(),
-                reason
-            }));
-        }
-    }
-    files::create_dir(path)?;
-    visit_contents(path, &mut |_| Ok(()))?;
-    let system = well_known_sid(WinLocalSystemSid)?;
-    let administrators = well_known_sid(WinBuiltinAdministratorsSid)?;
-    let users = well_known_sid(WinBuiltinUsersSid)?;
-    let entries = [
-        access_entry(&system, FILE_ALL_ACCESS),
-        access_entry(&administrators, FILE_ALL_ACCESS),
-        access_entry(&users, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE),
-    ];
-    set_protected_dacl(path, &entries, false)?;
-    // A user who created an entry before would otherwise keep changing it as its owner.
-    visit_contents(path, &mut |entry| reset_security(entry, &administrators))
 }
 
 /// Calls `visit` for every entry below `dir`, each before the entries inside it.
@@ -908,10 +882,7 @@ fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> Result<Vec<u8>, Error> {
     let created =
         unsafe { CreateWellKnownSid(kind, ptr::null_mut(), sid.as_mut_ptr().cast(), &raw mut len) };
     if created == 0 {
-        return Err(e!(Error::Os {
-            action: "look up a built-in account",
-            source: io::Error::last_os_error()
-        }));
+        return Err(last_error("look up a built-in account"));
     }
     sid.truncate(len as usize);
     Ok(sid)
@@ -919,12 +890,7 @@ fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> Result<Vec<u8>, Error> {
 
 /// Returns the security identifier of the user this process runs as.
 fn current_user_sid() -> Result<Vec<u8>, Error> {
-    let os_error = || {
-        e!(Error::Os {
-            action: "look up the current user",
-            source: io::Error::last_os_error()
-        })
-    };
+    let os_error = || last_error("look up the current user");
     // SAFETY: The token is closed once. The buffer is sized by the first call
     // and aligned for TOKEN_USER. The SID of TOKEN_USER points into the buffer.
     unsafe {
@@ -971,12 +937,7 @@ pub(crate) fn system_program(name: &str) -> Result<PathBuf, Error> {
     let dir = buffer
         .get(..len)
         .filter(|dir| !dir.is_empty())
-        .ok_or_else(|| {
-            e!(Error::Os {
-                action: "find the Windows system directory",
-                source: io::Error::last_os_error()
-            })
-        })?;
+        .ok_or_else(|| last_error("find the Windows system directory"))?;
     Ok(PathBuf::from(OsString::from_wide(dir)).join(name))
 }
 
@@ -1023,21 +984,19 @@ pub(crate) fn redirect_output(path: &Path) -> Result<(), Error> {
         .create(true)
         .append(true)
         .open(path)
-        .map_err(|source| {
-            e!(Error::Io {
-                action: "open",
-                path: path.into(),
-                source
-            })
-        })?;
-    // The handle stays open for the rest of the process.
+        .map_err(files::io_error("open", path))?;
+    set_output(file);
+    Ok(())
+}
+
+/// Sends standard output and error to `file`, and keeps it open for the rest of the process.
+pub(crate) fn set_output(file: File) {
     let handle = file.into_raw_handle();
     // SAFETY: The handle is a valid file handle that is never closed.
     unsafe {
         SetStdHandle(STD_OUTPUT_HANDLE, handle);
         SetStdHandle(STD_ERROR_HANDLE, handle);
     }
-    Ok(())
 }
 
 /// Returns a folder Windows knows, such as `FOLDERID_ProgramData`.
@@ -1108,10 +1067,7 @@ where
             .await;
     match dispatched {
         Ok(Ok(())) => {}
-        Ok(Err(ServiceError::Winapi(err)))
-            if err.raw_os_error()
-                == Some(ERROR_FAILED_SERVICE_CONTROLLER_CONNECT.cast_signed()) =>
-        {
+        Ok(Err(err)) if is_code(&err, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT) => {
             let job = JOB.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(job) = job {
                 run_outside_service_manager(daemon, job).await?;

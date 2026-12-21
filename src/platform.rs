@@ -89,6 +89,16 @@ fn command_line(command: &Command) -> String {
         .join(" ")
 }
 
+/// Returns the path of the running binary.
+pub(crate) fn current_exe() -> Result<PathBuf, Error> {
+    std::env::current_exe().map_err(|source| {
+        e!(Error::Os {
+            action: "find the running binary",
+            source
+        })
+    })
+}
+
 /// Waits until `done` returns true, checking every 100 milliseconds.
 ///
 /// # Errors

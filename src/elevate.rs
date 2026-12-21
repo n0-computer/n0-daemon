@@ -10,10 +10,7 @@ use std::{
     fs::File,
     io::Write as _,
     mem,
-    os::windows::{
-        fs::{MetadataExt as _, OpenOptionsExt as _},
-        io::IntoRawHandle as _,
-    },
+    os::windows::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::Path,
 };
 
@@ -22,10 +19,7 @@ use n0_error::e;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, WAIT_FAILED, WAIT_OBJECT_0},
     Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT},
-    System::{
-        Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle},
-        Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
-    },
+    System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
     UI::{
         Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
         WindowsAndMessaging::SW_HIDE,
@@ -44,7 +38,7 @@ pub(crate) fn rerun(_name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Er
     let mut command = Command::new("sudo");
     command
         .arg("--")
-        .arg(current_exe()?)
+        .arg(crate::platform::current_exe()?)
         .args(env::args_os().skip(1))
         .args(extra);
     match command.status() {
@@ -64,7 +58,7 @@ pub(crate) fn rerun(_name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Er
 /// prints what it writes. Returns the copy's exit code.
 #[cfg(windows)]
 pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Error> {
-    let exe = current_exe()?;
+    let exe = crate::platform::current_exe()?;
     let output = env::temp_dir().join(format!("{name}.{}.elevated.log", std::process::id()));
     files::create_new(&output).map_err(files::io_error("create", &output))?;
     let mut reader = std::fs::File::open(&output).map_err(files::io_error("open", &output))?;
@@ -92,10 +86,10 @@ pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Err
         if code == ERROR_CANCELLED {
             return Err(e!(Error::Cancelled));
         }
-        return Err(e!(Error::Os {
-            action: "run the command as administrator",
-            source: io::Error::from_raw_os_error(code.cast_signed())
-        }));
+        return Err(crate::windows::os_error(
+            "run the command as administrator",
+            code,
+        ));
     }
     let process = info.hProcess;
     if process.is_null() {
@@ -155,23 +149,6 @@ pub(crate) fn send_output_to(path: &Path) -> Result<(), Error> {
             "it is not a plain file",
         )));
     }
-    // The handle stays open for the rest of the process.
-    let handle = file.into_raw_handle();
-    // SAFETY: The handle is a valid file handle that is never closed.
-    unsafe {
-        SetStdHandle(STD_OUTPUT_HANDLE, handle);
-        SetStdHandle(STD_ERROR_HANDLE, handle);
-    }
+    crate::windows::set_output(file);
     Ok(())
-}
-
-/// Returns the path of the running binary.
-#[cfg(any(unix, windows))]
-fn current_exe() -> Result<std::path::PathBuf, Error> {
-    env::current_exe().map_err(|source| {
-        e!(Error::Os {
-            action: "find the running binary",
-            source
-        })
-    })
 }

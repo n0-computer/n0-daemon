@@ -114,7 +114,7 @@ impl Plan {
     /// Returns the plan that installs the running binary as the target's daemon.
     pub(crate) fn install(target: Target<'_>) -> Result<Self, Error> {
         let (daemon, manager) = (target.daemon, target.manager);
-        let source = current_exe()?;
+        let source = platform::current_exe()?;
         #[cfg(unix)]
         if target.scope == Scope::System
             && let Some(dir) = target.layout.binary.parent()
@@ -191,7 +191,7 @@ impl Plan {
         binary: Option<&Path>,
     ) -> Result<Self, Error> {
         let manager = target.manager;
-        let current = current_exe()?;
+        let current = platform::current_exe()?;
         let (binary, source) = match binary {
             Some(binary) => {
                 let binary = std::path::absolute(binary).map_err(|source| {
@@ -614,16 +614,6 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
         }
         Step::RemoveDataDir { path } => files::remove_dir_all(path),
     }
-}
-
-/// Returns the path of the running binary.
-fn current_exe() -> Result<PathBuf, Error> {
-    env::current_exe().map_err(|source| {
-        e!(Error::Os {
-            action: "find the running binary",
-            source
-        })
-    })
 }
 
 /// Returns whether only root or administrators can replace `binary`.

@@ -3,7 +3,7 @@
 use std::{
     fs::{self, File, TryLockError},
     os::windows::process::CommandExt as _,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
     ptr,
     time::Duration,
@@ -128,8 +128,8 @@ impl ServiceManager for RunKey {
                 let arguments = if daemon.args.is_empty() {
                     String::new()
                 } else {
-                    let args: Vec<String> = daemon.args.iter().map(|arg| escape(arg)).collect();
-                    format!(" -ArgumentList {}", shell.quote(&args.join(" ")))
+                    let args = windows::join_words(daemon.args.iter().map(String::as_str));
+                    format!(" -ArgumentList {}", shell.quote(&args))
                 };
                 let binary = shell.quote(&layout.binary.to_string_lossy());
                 let data_dir = shell.quote(&layout.data_dir.to_string_lossy());
@@ -156,55 +156,86 @@ impl ServiceManager for RunKey {
         delete_run_value(&target.daemon.name)
     }
 
+    /// Starts the daemon in the background, and waits until it holds its lock.
+    ///
+    /// It runs the command line the install wrote to the Run key, so it gets the
+    /// installed arguments whatever the caller's [`Daemon`] holds.
     fn start(&self, target: &Target<'_>) -> Result<(), Error> {
-        start(target)
+        let (daemon, layout) = (target.daemon, &target.layout);
+        if is_running(daemon, layout) {
+            return Ok(());
+        }
+        files::remove_file(&stop_path(daemon, layout))?;
+        let registered = run_value(&daemon.name).ok_or_else(|| {
+            e!(Error::NotInstalled {
+                name: daemon.name.clone(),
+                scope: Scope::User
+            })
+        })?;
+        let binary = windows::join_words([layout.binary.to_string_lossy().as_ref()]);
+        let mut command = Command::new(&layout.binary);
+        match registered.strip_prefix(&binary) {
+            Some(args) => command.raw_arg(args.trim_start()),
+            None => command.args(&daemon.args),
+        };
+        spawn_hidden(daemon, layout, command)?;
+        platform::wait_until(&daemon.name, "start", TIMEOUT, || {
+            is_running(daemon, layout)
+        })
     }
 
+    /// Asks the daemon to stop, and ends its process if it does not.
     fn stop(&self, target: &Target<'_>) -> Result<(), Error> {
-        stop(target)
+        let (daemon, layout) = (target.daemon, &target.layout);
+        if !is_running(daemon, layout) {
+            return Ok(());
+        }
+        let stop_file = stop_path(daemon, layout);
+        fs::write(&stop_file, b"").map_err(files::io_error("write", &stop_file))?;
+        let stopped = platform::wait_until(&daemon.name, "stop", TIMEOUT, || {
+            !is_running(daemon, layout)
+        });
+        if stopped.is_err()
+            && let Ok(pid) = fs::read_to_string(pid_path(daemon, layout))
+        {
+            warn!(
+                name = %daemon.name,
+                pid = pid.trim(),
+                "the daemon did not stop, so its process is ended"
+            );
+            let taskkill = windows::system_program("taskkill.exe")?;
+            platform::run(Command::new(taskkill).args(["/F", "/PID", pid.trim()]))?;
+            platform::wait_until(&daemon.name, "stop", TIMEOUT, || {
+                !is_running(daemon, layout)
+            })?;
+        } else {
+            stopped?;
+        }
+        files::remove_file(&stop_file)
     }
 
     fn restart(&self, target: &Target<'_>) -> Result<(), Error> {
-        stop(target)?;
-        start(target)
+        self.stop(target)?;
+        self.start(target)
     }
 
+    /// Returns whether the daemon runs, is registered, or neither.
     fn observe(&self, target: &Target<'_>) -> Observation {
-        observe(target)
+        let (daemon, layout) = (target.daemon, &target.layout);
+        if is_running(daemon, layout) {
+            Observation {
+                state: RunState::Running,
+                pid: fs::read_to_string(pid_path(daemon, layout))
+                    .ok()
+                    .and_then(|pid| pid.trim().parse().ok()),
+                since: None,
+            }
+        } else if run_value(&daemon.name).is_some() {
+            RunState::Stopped.into()
+        } else {
+            RunState::NotInstalled.into()
+        }
     }
-}
-
-/// Starts the daemon in the background, and waits until it holds its lock.
-///
-/// It runs the command line the install wrote to the Run key, so it gets the
-/// installed arguments whatever the caller's [`Daemon`] holds.
-fn start(target: &Target<'_>) -> Result<(), Error> {
-    let (daemon, layout) = (target.daemon, &target.layout);
-    if is_running(daemon, layout) {
-        return Ok(());
-    }
-    files::remove_file(&stop_path(daemon, layout))?;
-    let registered = run_value(&daemon.name).ok_or_else(|| {
-        e!(Error::NotInstalled {
-            name: daemon.name.clone(),
-            scope: Scope::User
-        })
-    })?;
-    let binary = escape(&layout.binary.to_string_lossy());
-    let mut command = Command::new(&layout.binary);
-    match registered.strip_prefix(&binary) {
-        Some(args) => command.raw_arg(args.trim_start()),
-        None => command.args(&daemon.args),
-    };
-    spawn_hidden(daemon, layout, command)?;
-    platform::wait_until(&daemon.name, "start", TIMEOUT, || {
-        is_running(daemon, layout)
-    })
-}
-
-/// Quotes a word for a Windows command line.
-fn escape(word: &str) -> String {
-    shell_escape::windows::escape(word.into()).into_owned()
 }
 
 /// Runs `command` with the daemon's environment, in its data directory, without a console window.
@@ -238,13 +269,7 @@ pub(crate) fn relaunch_hidden(daemon: &Daemon, layout: &Layout) -> Result<bool, 
     if std::env::var_os(SCOPE_ENV).is_some() || !owns_its_console() {
         return Ok(false);
     }
-    let exe = std::env::current_exe().map_err(|source| {
-        e!(Error::Os {
-            action: "find the running binary",
-            source
-        })
-    })?;
-    let mut command = Command::new(exe);
+    let mut command = Command::new(platform::current_exe()?);
     command.args(std::env::args_os().skip(1));
     spawn_hidden(daemon, layout, command)?;
     Ok(true)
@@ -265,60 +290,6 @@ fn owns_its_console() -> bool {
         )
     };
     attached == 1
-}
-
-/// Asks the daemon to stop, and ends its process if it does not.
-fn stop(target: &Target<'_>) -> Result<(), Error> {
-    let (daemon, layout) = (target.daemon, &target.layout);
-    if !is_running(daemon, layout) {
-        return Ok(());
-    }
-    let stop_file = stop_path(daemon, layout);
-    fs::write(&stop_file, b"").map_err(|source| {
-        e!(Error::Io {
-            action: "write",
-            path: stop_file.clone(),
-            source
-        })
-    })?;
-    let stopped = platform::wait_until(&daemon.name, "stop", TIMEOUT, || {
-        !is_running(daemon, layout)
-    });
-    if stopped.is_err()
-        && let Ok(pid) = fs::read_to_string(pid_path(daemon, layout))
-    {
-        warn!(
-            name = %daemon.name,
-            pid = pid.trim(),
-            "the daemon did not stop, so its process is ended"
-        );
-        let taskkill = windows::system_program("taskkill.exe")?;
-        platform::run(Command::new(taskkill).args(["/F", "/PID", pid.trim()]))?;
-        platform::wait_until(&daemon.name, "stop", TIMEOUT, || {
-            !is_running(daemon, layout)
-        })?;
-    } else {
-        stopped?;
-    }
-    files::remove_file(&stop_file)
-}
-
-/// Returns whether the daemon runs, is registered, or neither.
-fn observe(target: &Target<'_>) -> Observation {
-    let (daemon, layout) = (target.daemon, &target.layout);
-    if is_running(daemon, layout) {
-        Observation {
-            state: RunState::Running,
-            pid: fs::read_to_string(pid_path(daemon, layout))
-                .ok()
-                .and_then(|pid| pid.trim().parse().ok()),
-            since: None,
-        }
-    } else if has_run_value(&daemon.name) {
-        RunState::Stopped.into()
-    } else {
-        RunState::NotInstalled.into()
-    }
 }
 
 /// Returns whether a daemon process holds the lock file.
@@ -363,16 +334,7 @@ impl Instance {
         let stop_file = stop_path(daemon, layout);
         files::remove_file(&stop_file)?;
         let lock_file = lock_path(daemon, layout);
-        let io_error = |action, path: &Path| {
-            let path = path.to_path_buf();
-            move |source| {
-                e!(Error::Io {
-                    action,
-                    path,
-                    source
-                })
-            }
-        };
+        let io_error = files::io_error;
         let lock = File::options()
             .create(true)
             .truncate(false)
@@ -449,7 +411,7 @@ impl OpenRunKey {
             )
         };
         if status != ERROR_SUCCESS {
-            return Err(registry_error("open the registry's Run key", status));
+            return Err(windows::os_error("open the registry's Run key", status));
         }
         Ok(Self(key))
     }
@@ -460,14 +422,6 @@ impl Drop for OpenRunKey {
         // SAFETY: The handle came from RegOpenKeyExW and is closed only here.
         unsafe { RegCloseKey(self.0) };
     }
-}
-
-/// Returns an error for a failed registry call.
-fn registry_error(action: &'static str, status: u32) -> Error {
-    e!(Error::Os {
-        action,
-        source: std::io::Error::from_raw_os_error(status.cast_signed())
-    })
 }
 
 /// Sets the Run value `name` to `command`.
@@ -486,7 +440,7 @@ fn set_run_value(name: &str, command: &str) -> Result<(), Error> {
         )
     };
     if status != ERROR_SUCCESS {
-        return Err(registry_error("write the registry's Run key", status));
+        return Err(windows::os_error("write the registry's Run key", status));
     }
     Ok(())
 }
@@ -497,7 +451,7 @@ fn delete_run_value(name: &str) -> Result<(), Error> {
     // SAFETY: The name is null-terminated.
     let status = unsafe { RegDeleteValueW(key.0, wide(name).as_ptr()) };
     if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
-        return Err(registry_error("write the registry's Run key", status));
+        return Err(windows::os_error("write the registry's Run key", status));
     }
     Ok(())
 }
@@ -539,24 +493,4 @@ fn run_value(name: &str) -> Option<String> {
         }
         Some(String::from_utf16_lossy(&data))
     }
-}
-
-/// Returns whether the Run value `name` exists.
-fn has_run_value(name: &str) -> bool {
-    let Ok(key) = OpenRunKey::open(KEY_QUERY_VALUE) else {
-        return false;
-    };
-    // SAFETY: The name is null-terminated, and null data pointers ask only
-    // whether the value exists.
-    let status = unsafe {
-        RegQueryValueExW(
-            key.0,
-            wide(name).as_ptr(),
-            ptr::null(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-        )
-    };
-    status == ERROR_SUCCESS
 }
