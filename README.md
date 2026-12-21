@@ -1,10 +1,9 @@
 # n0-daemon
 
-n0-daemon lets a single downloaded binary install itself as a service, and run
-as one, on Linux, macOS and Windows. The binary either installs itself, or
-prints the commands for the user to run.
+n0-daemon lets a single binary install itself as a service on Linux, macOS and
+Windows, and run as one.
 
-`install` shows its plan, asks, and then applies it:
+A user can let the binary install itself:
 
 ```sh
 $ ./pigeons daemon install --system
@@ -20,9 +19,7 @@ Pass --manual to get the commands instead, and run them yourself.
 Continue? [y/N]
 ```
 
-`install --manual` prints the same steps as commands to read and run, and
-changes nothing. It is for users who do not want a program to change their
-system:
+Or print the same steps as commands, and run them by hand:
 
 ```sh
 $ ./pigeons daemon install --manual --system
@@ -52,7 +49,7 @@ sudo systemctl restart pigeons.service
 ## Usage
 
 Describe the daemon once, add `DaemonCommand` to the CLI (feature `clap`), and
-run the service's entry point through `Daemon::serve`:
+run the service through `Daemon::serve`:
 
 ```rust
 use n0_daemon::{Daemon, DaemonCommand, Scope};
@@ -87,84 +84,59 @@ match command {
 }
 ```
 
-`DaemonCommand` provides `install`, `uninstall`, `start`, `stop`, `restart`,
-`status`, `logs` and `definition`, each with `--system` or `--user`. Without
-either flag, a command uses the scope the daemon is installed in, or the
-default scope if it is installed in neither. With both installed, the commands
-other than `status` ask for a flag.
-
-`status` shows every installed scope in the style of `systemctl status`, and
-exits like it: with 3 when the service does not run, and with 4 when it is not
-installed. `uninstall --purge` also removes the data directory and the log
-file, and `logs --lines N` prints only the last lines.
-
-Running `install` from a newer binary updates the installed daemon: it stops
-the service, replaces the binary and the definition, and starts it again.
-
-A command that changes the system service without the rights for it shows its
-plan first, and then asks. It runs again through sudo, or elevated after a
-Windows UAC prompt. On Windows the elevated copy runs without a window, and its
-output appears in the original terminal.
-
-An app with its own install arguments, such as a port, uses
-`DaemonCommand<MyArgs>` and reads them with `install_args`. `run_with` takes
-`Hooks` to add lines to the status block and to run after a plan is applied.
-
-Without the `clap` feature, call `Daemon::install_plan`, `Plan::apply`,
-`Daemon::start` and the others directly. For an install by hand, call
-`Daemon::manual_install_plan` and `Plan::script`.
-
-With `Daemon::start_record(true)`, `serve` records the version and the
-arguments in `<data>/<name>.record` each time the service starts, also after
-an install by hand. `status` then shows the version the service last started
-with, and an update plan names the version it replaces and the arguments it
-changes. An app can read `Status::args` to keep the value of an option the
-user did not pass again.
-
-`serve` hands the main function a `DaemonCtx`. Its shutdown token is
-cancelled when the service manager stops the service, or on SIGTERM or Ctrl-C,
-so the same command also runs in the foreground. Its scope and layout tell an
-installed daemon where its data directory is.
+`serve` passes the main function a `DaemonCtx`. Its shutdown token is cancelled
+when the service manager stops the service, or on SIGTERM or Ctrl-C. The same
+command thus also runs in the foreground.
 
 See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 
-## By hand
+## Commands
 
-With `--manual`, the service runs the binary where it is, or the binary
-`--binary` names. A binary from a package manager thus stays where the package
-manager put it. A system service runs a copy in the system binary directory if a
-user other than root could change the binary. For a system service, `--binary`
-must name a place only root can change. Commands for the system scope use sudo,
-and on Windows the script is for PowerShell.
+| Command | What it does |
+| --- | --- |
+| `install` | Copies the binary into place, then installs and starts the service. From a newer binary, it updates the service. |
+| `uninstall` | Removes the service and its binary. `--purge` also removes its data and log. |
+| `start`, `stop`, `restart` | Controls the installed service. |
+| `status` | Shows each installed scope like `systemctl status`. Exits with 3 when the service does not run, and 4 when it is not installed. |
+| `logs` | Prints the service's log. `-n N` prints the last lines, and `-f` keeps printing new ones. |
+| `definition` | Prints the service definition, such as a systemd unit. |
 
-`uninstall --manual` prints the commands that remove the service. `definition`
-prints only the service definition, such as the systemd unit or the launchd
-property list. You can write it into place yourself, or put it into a NixOS
-configuration:
+`install` and `uninstall` show their plan and ask first, unless you pass `-y`.
+With `--manual`, they print the commands instead, and change nothing.
 
-```sh
-pigeons daemon definition --user > ~/.config/systemd/user/pigeons.service
-systemctl --user daemon-reload
-systemctl --user enable --now pigeons.service
-```
+Each command takes `--system` or `--user`. Without either, it uses the scope the
+daemon is installed in, or else the default scope. A command that lacks the
+rights for a system service runs again through sudo, or after a UAC prompt on
+Windows.
 
-On Linux without systemd, such as Alpine or most containers, every command
-that changes or controls the service fails before it changes anything. The
-error says to run the binary with the service manager in use.
-`Daemon::check_reachable` lets an app check first.
+An app with its own install arguments, such as a port, uses
+`DaemonCommand<MyArgs>`. `DaemonCommand::run_with` takes `Hooks` to add status
+lines, and to run code after a plan runs.
 
-A user service also needs the user's systemd instance, and a shell from `su`
-or `sudo` cannot reach it. NixOS declares its system services in its
-configuration, so a system install fails there too. `definition` prints the
-unit for it.
+## Options
 
-## What goes where
+Beyond the ones in the example, a `Daemon` has these options:
+
+| Option | Effect |
+| --- | --- |
+| `start_record(true)` | The service records its version and arguments when it starts. `status` shows them, and an update plan names what it changes. |
+| `after("sshd")` | The system service starts after sshd. launchd and user services ignore it. |
+| `sandbox(true)` | The Linux system service runs in a systemd sandbox. It can write only its data directory, and sees no home directories. |
+| `windows_firewall(true)` | The Windows system service gets firewall rules for UDP and outbound HTTPS, as iroh connections and relays need. |
+
+## Without clap
+
+`Daemon` has the same operations as functions. `Daemon::install_plan` returns a
+`Plan` to show, and `Plan::apply` runs it. `Daemon::manual_install_plan` and
+`Plan::script` return the commands for an install by hand.
+
+## Where files go
 
 | | Linux | macOS | Windows |
 | --- | --- | --- | --- |
 | system account | root | root | `NT SERVICE\<name>` |
 | system binary | `/usr/local/bin/<name>` | `/usr/local/bin/<name>` | `%ProgramFiles%\<name>\<name>.exe` |
-| system service | systemd unit in `/etc/systemd/system` | launchd daemon in `/Library/LaunchDaemons` | Windows service, account `NT SERVICE\<name>` |
+| system service | systemd unit in `/etc/systemd/system` | launchd daemon in `/Library/LaunchDaemons` | Windows service |
 | system data | `/var/lib/<name>` | `/Library/Application Support/<name>` | `%ProgramData%\<name>` |
 | system log | journal | `/Library/Logs/<name>.log` | `%ProgramData%\<name>\<name>.log` |
 | user binary | `$XDG_BIN_HOME/<name>` or `~/.local/bin/<name>` | `~/.local/bin/<name>` | `%LOCALAPPDATA%\Programs\<name>\<name>.exe` |
@@ -172,37 +144,46 @@ unit for it.
 | user data | `$XDG_DATA_HOME/<name>` or `~/.local/share/<name>` | `~/Library/Application Support/<name>` | `%LOCALAPPDATA%\<name>` |
 | user log | journal | `~/Library/Logs/<name>.log` | `%LOCALAPPDATA%\<name>\<name>.log` |
 
-The data directory is the service's working directory. systemd creates the
-system one with `StateDirectory=` when it starts the service. Changing a system
-service needs root, or administrator rights on Windows. Root cannot manage a
-user service on Linux and macOS. Uninstalling keeps the data directory unless
-it purges.
+The data directory is the service's working directory.
 
-A system install refuses a binary directory that a user other than root can
-change, such as `/usr/local/bin` on an Intel Mac with Homebrew, because root
-would run whatever that user puts there. On Windows only administrators and
-the service may change the system data directory. Every local user can read
-the data directory, the log, and the service definition with its arguments and
-environment. Keep secrets in files only the service can read.
+## Notes
 
-A Windows user daemon starts at sign-in from the registry's Run key. Windows
-opens a console window for it. The daemon then starts a hidden copy of itself
-and exits, so the window shows only briefly. On Windows 11 24H2 and later, an
-app avoids that by setting the `detached` [console allocation policy] in its
-manifest.
+### Rights and security
 
-On Windows, `Daemon::windows_firewall(true)` adds firewall rules for the system
-service. They allow UDP in and out, as direct iroh connections need, and HTTPS
-out, for relays.
+- Changing a system service needs root, or administrator rights on Windows.
+  Root cannot manage a user service on Linux or macOS.
+- A system install refuses a binary directory another user can change, such as
+  `/usr/local/bin` with Homebrew on an Intel Mac. Root would run whatever that
+  user puts there.
+- Every local user can read the data directory, the log, and the service
+  definition with its arguments and environment. Keep secrets in files only the
+  service can read.
 
-`Daemon::after("sshd")` starts the system service after another one. systemd
-orders the unit after sshd, and on Windows the service depends on sshd if sshd
-is installed. launchd has no order.
+### Installing by hand
 
-`Daemon::sandbox(true)` runs the Linux system service in a systemd sandbox. It
-still runs as root, but it may only write its data directory. It also sees no
-home directories, and keeps no capabilities but binding low ports. A daemon that
-reads files in `/root` or `/home` must not enable it.
+- The service runs the binary where it is, so a binary from a package manager
+  stays in place. `--binary` names another binary.
+- For a system service, the script first copies a binary another user could
+  change into the system binary directory. `--binary` must name one only root
+  can change.
+- On Windows the script is for PowerShell.
+
+### Linux
+
+- Without systemd, as on Alpine or in most containers, the commands that change
+  or control the service fail before they change anything.
+  `Daemon::check_reachable` lets an app check first.
+- A user service needs the user's systemd instance. A shell from `su` or `sudo`
+  cannot reach it.
+- NixOS declares system services in its configuration, so a system install
+  fails there. Put the output of `definition` into the configuration instead.
+
+### Windows
+
+A user daemon starts at sign-in from the registry's Run key. Windows opens a
+console window for it, and the daemon closes it by starting a hidden copy. On
+Windows 11 24H2 and later, the `detached` [console allocation policy] in the
+app's manifest avoids the window.
 
 [console allocation policy]: https://learn.microsoft.com/en-us/windows/console/console-allocation-policy
 
