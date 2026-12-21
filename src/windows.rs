@@ -1134,7 +1134,7 @@ async fn run_outside_service_manager(daemon: &Daemon, job: Job) -> Result<(), Er
     let _instance = match serve::current_scope(daemon) {
         Some(Scope::User) => {
             let paths = daemon.paths(Scope::User)?;
-            if windows_user::relaunch_hidden(daemon)? {
+            if windows_user::relaunch_hidden(daemon, &paths)? {
                 std::process::exit(0);
             }
             Some(windows_user::Instance::hold(daemon, &paths, token.clone())?)

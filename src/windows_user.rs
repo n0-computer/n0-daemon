@@ -13,14 +13,14 @@ use n0_error::e;
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 use tracing::warn;
 use windows_sys::Win32::{
-    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+    Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
     System::{
         Console::GetConsoleProcessList,
         Registry::{
             HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
             RegSetKeyValueW,
         },
-        Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW},
+        Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW},
     },
 };
 
@@ -178,7 +178,7 @@ impl ServiceManager for RunKey {
             Some(args) => command.raw_arg(args.trim_start()),
             None => command.args(&daemon.args),
         };
-        spawn_hidden(daemon, command)?;
+        spawn_hidden(daemon, paths, command)?;
         platform::wait_until(&daemon.name, "start", TIMEOUT, || is_running(daemon, paths))
     }
 
@@ -241,19 +241,46 @@ impl ServiceManager for RunKey {
 }
 
 /// Runs `command` with the daemon's environment, without a console window.
-fn spawn_hidden(daemon: &Daemon, mut command: Command) -> Result<(), Error> {
+///
+/// The output goes to the log, so errors before the daemon opens the log itself
+/// are kept.
+fn spawn_hidden(daemon: &Daemon, paths: &Paths, mut command: Command) -> Result<(), Error> {
+    let (stdout, stderr) = match &paths.log_file {
+        Some(log) => {
+            if let Some(dir) = log.parent() {
+                files::create_dir(dir)?;
+            }
+            let open = files::io_error("open", log);
+            let file = File::options()
+                .create(true)
+                .append(true)
+                .open(log)
+                .map_err(&open)?;
+            let copy = file.try_clone().map_err(open)?;
+            (Stdio::from(file), Stdio::from(copy))
+        }
+        None => (Stdio::null(), Stdio::null()),
+    };
+    let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+    // An SSH session ends every process in its job when it closes.
     command
         .envs(daemon.env.iter().map(|(key, value)| (key, value)))
         .env(SCOPE_ENV, Scope::User.as_env_value())
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
-    windows::spawn_detached(&mut command)
-        .map(drop)
-        .map_err(platform::spawn_error(
-            command.get_program().to_string_lossy(),
-        ))
+        .stdout(stdout)
+        .stderr(stderr)
+        .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
+    let spawned = match windows::spawn_detached(&mut command) {
+        // A job that does not allow breaking away refuses the flag.
+        Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED.cast_signed()) => {
+            command.creation_flags(flags);
+            windows::spawn_detached(&mut command)
+        }
+        spawned => spawned,
+    };
+    spawned.map(drop).map_err(platform::spawn_error(
+        command.get_program().to_string_lossy(),
+    ))
 }
 
 /// Starts a hidden copy of the daemon if Windows opened a console window for this process.
@@ -261,13 +288,13 @@ fn spawn_hidden(daemon: &Daemon, mut command: Command) -> Result<(), Error> {
 /// Returns whether it started a copy, and this process should exit. A process
 /// that `start` spawned has the scope variable set, and one in a terminal
 /// shares the terminal's console, so both carry on.
-pub(crate) fn relaunch_hidden(daemon: &Daemon) -> Result<bool, Error> {
+pub(crate) fn relaunch_hidden(daemon: &Daemon, paths: &Paths) -> Result<bool, Error> {
     if std::env::var_os(SCOPE_ENV).is_some() || !owns_its_console() {
         return Ok(false);
     }
     let mut command = Command::new(platform::current_exe()?);
     command.args(std::env::args_os().skip(1));
-    spawn_hidden(daemon, command)?;
+    spawn_hidden(daemon, paths, command)?;
     Ok(true)
 }
 
