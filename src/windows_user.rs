@@ -325,10 +325,6 @@ impl Instance {
         token: CancellationToken,
     ) -> Result<Self, Error> {
         files::create_dir(&layout.data_dir)?;
-        // A stop request from before this start is stale, and one arriving
-        // from here on must not be deleted.
-        let stop_file = stop_path(daemon, layout);
-        files::remove_file(&stop_file)?;
         let lock_file = lock_path(daemon, layout);
         let io_error = files::io_error;
         let lock = File::options()
@@ -358,6 +354,10 @@ impl Instance {
                 }
             }
         }
+        // Once this process holds the lock, a stop request is from before its
+        // start. A copy that fails to take the lock leaves the request alone.
+        let stop_file = stop_path(daemon, layout);
+        files::remove_file(&stop_file)?;
         if let Some(log) = &layout.log_file {
             redirect_output(log)?;
         }
