@@ -414,6 +414,7 @@ impl Daemon {
         T: Send + 'static,
         E: From<Error> + Send + 'static,
     {
+        self.validate()?;
         serve::serve(self, main).await
     }
 

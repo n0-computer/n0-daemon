@@ -7,7 +7,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 use tracing::{info, warn};
 
-use crate::{Daemon, Error, Layout, Scope, daemon::SCOPE_ENV, platform, record::Record};
+use crate::{Daemon, Layout, Scope, daemon::SCOPE_ENV, platform, record::Record};
 
 /// How often a running daemon checks whether its log file needs rotating.
 const LOG_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -50,6 +50,9 @@ impl DaemonCtx {
     }
 }
 
+#[cfg(windows)]
+pub(crate) use crate::windows::serve;
+
 /// Runs `main` with the daemon's context.
 #[cfg(not(windows))]
 pub(crate) async fn serve<F, Fut, T, E>(daemon: &Daemon, main: F) -> Result<T, E>
@@ -57,9 +60,8 @@ where
     F: FnOnce(DaemonCtx) -> Fut + Send + 'static,
     Fut: Future<Output = Result<T, E>>,
     T: Send + 'static,
-    E: From<Error> + Send + 'static,
+    E: From<crate::Error> + Send + 'static,
 {
-    daemon.validate()?;
     let token = CancellationToken::new();
     let _signals = AbortOnDropHandle::new(tokio::spawn(cancel_on_signal(token.clone())));
     let ctx = DaemonCtx::new(daemon, token);
@@ -97,19 +99,6 @@ pub(crate) fn rotate_log_regularly(ctx: &DaemonCtx) -> Option<AbortOnDropHandle<
         }
     };
     Some(AbortOnDropHandle::new(tokio::spawn(rotation)))
-}
-
-/// Runs `main` with the daemon's context.
-#[cfg(windows)]
-pub(crate) async fn serve<F, Fut, T, E>(daemon: &Daemon, main: F) -> Result<T, E>
-where
-    F: FnOnce(DaemonCtx) -> Fut + Send + 'static,
-    Fut: Future<Output = Result<T, E>>,
-    T: Send + 'static,
-    E: From<Error> + Send + 'static,
-{
-    daemon.validate()?;
-    crate::windows::serve(daemon, main).await
 }
 
 /// Cancels `token` on Ctrl-C, or on SIGTERM where there are signals.
