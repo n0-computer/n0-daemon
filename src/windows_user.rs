@@ -260,10 +260,9 @@ fn spawn_hidden(daemon: &Daemon, layout: &Layout, mut command: Command) -> Resul
 
 /// Starts a hidden copy of the daemon if Windows opened a console window for this process.
 ///
-/// Windows opens a console window for a console program started at sign-in.
-/// Returns whether this process started a copy. If so, it should exit. A
-/// process that `start` spawned has the scope variable set, and one in a
-/// terminal shares the terminal's console, so both carry on.
+/// Returns whether it started a copy, and this process should exit. A process
+/// that `start` spawned has the scope variable set, and one in a terminal
+/// shares the terminal's console, so both carry on.
 pub(crate) fn relaunch_hidden(daemon: &Daemon, layout: &Layout) -> Result<bool, Error> {
     if std::env::var_os(SCOPE_ENV).is_some() || !owns_its_console() {
         return Ok(false);
@@ -275,10 +274,6 @@ pub(crate) fn relaunch_hidden(daemon: &Daemon, layout: &Layout) -> Result<bool, 
 }
 
 /// Returns whether this process is the only one attached to its console.
-///
-/// That is the case when Windows created the console for this process. It is
-/// not the case in a terminal, or without a console because the manifest sets
-/// the `detached` console allocation policy.
 fn owns_its_console() -> bool {
     let mut processes = [0u32; 2];
     // SAFETY: The buffer holds the number of entries passed.

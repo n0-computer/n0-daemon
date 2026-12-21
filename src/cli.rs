@@ -12,7 +12,7 @@ use crate::{
     Daemon, Error, Plan, RunState, Scope, Status, Step, confirm, elevate, plan::Action, privilege,
 };
 
-/// Installs and controls the daemon as a service.
+/// A subcommand installing or controlling the daemon as a service.
 ///
 /// `A` holds the app's own install arguments, such as a port the service
 /// should use. Read them with [`DaemonCommand::install_args`] to build the
@@ -29,7 +29,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// The app's install arguments.
         #[command(flatten)]
         args: A,
-        /// The scope to use.
+        /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
         /// Do not ask for confirmation.
@@ -54,7 +54,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
     /// Stop the service, and remove it and its binary. Its data is kept unless --purge is set.
     #[non_exhaustive]
     Uninstall {
-        /// The scope to use.
+        /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
         /// Do not ask for confirmation.
@@ -75,7 +75,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
     /// Start the service.
     #[non_exhaustive]
     Start {
-        /// The scope to use.
+        /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
         /// Marks the elevated copy of the command.
@@ -87,7 +87,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
     /// Stop the service until it is started again or the machine restarts.
     #[non_exhaustive]
     Stop {
-        /// The scope to use.
+        /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
         /// Marks the elevated copy of the command.
@@ -99,7 +99,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
     /// Restart the service.
     #[non_exhaustive]
     Restart {
-        /// The scope to use.
+        /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
         /// Marks the elevated copy of the command.
@@ -113,7 +113,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
     /// Exits with 3 if the service does not run, and 4 if it is not installed.
     #[non_exhaustive]
     Status {
-        /// The scope to use.
+        /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
     },
@@ -121,7 +121,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
     #[command(alias = "log")]
     #[non_exhaustive]
     Logs {
-        /// The scope to use.
+        /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
         /// Print only the last N lines.
@@ -140,7 +140,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// The app's install arguments.
         #[command(flatten)]
         args: A,
-        /// The scope to use.
+        /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
         /// The binary the service runs. Defaults to this binary.

@@ -196,10 +196,10 @@ impl Daemon {
     /// The service can then write only its data directory. It still runs as
     /// root, but in the sandbox it:
     ///
-    /// - cannot gain privileges,
-    /// - sees no home directories,
-    /// - has no capabilities but binding low ports, and
-    /// - cannot change the kernel or the rest of the system.
+    /// - cannot gain privileges
+    /// - sees no home directories
+    /// - has no capabilities but binding low ports
+    /// - cannot change the kernel or the rest of the system
     ///
     /// A daemon that reads files in `/root` or `/home`, such as SSH keys, must
     /// not enable the sandbox. Other platforms and user services ignore it.
@@ -397,12 +397,10 @@ impl Daemon {
     /// manager stops the service, or on SIGTERM or Ctrl-C. In a terminal it
     /// behaves the same, so the daemon can also run in the foreground.
     ///
-    /// It needs a tokio runtime with IO and time enabled. On Windows it
-    /// connects to the service control manager if the manager started the
-    /// process. A service has no console, so it then sends standard output and
-    /// error to the log file. At sign-in, Windows opens a console window for a
-    /// user daemon. `serve` then starts a hidden copy and exits, to close the
-    /// window.
+    /// It needs a tokio runtime with IO and time enabled. A Windows service has
+    /// no console, so it sends standard output and error to the log file. At
+    /// sign-in, Windows shows a user daemon in a console window, so `serve`
+    /// starts a hidden copy and exits.
     ///
     /// # Errors
     ///

@@ -731,8 +731,7 @@ fn check_contents(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Refuses `path` if it is a link, because it could lead elsewhere, or unless
-/// the Administrators group, the system, a service or this process's user owns it.
+/// Refuses `path` if it is a link, or if [`has_trusted_owner`] does not trust its owner.
 fn check_trust(path: &Path) -> Result<fs::Metadata, Error> {
     let metadata = fs::symlink_metadata(path).map_err(files::io_error("read", path))?;
     let reason = if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -874,7 +873,7 @@ fn add_to_dacl(path: &Path, entries: &[EXPLICIT_ACCESS_W]) -> Result<(), Error> 
     }
 }
 
-/// Returns whether the Administrators group, the system, a service or this process's user owns `path`.
+/// Returns whether the Administrators group, the system, a service or the current user owns `path`.
 ///
 /// Another user cannot make a service own a file, so the service's own files count.
 fn has_trusted_owner(path: &Path) -> Result<bool, Error> {

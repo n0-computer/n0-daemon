@@ -609,8 +609,8 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
 
 /// Returns whether only root or administrators can replace `binary`.
 ///
-/// A system service may then run the binary where it is. On Windows that
-/// holds for the binary in the layout's place, `installed`.
+/// A system service may then run the binary where it is. On Windows only the
+/// binary at `installed` counts, because only administrators can change it.
 fn is_protected(binary: &Path, installed: &Path) -> bool {
     #[cfg(unix)]
     {
