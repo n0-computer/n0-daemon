@@ -136,10 +136,6 @@ impl ServiceManager for WindowsService {
         Ok(None)
     }
 
-    fn has_register_step(&self) -> bool {
-        true
-    }
-
     fn has_data_dir_permissions(&self, _target: &Target<'_>) -> bool {
         true
     }

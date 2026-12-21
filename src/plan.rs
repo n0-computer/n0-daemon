@@ -675,8 +675,12 @@ mod tests {
             Ok(Some("definition".into()))
         }
 
-        fn has_register_step(&self) -> bool {
-            true
+        fn register(&self, _target: &Target<'_>) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn unregister(&self, _target: &Target<'_>) -> Result<(), Error> {
+            Ok(())
         }
 
         fn step_text(&self, step: ServiceStep, _target: &Target<'_>) -> String {
@@ -690,14 +694,6 @@ mod tests {
             _shell: Shell,
         ) -> Vec<String> {
             vec![format!("fake {step:?}")]
-        }
-
-        fn register(&self, _target: &Target<'_>) -> Result<(), Error> {
-            Ok(())
-        }
-
-        fn unregister(&self, _target: &Target<'_>) -> Result<(), Error> {
-            Ok(())
         }
 
         fn start(&self, _target: &Target<'_>) -> Result<(), Error> {

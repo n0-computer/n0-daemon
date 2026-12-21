@@ -70,10 +70,6 @@ impl ServiceManager for RunKey {
         Ok(None)
     }
 
-    fn has_register_step(&self) -> bool {
-        true
-    }
-
     fn install_notes(&self, target: &Target<'_>) -> Vec<String> {
         let name = &target.daemon.name;
         let mut notes = vec![format!(

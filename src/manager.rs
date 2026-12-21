@@ -50,7 +50,9 @@ pub(crate) trait ServiceManager: fmt::Debug {
     }
 
     /// Returns whether plans register and unregister the service in steps of their own.
-    fn has_register_step(&self) -> bool;
+    fn has_register_step(&self) -> bool {
+        true
+    }
 
     /// Returns whether a plan done by hand stops an installed service before it replaces it.
     fn has_stop_before_update(&self) -> bool {

@@ -90,10 +90,6 @@ impl ServiceManager for Systemd {
         Ok(())
     }
 
-    fn has_register_step(&self) -> bool {
-        true
-    }
-
     // systemd restarts a service as one job, and finishes it even when the terminal that
     // asked for it goes away.
     fn has_stop_before_update(&self) -> bool {
