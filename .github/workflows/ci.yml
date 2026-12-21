@@ -55,6 +55,10 @@ jobs:
       - name: doctests
         run: cargo test --locked --workspace --all-features --doc
 
+  min-crates:
+    name: Min Crates
+    uses: "n0-computer/workflows/.github/workflows/minimal-crates.yaml@v2"
+
   cargo_deny:
     name: cargo deny
     uses: "n0-computer/workflows/.github/workflows/cargo-deny.yaml@v2"
