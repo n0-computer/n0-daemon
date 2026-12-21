@@ -76,12 +76,6 @@ pub fn is_elevated() -> bool {
     }
 }
 
-/// Returns whether the process runs as root, or elevated on Windows.
-#[cfg(not(any(unix, windows)))]
-pub fn is_elevated() -> bool {
-    false
-}
-
 /// Returns the command line of this process, for the user to run again.
 ///
 /// It names the running binary by its path, because a bare name might find

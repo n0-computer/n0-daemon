@@ -1,10 +1,8 @@
 //! Running the command again with the rights a system service needs.
 
-#[cfg(any(unix, windows))]
-use std::io;
 #[cfg(unix)]
 use std::process::Command;
-use std::{env, ffi::OsString};
+use std::{env, ffi::OsString, io};
 #[cfg(windows)]
 use std::{
     fs::File,
@@ -129,12 +127,6 @@ pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Err
     }
     files::remove_file(&output)?;
     Ok(Some(code.cast_signed()))
-}
-
-/// Returns `None`, because this platform has no way to elevate.
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn rerun(_name: &str, _extra: Vec<OsString>) -> Result<Option<i32>, Error> {
-    Ok(None)
 }
 
 /// Sends standard output and error to the file the command's unelevated original prints.
