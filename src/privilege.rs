@@ -1,15 +1,8 @@
 //! The rights each scope needs.
 
-#[cfg(windows)]
-use std::{ffi::c_void, mem, ptr};
-
 use n0_error::e;
 #[cfg(windows)]
-use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE},
-    Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
-    System::Threading::{GetCurrentProcess, OpenProcessToken},
-};
+use windows_sys::Win32::Security::{TOKEN_ELEVATION, TokenElevation};
 
 use crate::{Error, Scope};
 
@@ -55,25 +48,10 @@ pub fn is_elevated() -> bool {
 #[cfg(windows)]
 #[must_use]
 pub fn is_elevated() -> bool {
-    // SAFETY: The token handle is checked before use and closed once. The
-    // buffer is a TOKEN_ELEVATION of the size passed.
-    unsafe {
-        let mut token: HANDLE = ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0 {
-            return false;
-        }
-        let mut elevation: TOKEN_ELEVATION = mem::zeroed();
-        let mut returned = 0u32;
-        let ok = GetTokenInformation(
-            token,
-            TokenElevation,
-            (&raw mut elevation).cast::<c_void>(),
-            crate::windows::saturating_u32(mem::size_of::<TOKEN_ELEVATION>()),
-            &raw mut returned,
-        );
-        CloseHandle(token);
-        ok != 0 && elevation.TokenIsElevated != 0
-    }
+    crate::windows::token_information(TokenElevation).is_some_and(|buffer| {
+        // SAFETY: The buffer holds a TOKEN_ELEVATION.
+        unsafe { (*buffer.as_ptr().cast::<TOKEN_ELEVATION>()).TokenIsElevated != 0 }
+    })
 }
 
 /// Returns the command line of this process, for the user to run again.

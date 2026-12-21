@@ -57,8 +57,9 @@ use windows_sys::{
             GetSidIdentifierAuthority, GetSidSubAuthority, GetSidSubAuthorityCount,
             GetTokenInformation, IsWellKnownSid, LookupAccountNameW, OBJECT_INHERIT_ACE,
             OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-            PSID, SECURITY_ATTRIBUTES, SECURITY_NT_AUTHORITY, SetFileSecurityW, TOKEN_QUERY,
-            TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+            PSID, SECURITY_ATTRIBUTES, SECURITY_NT_AUTHORITY, SetFileSecurityW,
+            TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, TokenUser,
+            WinBuiltinAdministratorsSid, WinLocalSystemSid,
         },
         Storage::FileSystem::{
             CreateDirectoryW, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_GENERIC_EXECUTE,
@@ -904,30 +905,29 @@ fn has_trusted_owner(path: &Path) -> Result<bool, Error> {
 
 /// Returns the security identifier of the user this process runs as.
 fn current_user_sid() -> Result<Vec<u8>, Error> {
-    let os_error = || last_error("look up the current user");
-    // SAFETY: The token is closed once. The buffer is sized by the first call
-    // and aligned for TOKEN_USER. The SID of TOKEN_USER points into the buffer.
+    let buffer =
+        token_information(TokenUser).ok_or_else(|| last_error("look up the current user"))?;
+    // SAFETY: The buffer holds a TOKEN_USER, whose SID points into the buffer.
+    unsafe {
+        let sid = (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        Ok(std::slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize).to_vec())
+    }
+}
+
+/// Returns the information of `class` about this process's token, aligned for any of its types.
+pub(crate) fn token_information(class: TOKEN_INFORMATION_CLASS) -> Option<Vec<u64>> {
+    // SAFETY: The token is closed once. The buffer is sized by the first call.
     unsafe {
         let mut token: HANDLE = ptr::null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0 {
-            return Err(os_error());
+            return None;
         }
         let mut len = 0u32;
-        GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &raw mut len);
+        GetTokenInformation(token, class, ptr::null_mut(), 0, &raw mut len);
         let mut buffer = vec![0u64; (len as usize).div_ceil(8)];
-        let ok = GetTokenInformation(
-            token,
-            TokenUser,
-            buffer.as_mut_ptr().cast(),
-            len,
-            &raw mut len,
-        );
+        let ok = GetTokenInformation(token, class, buffer.as_mut_ptr().cast(), len, &raw mut len);
         CloseHandle(token);
-        if ok == 0 {
-            return Err(os_error());
-        }
-        let sid = (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
-        Ok(std::slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize).to_vec())
+        (ok != 0).then_some(buffer)
     }
 }
 
