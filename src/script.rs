@@ -137,7 +137,7 @@ impl Shell {
                 self.quote(&path.to_string_lossy())
             ),
         ];
-        // Directory.Delete removes only an empty directory.
+        // Directory.Delete fails on a directory that holds files.
         commands.extend(path.parent().map(|dir| {
             let dir = self.quote(&dir.to_string_lossy());
             format!("try {{ [System.IO.Directory]::Delete({dir}) }} catch {{}}")

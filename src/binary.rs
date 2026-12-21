@@ -79,8 +79,8 @@ pub(crate) fn install(from: &Path, to: &Path) -> Result<(), Error> {
         return Err(files::io_error("copy the binary to", to)(source));
     }
     files::remove_file(&old).ok();
-    // A copy keeps the mark of the web of a download, which can warn when it
-    // starts. macOS drops its quarantine the same way.
+    // A copied download keeps its mark of the web, and a marked program can
+    // warn when it starts. macOS drops its quarantine the same way.
     let mut mark = to.as_os_str().to_owned();
     mark.push(":Zone.Identifier");
     files::remove_file(Path::new(&mark)).ok();

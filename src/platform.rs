@@ -69,7 +69,7 @@ pub(crate) fn run_attached(command: &mut Command) -> Result<(), Error> {
     }
 }
 
-/// Returns a function that wraps the error of a command that did not start.
+/// Returns a function turning the start failure of `command` into an error.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn spawn_error(command: impl Into<String>) -> impl FnOnce(io::Error) -> Error {
     let command = command.into();

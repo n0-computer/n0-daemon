@@ -105,7 +105,7 @@ impl ServiceManager for RunKey {
             ServiceStep::Stop if is_running(daemon, layout) => {
                 let stop_file = shell.quote(&stop_path(daemon, layout).to_string_lossy());
                 let pid_file = shell.quote(&pid_path(daemon, layout).to_string_lossy());
-                // The process object stays bound to the daemon, even once its id is reused.
+                // The process object stays bound to the daemon, even once Windows reuses its id.
                 vec![
                     format!(
                         "$process = Get-Content -LiteralPath {pid_file} \
@@ -261,7 +261,7 @@ fn spawn_hidden(daemon: &Daemon, layout: &Layout, mut command: Command) -> Resul
 /// Starts a hidden copy of the daemon if Windows opened a console window for this process.
 ///
 /// Windows opens a console window for a console program started at sign-in.
-/// Returns whether a copy was started. If so, this process should exit. A
+/// Returns whether this process started a copy. If so, it should exit. A
 /// process that `start` spawned has the scope variable set, and one in a
 /// terminal shares the terminal's console, so both carry on.
 pub(crate) fn relaunch_hidden(daemon: &Daemon, layout: &Layout) -> Result<bool, Error> {

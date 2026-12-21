@@ -216,7 +216,7 @@ impl ServiceManager for WindowsService {
         if descriptor.create_dir(path)? {
             return Ok(());
         }
-        check_trusted(path)?;
+        check_trust(path)?;
         descriptor.set(path)?;
         check_contents(path)
     }
@@ -623,7 +623,7 @@ pub(crate) fn check_status(status: u32, action: &'static str) -> Result<(), Erro
     Ok(())
 }
 
-/// Returns an error naming `path` unless the status of a Windows call on it is `ERROR_SUCCESS`.
+/// Returns an error about `path` unless the status of a Windows call on it is `ERROR_SUCCESS`.
 fn check_path_status(status: u32, action: &'static str, path: &Path) -> Result<(), Error> {
     if status != ERROR_SUCCESS {
         let source = io::Error::from_raw_os_error(status.cast_signed());
@@ -720,11 +720,11 @@ fn account_sid(account: &str) -> Result<Vec<u8>, Error> {
     }
 }
 
-/// Checks every entry below `dir` like [`check_trusted`], each before the entries inside it.
+/// Checks every entry below `dir` like [`check_trust`], each before the entries inside it.
 fn check_contents(dir: &Path) -> Result<(), Error> {
     for entry in fs::read_dir(dir).map_err(files::io_error("read", dir))? {
         let path = entry.map_err(files::io_error("read", dir))?.path();
-        if check_trusted(&path)?.is_dir() {
+        if check_trust(&path)?.is_dir() {
             check_contents(&path)?;
         }
     }
@@ -733,7 +733,7 @@ fn check_contents(dir: &Path) -> Result<(), Error> {
 
 /// Refuses `path` if it is a link, because it could lead elsewhere, or unless
 /// the Administrators group, the system, a service or this process's user owns it.
-fn check_trusted(path: &Path) -> Result<fs::Metadata, Error> {
+fn check_trust(path: &Path) -> Result<fs::Metadata, Error> {
     let metadata = fs::symlink_metadata(path).map_err(files::io_error("read", path))?;
     let reason = if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         "it is a link"
@@ -910,7 +910,7 @@ fn has_trusted_owner(path: &Path) -> Result<bool, Error> {
 /// Returns the security identifier of the user this process runs as.
 fn current_user_sid() -> Result<Vec<u8>, Error> {
     let buffer = token_information(TokenUser)?;
-    // SAFETY: The buffer holds a TOKEN_USER, whose SID points into the buffer.
+    // SAFETY: The buffer holds a TOKEN_USER, and its SID points into the buffer.
     unsafe {
         let sid = (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
         Ok(std::slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize).to_vec())
@@ -920,7 +920,7 @@ fn current_user_sid() -> Result<Vec<u8>, Error> {
 /// Returns the information of `class` about this process's token, aligned for any of its types.
 pub(crate) fn token_information(class: TOKEN_INFORMATION_CLASS) -> Result<Vec<u64>, Error> {
     let error = || last_error("read this process's access token");
-    // SAFETY: The token is owned once it opens. The buffer is sized by the first call.
+    // SAFETY: OwnedHandle closes the token once it opens. The first call gives the buffer's size.
     unsafe {
         let mut token: HANDLE = ptr::null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0 {
