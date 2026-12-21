@@ -223,7 +223,7 @@ impl Daemon {
         self
     }
 
-    /// Runs the service from this binary where it is, instead of a copy in [`Layout::binary`].
+    /// Runs the service from this binary where it is.
     ///
     /// A system service then needs a binary only root can change. On Windows
     /// that is only the binary in [`Layout::binary`].

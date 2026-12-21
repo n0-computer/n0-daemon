@@ -433,7 +433,7 @@ fn service_binary(target: &Target<'_>) -> Result<(PathBuf, Option<PathBuf>), Err
     let installed = &target.layout.binary;
     let is_system = target.scope == Scope::System;
     if target.daemon.in_place {
-        // A system service must not run a binary that another user can replace.
+        // A system service must not run a binary another user can replace.
         #[cfg(unix)]
         if is_system {
             files::check_root_only(&current)?;
@@ -451,7 +451,7 @@ fn service_binary(target: &Target<'_>) -> Result<(PathBuf, Option<PathBuf>), Err
     if is_system && let Some(dir) = installed.parent() {
         files::check_root_only(dir)?;
     }
-    // A copy replaces an installed binary that a user other than root can change.
+    // The plan copies over an installed binary a user other than root can change.
     let is_installed =
         binary::is_same(&current, installed) && (!is_system || is_protected(&current, installed));
     Ok((installed.clone(), (!is_installed).then_some(current)))

@@ -39,7 +39,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Print the install commands to run yourself, and change nothing.
         #[arg(long)]
         manual: bool,
-        /// Run this binary where it is, instead of a copy.
+        /// Run this binary where it is, and do not copy it.
         ///
         /// A system service needs a binary only root can change.
         #[arg(long)]
@@ -142,7 +142,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
-        /// Run this binary where it is, instead of a copy.
+        /// Run this binary where it is, and do not copy it.
         #[arg(long)]
         inplace: bool,
     },
