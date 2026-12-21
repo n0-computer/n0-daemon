@@ -128,11 +128,18 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
             let rmdir = dir
                 .map(|dir| format!(" & rmdir \"{}\"", dir.display()))
                 .unwrap_or_default();
+            // cmd has no sleep that works without a console, so pinging the
+            // local host twice waits about two seconds for this process to exit.
             let script = format!(
                 "/C ping -n 3 127.0.0.1 >NUL & del /F /Q \"{}\"{rmdir}",
                 path.display()
             );
-            let mut command = Command::new(crate::windows::system_program("cmd.exe")?);
+            let cmd = crate::windows::system_program("cmd.exe")?;
+            let mut command = Command::new(&cmd);
+            // cmd looks for `ping` in its current directory first.
+            if let Some(system_dir) = cmd.parent() {
+                command.current_dir(system_dir);
+            }
             command
                 .raw_arg(&script)
                 .stdin(Stdio::null())
