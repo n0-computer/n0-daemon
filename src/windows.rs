@@ -32,7 +32,7 @@ use windows_service::{
         ServiceFailureActions, ServiceFailureResetPeriod, ServiceInfo, ServiceSidType,
         ServiceStartType, ServiceState, ServiceStatus, ServiceType,
     },
-    service_control_handler::{self, ServiceControlHandlerResult},
+    service_control_handler::{self, ServiceControlHandlerResult, ServiceStatusHandle},
     service_dispatcher,
     service_manager::{ServiceManager as Scm, ServiceManagerAccess},
 };
@@ -126,6 +126,8 @@ static JOB: Mutex<Option<Job>> = Mutex::new(None);
 static SERVICE: OnceLock<ServiceFiles> = OnceLock::new();
 /// Whether the service control manager has called [`service_main`].
 static DISPATCHED: AtomicBool = AtomicBool::new(false);
+/// The handle the service reports its status through, once registered.
+static STATUS: OnceLock<ServiceStatusHandle> = OnceLock::new();
 
 /// What [`service_main`] needs to know about the service.
 struct ServiceFiles {
@@ -1184,24 +1186,19 @@ fn run_service(name: &str, job: Job) -> windows_service::Result<()> {
     let stop = token.clone();
     let status = service_control_handler::register(name, move |control| match control {
         ServiceControl::Stop | ServiceControl::Shutdown => {
+            if let Some(status) = STATUS.get() {
+                let pending = service_status(ServiceState::StopPending, ServiceExitCode::Win32(0));
+                status.set_service_status(pending).ok();
+            }
             stop.cancel();
             ServiceControlHandlerResult::NoError
         }
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
         _ => ServiceControlHandlerResult::NotImplemented,
     })?;
-    let report = |state, controls_accepted, exit_code| ServiceStatus {
-        service_type: ServiceType::OWN_PROCESS,
-        current_state: state,
-        controls_accepted,
-        exit_code,
-        checkpoint: 0,
-        wait_hint: Duration::default(),
-        process_id: None,
-    };
-    status.set_service_status(report(
+    STATUS.set(status).ok();
+    status.set_service_status(service_status(
         ServiceState::Running,
-        ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
         ServiceExitCode::Win32(0),
     ))?;
     let succeeded = job(token);
@@ -1211,9 +1208,29 @@ fn run_service(name: &str, job: Job) -> windows_service::Result<()> {
     } else {
         ServiceExitCode::ServiceSpecific(1)
     };
-    status.set_service_status(report(
-        ServiceState::Stopped,
-        ServiceControlAccept::empty(),
+    status.set_service_status(service_status(ServiceState::Stopped, exit_code))
+}
+
+/// Returns the status to report in `state`.
+///
+/// Only a running service accepts a stop, and a stopping one asks the service
+/// control manager to wait [`STOP_TIMEOUT`].
+fn service_status(state: ServiceState, exit_code: ServiceExitCode) -> ServiceStatus {
+    let (controls_accepted, wait_hint) = match state {
+        ServiceState::Running => (
+            ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+            Duration::ZERO,
+        ),
+        ServiceState::StopPending => (ServiceControlAccept::empty(), STOP_TIMEOUT),
+        _ => (ServiceControlAccept::empty(), Duration::ZERO),
+    };
+    ServiceStatus {
+        service_type: ServiceType::OWN_PROCESS,
+        current_state: state,
+        controls_accepted,
         exit_code,
-    ))
+        checkpoint: 0,
+        wait_hint,
+        process_id: None,
+    }
 }
