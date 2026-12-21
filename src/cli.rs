@@ -381,6 +381,12 @@ pub trait Hooks {
         Vec::new()
     }
 
+    /// Runs before this process applies a plan, once the user agreed to it.
+    ///
+    /// The service still runs the old version, so the hook can prepare the files
+    /// the new one reads at start.
+    fn before_apply(&self, _plan: &Plan) {}
+
     /// Runs after this process applies a plan.
     fn after_apply(&self, _plan: &Plan) {}
 }
@@ -437,6 +443,7 @@ fn run_plan(
     }
     #[cfg(unix)]
     survive_hangup();
+    hooks.before_apply(plan);
     let total = plan.steps().len();
     plan.apply_with(|index, text| say(format_args!("[{}/{total}] {text}\n", index + 1)))?;
     hooks.after_apply(plan);

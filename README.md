@@ -118,7 +118,7 @@ service runs again through sudo, or after a UAC prompt on Windows.
 
 An app with its own install arguments, such as a port, uses
 `DaemonCommand<MyArgs>`. `DaemonCommand::run_with` takes `Hooks` to add status
-lines, and to run code after a plan runs.
+lines, and to run code before and after a plan runs.
 
 ## Options
 
