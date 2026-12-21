@@ -76,8 +76,8 @@ mod files;
 mod firewall;
 #[cfg(target_os = "macos")]
 mod launchd;
-mod layout;
 mod manager;
+mod paths;
 mod plan;
 mod platform;
 mod privilege;
@@ -101,7 +101,7 @@ pub use crate::cli::{DaemonCommand, Hooks, NoArgs, Outcome, ScopeArgs};
 pub use crate::{
     daemon::{Daemon, Scope},
     error::Error,
-    layout::Layout,
+    paths::{Dirs, Paths},
     plan::{Action, Plan, Step, confirm},
     privilege::is_elevated,
     serve::DaemonCtx,

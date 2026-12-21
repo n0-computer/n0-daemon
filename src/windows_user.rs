@@ -25,7 +25,7 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    Daemon, Error, Layout, RunState, Scope,
+    Daemon, Error, Paths, RunState, Scope,
     daemon::{SCOPE_ENV, Target},
     files,
     manager::{ServiceManager, ServiceStep},
@@ -47,18 +47,18 @@ const LOCK_ATTEMPTS: u32 = 20;
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Returns the lock file a running daemon holds.
-fn lock_path(daemon: &Daemon, layout: &Layout) -> PathBuf {
-    layout.data_dir.join(format!("{}.lock", daemon.name))
+fn lock_path(daemon: &Daemon, paths: &Paths) -> PathBuf {
+    paths.dirs.data.join(format!("{}.lock", daemon.name))
 }
 
 /// Returns the file holding the running daemon's process id.
-fn pid_path(daemon: &Daemon, layout: &Layout) -> PathBuf {
-    layout.data_dir.join(format!("{}.pid", daemon.name))
+fn pid_path(daemon: &Daemon, paths: &Paths) -> PathBuf {
+    paths.dirs.data.join(format!("{}.pid", daemon.name))
 }
 
 /// Returns the file whose creation asks the daemon to stop.
-fn stop_path(daemon: &Daemon, layout: &Layout) -> PathBuf {
-    layout.data_dir.join(format!("{}.stop", daemon.name))
+fn stop_path(daemon: &Daemon, paths: &Paths) -> PathBuf {
+    paths.dirs.data.join(format!("{}.stop", daemon.name))
 }
 
 /// The registry's Run key, as the service manager of user daemons on Windows.
@@ -98,13 +98,13 @@ impl ServiceManager for RunKey {
     }
 
     fn step_commands(&self, step: ServiceStep, target: &Target<'_>, shell: Shell) -> Vec<String> {
-        let (daemon, layout) = (target.daemon, &target.layout);
+        let (daemon, paths) = (target.daemon, &target.paths);
         let run_key = shell.quote(&format!(r"HKCU:\{RUN_KEY}"));
         let name = shell.quote(&daemon.name);
         match step {
-            ServiceStep::Stop if is_running(daemon, layout) => {
-                let stop_file = shell.quote(&stop_path(daemon, layout).to_string_lossy());
-                let pid_file = shell.quote(&pid_path(daemon, layout).to_string_lossy());
+            ServiceStep::Stop if is_running(daemon, paths) => {
+                let stop_file = shell.quote(&stop_path(daemon, paths).to_string_lossy());
+                let pid_file = shell.quote(&pid_path(daemon, paths).to_string_lossy());
                 // The process object stays bound to the daemon, even once Windows reuses its id.
                 vec![
                     format!(
@@ -133,7 +133,7 @@ impl ServiceManager for RunKey {
                     let args = windows::join_words(daemon.args.iter().map(String::as_str));
                     format!(" -ArgumentList {}", shell.quote(&args))
                 };
-                let binary = shell.quote(&layout.binary.to_string_lossy());
+                let binary = shell.quote(&paths.binary.to_string_lossy());
                 vec![format!(
                     "Start-Process -WindowStyle Hidden -FilePath {binary}{arguments}"
                 )]
@@ -161,42 +161,39 @@ impl ServiceManager for RunKey {
     /// It runs the command line the install wrote to the Run key, so it gets the
     /// installed arguments whatever the caller's [`Daemon`] holds.
     fn start(&self, target: &Target<'_>) -> Result<(), Error> {
-        let (daemon, layout) = (target.daemon, &target.layout);
-        if is_running(daemon, layout) {
+        let (daemon, paths) = (target.daemon, &target.paths);
+        if is_running(daemon, paths) {
             return Ok(());
         }
-        files::remove_file(&stop_path(daemon, layout))?;
+        files::remove_file(&stop_path(daemon, paths))?;
         let registered = run_value(&daemon.name).ok_or_else(|| {
             e!(Error::NotInstalled {
                 name: daemon.name.clone(),
                 scope: Scope::User
             })
         })?;
-        let binary = windows::join_words([layout.binary.to_string_lossy().as_ref()]);
-        let mut command = Command::new(&layout.binary);
+        let binary = windows::join_words([paths.binary.to_string_lossy().as_ref()]);
+        let mut command = Command::new(&paths.binary);
         match registered.strip_prefix(&binary) {
             Some(args) => command.raw_arg(args.trim_start()),
             None => command.args(&daemon.args),
         };
         spawn_hidden(daemon, command)?;
-        platform::wait_until(&daemon.name, "start", TIMEOUT, || {
-            is_running(daemon, layout)
-        })
+        platform::wait_until(&daemon.name, "start", TIMEOUT, || is_running(daemon, paths))
     }
 
     /// Asks the daemon to stop, and ends its process if it does not.
     fn stop(&self, target: &Target<'_>) -> Result<(), Error> {
-        let (daemon, layout) = (target.daemon, &target.layout);
-        if !is_running(daemon, layout) {
+        let (daemon, paths) = (target.daemon, &target.paths);
+        if !is_running(daemon, paths) {
             return Ok(());
         }
-        let stop_file = stop_path(daemon, layout);
+        let stop_file = stop_path(daemon, paths);
         fs::write(&stop_file, b"").map_err(files::io_error("write", &stop_file))?;
-        let stopped = platform::wait_until(&daemon.name, "stop", TIMEOUT, || {
-            !is_running(daemon, layout)
-        });
+        let stopped =
+            platform::wait_until(&daemon.name, "stop", TIMEOUT, || !is_running(daemon, paths));
         if stopped.is_err()
-            && let Ok(pid) = fs::read_to_string(pid_path(daemon, layout))
+            && let Ok(pid) = fs::read_to_string(pid_path(daemon, paths))
         {
             warn!(
                 name = %daemon.name,
@@ -205,9 +202,7 @@ impl ServiceManager for RunKey {
             );
             let taskkill = windows::system_program("taskkill.exe")?;
             platform::run(Command::new(taskkill).args(["/F", "/PID", pid.trim()]))?;
-            platform::wait_until(&daemon.name, "stop", TIMEOUT, || {
-                !is_running(daemon, layout)
-            })?;
+            platform::wait_until(&daemon.name, "stop", TIMEOUT, || !is_running(daemon, paths))?;
         } else {
             stopped?;
         }
@@ -221,13 +216,13 @@ impl ServiceManager for RunKey {
 
     /// Returns whether the daemon runs, is registered, or neither.
     fn observe(&self, target: &Target<'_>) -> Observation {
-        let (daemon, layout) = (target.daemon, &target.layout);
+        let (daemon, paths) = (target.daemon, &target.paths);
         let command = run_value(&daemon.name);
         let binary = command.as_deref().and_then(windows::command_binary);
-        if is_running(daemon, layout) {
+        if is_running(daemon, paths) {
             Observation {
                 state: RunState::Running,
-                pid: fs::read_to_string(pid_path(daemon, layout))
+                pid: fs::read_to_string(pid_path(daemon, paths))
                     .ok()
                     .and_then(|pid| pid.trim().parse().ok()),
                 since: None,
@@ -290,11 +285,11 @@ fn owns_its_console() -> bool {
 }
 
 /// Returns whether a daemon process holds the lock file.
-fn is_running(daemon: &Daemon, layout: &Layout) -> bool {
+fn is_running(daemon: &Daemon, paths: &Paths) -> bool {
     let Ok(file) = File::options()
         .read(true)
         .write(true)
-        .open(lock_path(daemon, layout))
+        .open(lock_path(daemon, paths))
     else {
         return false;
     };
@@ -322,11 +317,11 @@ impl Instance {
     /// If another process of the daemon holds the lock.
     pub(crate) fn hold(
         daemon: &Daemon,
-        layout: &Layout,
+        paths: &Paths,
         token: CancellationToken,
     ) -> Result<Self, Error> {
-        files::create_dir(&layout.data_dir)?;
-        let lock_file = lock_path(daemon, layout);
+        files::create_dir(&paths.dirs.data)?;
+        let lock_file = lock_path(daemon, paths);
         let io_error = files::io_error;
         let lock = File::options()
             .create(true)
@@ -357,12 +352,12 @@ impl Instance {
         }
         // Once this process holds the lock, a stop request is from before its
         // start. A second copy failing to take the lock leaves the request alone.
-        let stop_file = stop_path(daemon, layout);
+        let stop_file = stop_path(daemon, paths);
         files::remove_file(&stop_file)?;
-        if let Some(log) = &layout.log_file {
+        if let Some(log) = &paths.log_file {
             redirect_output(log)?;
         }
-        let pid_file = pid_path(daemon, layout);
+        let pid_file = pid_path(daemon, paths);
         fs::write(&pid_file, std::process::id().to_string())
             .map_err(io_error("write", &pid_file))?;
         let watcher = AbortOnDropHandle::new(tokio::spawn({

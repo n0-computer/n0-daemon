@@ -10,7 +10,7 @@ use n0_error::e;
 use tracing::debug;
 
 use crate::{
-    Daemon, Error, Layout, RunState, Scope,
+    Daemon, Error, Paths, RunState, Scope,
     daemon::{SCOPE_ENV, Target, words_text},
     files,
     manager::{self, ServiceManager, ServiceStep},
@@ -55,7 +55,7 @@ pub(crate) struct Systemd;
 
 impl ServiceManager for Systemd {
     fn definition(&self, target: &Target<'_>) -> Result<Option<String>, Error> {
-        Ok(Some(unit(target.daemon, target.scope, &target.layout)))
+        Ok(Some(unit(target.daemon, target.scope, &target.paths)))
     }
 
     // StateDirectory= creates it for a system unit, and the daemon itself for a user unit.
@@ -108,7 +108,7 @@ impl ServiceManager for Systemd {
         match loaded.as_deref().map(str::trim) {
             Some(path)
                 if !path.is_empty()
-                    && target.layout.definition.as_deref() != Some(Path::new(path)) =>
+                    && target.paths.definition.as_deref() != Some(Path::new(path)) =>
             {
                 Some(path.to_string())
             }
@@ -256,8 +256,8 @@ impl ServiceManager for Systemd {
 }
 
 /// Returns the unit of `daemon` in `scope`.
-fn unit(daemon: &Daemon, scope: Scope, layout: &Layout) -> String {
-    let binary = exec_word(&layout.binary.to_string_lossy(), "%");
+fn unit(daemon: &Daemon, scope: Scope, paths: &Paths) -> String {
+    let binary = exec_word(&paths.binary.to_string_lossy(), "%");
     let exec = std::iter::once(binary)
         .chain(daemon.args.iter().map(|arg| exec_word(arg, "%$")))
         .collect::<Vec<_>>()
@@ -456,12 +456,16 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::Dirs;
 
-    fn layout() -> Layout {
-        Layout {
+    fn paths() -> Paths {
+        Paths {
             binary: PathBuf::from("/usr/local/bin/pigeons"),
             definition: Some(PathBuf::from("/etc/systemd/system/pigeons.service")),
-            data_dir: PathBuf::from("/var/lib/pigeons"),
+            dirs: Dirs {
+                data: PathBuf::from("/var/lib/pigeons"),
+                config: PathBuf::from("/etc/pigeons"),
+            },
             log_file: None,
         }
     }
@@ -473,7 +477,7 @@ mod tests {
             .args(["roost", "--relay-url", "https://r.example/?a=1&b=$x"])
             .env("RUST_LOG", "info");
 
-        let unit = unit(&daemon, Scope::System, &layout());
+        let unit = unit(&daemon, Scope::System, &paths());
 
         assert_eq!(
             unit,
@@ -502,7 +506,7 @@ mod tests {
             .after("sshd")
             .after("time-sync.target");
 
-        let unit = unit(&daemon, Scope::System, &layout());
+        let unit = unit(&daemon, Scope::System, &paths());
 
         assert!(unit.contains("After=sshd.service\n"), "{unit}");
         assert!(unit.contains("After=time-sync.target\n"), "{unit}");
@@ -512,8 +516,8 @@ mod tests {
     fn sandboxed_system_unit_writes_only_its_data_directory() {
         let daemon = Daemon::new("pigeons").sandbox(true);
 
-        let system = unit(&daemon, Scope::System, &layout());
-        let user = unit(&daemon, Scope::User, &layout());
+        let system = unit(&daemon, Scope::System, &paths());
+        let user = unit(&daemon, Scope::User, &paths());
 
         assert!(system.contains("ProtectSystem=strict\n"), "{system}");
         assert!(system.contains("StateDirectory=pigeons\n"), "{system}");
@@ -522,7 +526,7 @@ mod tests {
 
     #[test]
     fn user_unit_starts_with_the_user_session() {
-        let unit = unit(&Daemon::new("pigeons"), Scope::User, &layout());
+        let unit = unit(&Daemon::new("pigeons"), Scope::User, &paths());
 
         assert!(unit.contains("WantedBy=default.target\n"), "{unit}");
         assert!(!unit.contains("network-online"), "{unit}");
@@ -532,10 +536,13 @@ mod tests {
     #[test]
     fn unit_passes_systemd_analyze() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout {
+        let paths = Paths {
             binary: PathBuf::from("/bin/true"),
             definition: None,
-            data_dir: dir.path().to_path_buf(),
+            dirs: Dirs {
+                data: dir.path().to_path_buf(),
+                config: dir.path().to_path_buf(),
+            },
             log_file: None,
         };
         let daemon = Daemon::new("n0-daemon-test")
@@ -546,7 +553,7 @@ mod tests {
         let path = dir.path().join("n0-daemon-test.service");
 
         for scope in Scope::ALL {
-            std::fs::write(&path, unit(&daemon, scope, &layout)).unwrap();
+            std::fs::write(&path, unit(&daemon, scope, &paths)).unwrap();
             let output = Command::new("systemd-analyze")
                 .args(["verify", "--man=no"])
                 .arg(&path)
@@ -566,7 +573,7 @@ mod tests {
         Target {
             daemon,
             scope,
-            layout: layout(),
+            paths: paths(),
             manager: &Systemd,
         }
     }

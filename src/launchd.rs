@@ -10,7 +10,7 @@ use n0_error::e;
 use plist::{Dictionary, Value};
 
 use crate::{
-    Daemon, Error, Layout, RunState, Scope,
+    Daemon, Error, Paths, RunState, Scope,
     daemon::{SCOPE_ENV, Target},
     files,
     manager::{ServiceManager, ServiceStep},
@@ -32,7 +32,7 @@ pub(crate) struct Launchd;
 
 impl ServiceManager for Launchd {
     fn definition(&self, target: &Target<'_>) -> Result<Option<String>, Error> {
-        property_list(target.daemon, target.scope, &target.layout).map(Some)
+        property_list(target.daemon, target.scope, &target.paths).map(Some)
     }
 
     fn has_register_step(&self) -> bool {
@@ -43,7 +43,7 @@ impl ServiceManager for Launchd {
     fn install_notes(&self, target: &Target<'_>) -> Vec<String> {
         let name = &target.daemon.name;
         let homebrew = format!("homebrew.mxcl.{name}.plist");
-        let definition = target.layout.definition.as_deref();
+        let definition = target.paths.definition.as_deref();
         match definition.map(|path| path.with_file_name(&homebrew)) {
             Some(path) if path.exists() => {
                 let sudo = if target.scope == Scope::System {
@@ -84,7 +84,7 @@ impl ServiceManager for Launchd {
             ServiceStep::Stop if is_loaded(target) => {
                 vec![shell.command("launchctl", ["bootout", &service(target)])]
             }
-            ServiceStep::Start => match &target.layout.definition {
+            ServiceStep::Start => match &target.paths.definition {
                 Some(plist) => vec![shell.command(
                     "launchctl",
                     ["bootstrap", &domain(target.scope), &plist.to_string_lossy()],
@@ -101,7 +101,7 @@ impl ServiceManager for Launchd {
 
     fn create_data_dir(&self, target: &Target<'_>, path: &Path) -> Result<(), Error> {
         files::create_dir(path)?;
-        match target.layout.log_file.as_deref().and_then(Path::parent) {
+        match target.paths.log_file.as_deref().and_then(Path::parent) {
             Some(dir) => files::create_dir(dir),
             None => Ok(()),
         }
@@ -114,7 +114,7 @@ impl ServiceManager for Launchd {
         shell: Shell,
     ) -> Vec<String> {
         std::iter::once(path)
-            .chain(target.layout.log_file.as_deref().and_then(Path::parent))
+            .chain(target.paths.log_file.as_deref().and_then(Path::parent))
             .map(|dir| shell.make_dir(dir))
             .collect()
     }
@@ -131,7 +131,7 @@ impl ServiceManager for Launchd {
     fn start(&self, target: &Target<'_>) -> Result<(), Error> {
         if is_loaded(target) {
             platform::run(launchctl().args(["kickstart", &service(target)]))?;
-        } else if let Some(plist) = &target.layout.definition {
+        } else if let Some(plist) = &target.paths.definition {
             platform::run(
                 launchctl()
                     .args(["bootstrap", &domain(target.scope)])
@@ -165,7 +165,7 @@ impl ServiceManager for Launchd {
         match platform::run(launchctl().args(["print", &service(target)])) {
             Ok(stdout) => parse_print(&stdout),
             // launchctl knows only loaded jobs, and a stop unloads the job.
-            Err(_) => match &target.layout.definition {
+            Err(_) => match &target.paths.definition {
                 Some(plist) if plist.exists() => RunState::Stopped.into(),
                 _ => RunState::NotInstalled.into(),
             },
@@ -174,9 +174,9 @@ impl ServiceManager for Launchd {
 }
 
 /// Returns the property list of `daemon` in `scope`.
-fn property_list(daemon: &Daemon, scope: Scope, layout: &Layout) -> Result<String, Error> {
+fn property_list(daemon: &Daemon, scope: Scope, paths: &Paths) -> Result<String, Error> {
     let path = |path: &Path| Value::String(path.to_string_lossy().into_owned());
-    let arguments = std::iter::once(path(&layout.binary))
+    let arguments = std::iter::once(path(&paths.binary))
         .chain(daemon.args.iter().map(|arg| arg.clone().into()))
         .collect();
     let environment = std::iter::once((SCOPE_ENV, scope.as_env_value()))
@@ -186,7 +186,7 @@ fn property_list(daemon: &Daemon, scope: Scope, layout: &Layout) -> Result<Strin
     // KeepAlive restarts the job only after a failed exit, at most every
     // ThrottleInterval seconds. A stop waits ExitTimeOut seconds before SIGKILL.
     let keep_alive = Dictionary::from_iter([("SuccessfulExit".to_string(), Value::Boolean(false))]);
-    let log = layout.log_file.as_deref().map(path);
+    let log = paths.log_file.as_deref().map(path);
     let values = [
         ("Label", daemon.launchd_label().into()),
         ("ProgramArguments", Value::Array(arguments)),
@@ -289,14 +289,18 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::Dirs;
 
     #[test]
     fn property_list_keeps_arguments_whole_and_restarts_only_failures() {
         let home = Path::new("/Users/A & B");
-        let layout = Layout {
+        let paths = Paths {
             binary: home.join(".local/bin/pigeons"),
             definition: Some(home.join("Library/LaunchAgents/pigeons.plist")),
-            data_dir: home.join("Library/Application Support/pigeons"),
+            dirs: Dirs {
+                data: home.join("Library/Application Support/pigeons"),
+                config: home.join("Library/Application Support/pigeons"),
+            },
             log_file: Some(home.join("Library/Logs/pigeons.log")),
         };
         let daemon = Daemon::new("pigeons").label("computer.n0.pigeons").args([
@@ -305,7 +309,7 @@ mod tests {
             "https://r.example/?a=1&b='<x>'",
         ]);
 
-        let xml = property_list(&daemon, Scope::User, &layout).unwrap();
+        let xml = property_list(&daemon, Scope::User, &paths).unwrap();
         let values = Value::from_reader_xml(xml.as_bytes()).unwrap();
         let values = values.as_dictionary().unwrap();
 

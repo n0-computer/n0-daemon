@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 #[cfg(windows)]
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFiles,
+    FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_RoamingAppData,
 };
 
 use crate::{Daemon, Error, Scope};
@@ -12,57 +12,74 @@ use crate::{Daemon, Error, Scope};
 /// The files of a daemon in one scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Layout {
+pub struct Paths {
     /// The installed binary.
     pub binary: PathBuf,
     /// The service definition, such as a systemd unit or a launchd property list.
     ///
     /// `None` on Windows, where the service lives in the registry.
     pub definition: Option<PathBuf>,
-    /// The directory for the service's data.
-    pub data_dir: PathBuf,
+    /// The directories for the daemon's data and configuration.
+    pub dirs: Dirs,
     /// The file the service logs to, or `None` where it logs to the systemd journal.
     pub log_file: Option<PathBuf>,
 }
 
-impl Layout {
-    /// Returns the layout of `daemon` in `scope` on this platform.
+/// The directories of a daemon in one scope.
+///
+/// On macOS, and for a Windows system service, both are the same directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Dirs {
+    /// The directory for the daemon's data, such as keys and databases.
+    pub data: PathBuf,
+    /// The directory for the daemon's configuration.
+    pub config: PathBuf,
+}
+
+impl Paths {
+    /// Returns the paths of `daemon` in `scope` on this platform.
     #[cfg(target_os = "linux")]
     pub(crate) fn new(daemon: &Daemon, scope: Scope) -> Result<Self, Error> {
         let name = &daemon.name;
         let unit = format!("{name}.service");
-        let layout = match scope {
+        let paths = match scope {
             Scope::System => Self {
                 binary: PathBuf::from("/usr/local/bin").join(name),
                 definition: Some(PathBuf::from("/etc/systemd/system").join(unit)),
-                data_dir: PathBuf::from("/var/lib").join(name),
+                dirs: Dirs {
+                    data: PathBuf::from("/var/lib").join(name),
+                    config: PathBuf::from("/etc").join(name),
+                },
                 log_file: None,
             },
-            Scope::User => Self {
-                binary: xdg_dir("XDG_BIN_HOME", ".local/bin")?.join(name),
-                definition: Some(
-                    xdg_dir("XDG_CONFIG_HOME", ".config")?
-                        .join("systemd/user")
-                        .join(unit),
-                ),
-                data_dir: xdg_dir("XDG_STATE_HOME", ".local/state")?.join(name),
-                log_file: None,
-            },
+            Scope::User => {
+                let config = xdg_dir("XDG_CONFIG_HOME", ".config")?;
+                Self {
+                    binary: xdg_dir("XDG_BIN_HOME", ".local/bin")?.join(name),
+                    definition: Some(config.join("systemd/user").join(unit)),
+                    dirs: Dirs {
+                        data: xdg_dir("XDG_STATE_HOME", ".local/state")?.join(name),
+                        config: config.join(name),
+                    },
+                    log_file: None,
+                }
+            }
         };
-        Ok(layout)
+        Ok(paths)
     }
 
-    /// Returns the layout of `daemon` in `scope` on this platform.
+    /// Returns the paths of `daemon` in `scope` on this platform.
     #[cfg(target_os = "macos")]
     pub(crate) fn new(daemon: &Daemon, scope: Scope) -> Result<Self, Error> {
         let name = &daemon.name;
         let plist = format!("{}.plist", daemon.launchd_label());
         let log = format!("{name}.log");
-        let layout = match scope {
+        let paths = match scope {
             Scope::System => Self {
                 binary: PathBuf::from("/usr/local/bin").join(name),
                 definition: Some(PathBuf::from("/Library/LaunchDaemons").join(plist)),
-                data_dir: PathBuf::from("/Library/Application Support").join(name),
+                dirs: Dirs::same(PathBuf::from("/Library/Application Support").join(name)),
                 log_file: Some(PathBuf::from("/Library/Logs").join(log)),
             },
             Scope::User => {
@@ -70,35 +87,39 @@ impl Layout {
                 Self {
                     binary: home.join(".local/bin").join(name),
                     definition: Some(home.join("Library/LaunchAgents").join(plist)),
-                    data_dir: home.join("Library/Application Support").join(name),
+                    dirs: Dirs::same(home.join("Library/Application Support").join(name)),
                     log_file: Some(home.join("Library/Logs").join(log)),
                 }
             }
         };
-        Ok(layout)
+        Ok(paths)
     }
 
-    /// Returns the layout of `daemon` in `scope` on this platform.
+    /// Returns the paths of `daemon` in `scope` on this platform.
     #[cfg(windows)]
     pub(crate) fn new(daemon: &Daemon, scope: Scope) -> Result<Self, Error> {
         let name = &daemon.name;
         let exe = format!("{name}.exe");
-        let (programs, data) = match scope {
+        let (programs, dirs) = match scope {
             Scope::System => (
                 known_dir(&FOLDERID_ProgramFiles, "program files")?,
-                known_dir(&FOLDERID_ProgramData, "program data")?,
+                Dirs::same(known_dir(&FOLDERID_ProgramData, "program data")?.join(name)),
             ),
             Scope::User => {
                 let local = known_dir(&FOLDERID_LocalAppData, "local app data")?;
-                (local.join("Programs"), local)
+                let roaming = known_dir(&FOLDERID_RoamingAppData, "roaming app data")?;
+                let dirs = Dirs {
+                    data: local.join(name),
+                    config: roaming.join(name),
+                };
+                (local.join("Programs"), dirs)
             }
         };
-        let data_dir = data.join(name);
         Ok(Self {
             binary: programs.join(name).join(exe),
             definition: None,
-            log_file: Some(data_dir.join(format!("{name}.log"))),
-            data_dir,
+            log_file: Some(dirs.data.join(format!("{name}.log"))),
+            dirs,
         })
     }
 
@@ -106,6 +127,17 @@ impl Layout {
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub(crate) fn new(_daemon: &Daemon, scope: Scope) -> Result<Self, Error> {
         Err(n0_error::e!(Error::Unsupported { scope }))
+    }
+}
+
+impl Dirs {
+    /// Returns directories keeping the data and the configuration in `dir`.
+    #[cfg(any(target_os = "macos", windows))]
+    fn same(dir: PathBuf) -> Self {
+        Self {
+            config: dir.clone(),
+            data: dir,
+        }
     }
 }
 

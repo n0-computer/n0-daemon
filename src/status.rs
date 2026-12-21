@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::{Layout, Scope};
+use crate::{Paths, Scope};
 
 /// The state of a service, from not installed to running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, derive_more::Display)]
@@ -54,7 +54,7 @@ pub struct Status {
     ///
     /// The binary and definition are the ones the service manager reports, where
     /// it reports them, as for a package's service.
-    pub layout: Option<Layout>,
+    pub paths: Option<Paths>,
 }
 
 impl Status {
@@ -64,16 +64,16 @@ impl Status {
     /// service definition counts.
     #[must_use]
     pub fn is_installed(&self) -> bool {
-        is_installed(self.state, self.layout.as_ref())
+        is_installed(self.state, self.paths.as_ref())
     }
 }
 
-/// Returns whether a daemon in `state` with files in `layout` counts as installed.
-pub(crate) fn is_installed(state: RunState, layout: Option<&Layout>) -> bool {
+/// Returns whether a daemon in `state` with files in `paths` counts as installed.
+pub(crate) fn is_installed(state: RunState, paths: Option<&Paths>) -> bool {
     state.is_known_installed()
         || (state == RunState::Unknown
-            && layout.is_some_and(|layout| {
-                layout.binary.exists() || layout.definition.as_ref().is_some_and(|d| d.exists())
+            && paths.is_some_and(|paths| {
+                paths.binary.exists() || paths.definition.as_ref().is_some_and(|d| d.exists())
             }))
 }
 

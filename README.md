@@ -90,7 +90,9 @@ async fn run(ctx: DaemonCtx) -> Result<()> {
 
 `serve` passes `run` a `DaemonCtx`. Its shutdown token is cancelled when the
 service manager stops the service, or on SIGTERM or Ctrl-C. The same command
-thus also runs in the foreground.
+thus also runs in the foreground. In the service, `ctx.dirs()` gives the data
+and config directories. Elsewhere, such as in the CLI, `daemon.dirs(scope)`
+gives them.
 
 See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 
@@ -99,7 +101,7 @@ See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 | Command | What it does |
 | --- | --- |
 | `install` | Copies the binary into place, then installs and starts the service. From a newer binary, it updates the service. |
-| `uninstall` | Removes the service and its binary. `--purge` also removes its data and log. |
+| `uninstall` | Removes the service and its binary. `--purge` also removes its data, config and log. |
 | `start`, `stop`, `restart` | Controls the installed service. |
 | `status` | Shows each installed scope like `systemctl status`. Exits with 3 when the service does not run, and 4 when it is not installed. |
 | `logs` | Prints the service's log. `-n N` prints the last lines, and `-f` keeps printing new ones. |
@@ -145,13 +147,16 @@ These `Daemon` options change what the service does:
 | system binary | `/usr/local/bin/<name>` | `/usr/local/bin/<name>` | `%ProgramFiles%\<name>\<name>.exe` |
 | system service | systemd unit in `/etc/systemd/system` | launchd daemon in `/Library/LaunchDaemons` | Windows service |
 | system data | `/var/lib/<name>` | `/Library/Application Support/<name>` | `%ProgramData%\<name>` |
+| system config | `/etc/<name>` | `/Library/Application Support/<name>` | `%ProgramData%\<name>` |
 | system log | journal | `/Library/Logs/<name>.log` | `%ProgramData%\<name>\<name>.log` |
 | user binary | `$XDG_BIN_HOME/<name>` or `~/.local/bin/<name>` | `~/.local/bin/<name>` | `%LOCALAPPDATA%\Programs\<name>\<name>.exe` |
 | user service | systemd user unit | launchd agent in `~/Library/LaunchAgents` | registry Run key, started at sign-in |
 | user data | `$XDG_STATE_HOME/<name>` or `~/.local/state/<name>` | `~/Library/Application Support/<name>` | `%LOCALAPPDATA%\<name>` |
+| user config | `$XDG_CONFIG_HOME/<name>` or `~/.config/<name>` | `~/Library/Application Support/<name>` | `%APPDATA%\<name>` |
 | user log | journal | `~/Library/Logs/<name>.log` | `%LOCALAPPDATA%\<name>\<name>.log` |
 
-The data directory exists when the service starts.
+The data directory exists when the service starts. The app creates its config
+directory when it writes a config.
 
 ## Packaging
 
@@ -166,7 +171,7 @@ packages them later. n0-daemon keeps the two apart:
 - A package can ship its own unit of the app's name, such as the output of
   `definition --system --inplace` with the package's paths.
 - A user who installed by hand before the package came runs `uninstall` to hand
-  the service over. The data directory stays.
+  the service over. The data and config directories stay.
 - A binary in the Nix store runs from its profile's link, such as
   `~/.nix-profile/bin/<name>`, and is not copied. A copy would keep using store
   libraries garbage collection can remove. A Nix package needs no

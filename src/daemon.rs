@@ -6,7 +6,7 @@ use n0_error::e;
 use tracing::debug;
 
 use crate::{
-    Error, Layout, Plan, RunState, Status, files,
+    Dirs, Error, Paths, Plan, RunState, Status, files,
     manager::{self, ServiceManager},
     privilege,
     record::Record,
@@ -234,7 +234,7 @@ impl Daemon {
     /// Runs the service from this binary where it is.
     ///
     /// A system service then needs a binary only root can change. On Windows
-    /// that is only the binary in [`Layout::binary`]. A package builds with
+    /// that is only the binary in [`Paths::binary`]. A package builds with
     /// `N0_DAEMON_PACKAGED=1`, and such a build runs in place by default.
     #[must_use]
     pub fn in_place(mut self, enabled: bool) -> Self {
@@ -281,29 +281,37 @@ impl Daemon {
         scope.unwrap_or(self.default_scope)
     }
 
+    /// Returns the directories for the daemon's data and configuration in `scope`.
+    ///
+    /// # Errors
+    ///
+    /// If the daemon fails [`Daemon::validate`], or a user directory is unknown.
+    pub fn dirs(&self, scope: Scope) -> Result<Dirs, Error> {
+        self.paths(scope).map(|paths| paths.dirs)
+    }
+
     /// Returns where the daemon's files go in `scope`.
     ///
     /// # Errors
     ///
     /// If the daemon fails [`Daemon::validate`], a user directory is unknown, or
     /// a path holds a control character.
-    pub fn layout(&self, scope: Scope) -> Result<Layout, Error> {
+    pub fn paths(&self, scope: Scope) -> Result<Paths, Error> {
         self.validate()?;
-        let layout = Layout::new(self, scope)?;
-        let paths = [layout.definition.as_ref(), layout.log_file.as_ref()];
-        for path in paths
+        let paths = Paths::new(self, scope)?;
+        for path in [paths.definition.as_ref(), paths.log_file.as_ref()]
             .into_iter()
             .flatten()
-            .chain([&layout.binary, &layout.data_dir])
+            .chain([&paths.binary, &paths.dirs.data, &paths.dirs.config])
         {
             files::check_path(path)?;
         }
-        Ok(layout)
+        Ok(paths)
     }
 
     /// Returns the steps installing this binary as a service in `scope`.
     ///
-    /// The service runs a copy in [`Layout::binary`], unless the daemon runs
+    /// The service runs a copy in [`Paths::binary`], unless the daemon runs
     /// [in place](Daemon::in_place). Installing over an existing installation
     /// replaces its binary and definition and restarts it, so running `install`
     /// from a newer binary updates the daemon. Building the plan changes
@@ -399,18 +407,18 @@ impl Daemon {
     pub fn status(&self, scope: Scope) -> Status {
         let target = self.target(scope);
         let target = target
-            .inspect_err(|err| debug!(%scope, %err, "cannot determine the layout"))
+            .inspect_err(|err| debug!(%scope, %err, "cannot determine the paths"))
             .ok();
         let observation = target.as_ref().map_or(RunState::Unknown.into(), |target| {
             target.manager.observe(target)
         });
         let record = target.as_ref().and_then(Target::record);
-        let mut layout = target.map(|target| target.layout);
-        if let Some(layout) = &mut layout {
+        let mut paths = target.map(|target| target.paths);
+        if let Some(paths) = &mut paths {
             if let Some(binary) = observation.binary {
-                layout.binary = binary;
+                paths.binary = binary;
             }
-            layout.definition = observation.definition.or(layout.definition.take());
+            paths.definition = observation.definition.or(paths.definition.take());
         }
         Status {
             scope,
@@ -419,7 +427,7 @@ impl Daemon {
             since: observation.since,
             version: record.as_ref().and_then(|record| record.version.clone()),
             args: record.map(|record| record.args),
-            layout,
+            paths,
         }
     }
 
@@ -549,12 +557,12 @@ impl Daemon {
         self.description.as_deref().unwrap_or(&self.name)
     }
 
-    /// Returns this daemon in `scope`, with its layout and service manager there.
+    /// Returns this daemon in `scope`, with its paths and service manager there.
     pub(crate) fn target(&self, scope: Scope) -> Result<Target<'_>, Error> {
         Ok(Target {
             daemon: self,
             scope,
-            layout: self.layout(scope)?,
+            paths: self.paths(scope)?,
             manager: manager::for_scope(scope),
         })
     }
@@ -581,24 +589,24 @@ impl Daemon {
     }
 }
 
-/// A daemon in a scope, with the layout of its files there and the service manager it uses.
+/// A daemon in a scope, with the paths of its files there and the service manager it uses.
 #[derive(Debug, Clone)]
 pub(crate) struct Target<'a> {
     pub(crate) daemon: &'a Daemon,
     pub(crate) scope: Scope,
-    pub(crate) layout: Layout,
+    pub(crate) paths: Paths,
     pub(crate) manager: &'static dyn ServiceManager,
 }
 
 impl Target<'_> {
     /// Returns the file holding the start record.
     pub(crate) fn record_file(&self) -> PathBuf {
-        Record::path(self.daemon, &self.layout)
+        Record::path(self.daemon, &self.paths)
     }
 
     /// Returns the command the service runs, quoted for the user to read.
     pub(crate) fn command_text(&self) -> String {
-        let binary = self.layout.binary.to_string_lossy();
+        let binary = self.paths.binary.to_string_lossy();
         words_text(
             std::iter::once(binary.as_ref()).chain(self.daemon.args.iter().map(String::as_str)),
         )
@@ -606,7 +614,7 @@ impl Target<'_> {
 
     /// Returns the start record, if the daemon keeps one.
     pub(crate) fn record(&self) -> Option<Record> {
-        Record::read(self.daemon, &self.layout)
+        Record::read(self.daemon, &self.paths)
     }
 }
 

@@ -7,7 +7,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 use tracing::{info, warn};
 
-use crate::{Daemon, Layout, Scope, daemon::SCOPE_ENV, platform, record::Record};
+use crate::{Daemon, Dirs, Paths, Scope, daemon::SCOPE_ENV, platform, record::Record};
 
 /// How often a running daemon checks whether its log file needs rotating.
 const LOG_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -17,7 +17,7 @@ const LOG_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
 pub struct DaemonCtx {
     shutdown: CancellationToken,
     scope: Option<Scope>,
-    layout: Option<Layout>,
+    paths: Option<Paths>,
 }
 
 impl DaemonCtx {
@@ -27,7 +27,7 @@ impl DaemonCtx {
         Self {
             shutdown,
             scope,
-            layout: scope.and_then(|scope| daemon.layout(scope).ok()),
+            paths: scope.and_then(|scope| daemon.paths(scope).ok()),
         }
     }
 
@@ -43,10 +43,15 @@ impl DaemonCtx {
         self.scope
     }
 
-    /// Returns where the installed daemon's files are, or `None` when it runs outside a scope.
+    /// Returns the installed daemon's directories, or `None` when it runs outside a scope.
     #[must_use]
-    pub fn layout(&self) -> Option<&Layout> {
-        self.layout.as_ref()
+    pub fn dirs(&self) -> Option<&Dirs> {
+        self.paths.as_ref().map(|paths| &paths.dirs)
+    }
+
+    /// Returns where the installed daemon's files are, or `None` when it runs outside a scope.
+    pub(crate) fn paths(&self) -> Option<&Paths> {
+        self.paths.as_ref()
     }
 }
 
@@ -74,31 +79,31 @@ where
 /// Creates the installed daemon's data directory if it is missing.
 #[cfg(not(windows))]
 fn create_data_dir(ctx: &DaemonCtx) {
-    let Some(layout) = ctx.layout() else {
+    let Some(paths) = ctx.paths() else {
         return;
     };
-    if let Err(err) = crate::files::create_dir(&layout.data_dir) {
+    if let Err(err) = crate::files::create_dir(&paths.dirs.data) {
         warn!(%err, "cannot create the data directory");
     }
 }
 
 /// Writes the start record of an installed daemon with [`Daemon::start_record`] set.
 pub(crate) fn write_start_record(daemon: &Daemon, ctx: &DaemonCtx) {
-    let Some(layout) = ctx.layout().filter(|_| daemon.start_record) else {
+    let Some(paths) = ctx.paths().filter(|_| daemon.start_record) else {
         return;
     };
     let Some(record) = Record::of_this_process(daemon) else {
         warn!("an argument holds a control character, so the start is not recorded");
         return;
     };
-    if let Err(err) = record.write(daemon, layout) {
+    if let Err(err) = record.write(daemon, paths) {
         warn!(%err, "cannot record the start");
     }
 }
 
 /// Rotates the daemon's log file when it grows large, until the returned handle is dropped.
 pub(crate) fn rotate_log_regularly(ctx: &DaemonCtx) -> Option<AbortOnDropHandle<()>> {
-    let log = ctx.layout()?.log_file.clone()?;
+    let log = ctx.paths()?.log_file.clone()?;
     let rotation = async move {
         let mut checks = tokio::time::interval(LOG_CHECK_INTERVAL);
         loop {
@@ -165,8 +170,8 @@ pub(crate) fn current_scope(daemon: &Daemon) -> Option<Scope> {
         return Some(Scope::System);
     }
     let exe = env::current_exe().ok()?;
-    let layout = daemon.layout(Scope::User).ok()?;
-    crate::binary::is_same(&exe, &layout.binary).then_some(Scope::User)
+    let paths = daemon.paths(Scope::User).ok()?;
+    crate::binary::is_same(&exe, &paths.binary).then_some(Scope::User)
 }
 
 /// Returns the scope the service definition set in the environment.
@@ -181,15 +186,19 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::Dirs;
 
     fn setup_ctx(dir: &Path) -> DaemonCtx {
         DaemonCtx {
             shutdown: CancellationToken::new(),
             scope: Some(Scope::User),
-            layout: Some(Layout {
+            paths: Some(Paths {
                 binary: dir.join("hello"),
                 definition: None,
-                data_dir: dir.to_path_buf(),
+                dirs: Dirs {
+                    data: dir.to_path_buf(),
+                    config: dir.to_path_buf(),
+                },
                 log_file: None,
             }),
         }
@@ -201,12 +210,12 @@ mod tests {
         let ctx = setup_ctx(dir.path());
         let plain = Daemon::new("hello").version("1.0");
         let recording = plain.clone().start_record(true);
-        let layout = ctx.layout().unwrap();
+        let paths = ctx.paths().unwrap();
 
         write_start_record(&plain, &ctx);
-        let before = Record::read(&recording, layout);
+        let before = Record::read(&recording, paths);
         write_start_record(&recording, &ctx);
-        let after = Record::read(&recording, layout).unwrap();
+        let after = Record::read(&recording, paths).unwrap();
 
         assert_eq!(before, None);
         assert_eq!(after.version.as_deref(), Some("1.0"));

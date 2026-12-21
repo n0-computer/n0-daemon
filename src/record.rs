@@ -2,7 +2,7 @@
 
 use std::{env, fs, path::PathBuf};
 
-use crate::{Daemon, Error, Layout, files};
+use crate::{Daemon, Error, Paths, files};
 
 /// The version and arguments a service started with, kept in its data directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -30,24 +30,24 @@ impl Record {
         })
     }
 
-    /// Returns the file holding the record of `daemon` in `layout`.
-    pub(crate) fn path(daemon: &Daemon, layout: &Layout) -> PathBuf {
-        layout.data_dir.join(format!("{}.record", daemon.name))
+    /// Returns the file holding the record of `daemon` with files in `paths`.
+    pub(crate) fn path(daemon: &Daemon, paths: &Paths) -> PathBuf {
+        paths.dirs.data.join(format!("{}.record", daemon.name))
     }
 
-    /// Reads the record of `daemon` in `layout`, if the daemon keeps one.
-    pub(crate) fn read(daemon: &Daemon, layout: &Layout) -> Option<Self> {
+    /// Reads the record of `daemon` with files in `paths`, if the daemon keeps one.
+    pub(crate) fn read(daemon: &Daemon, paths: &Paths) -> Option<Self> {
         if !daemon.start_record {
             return None;
         }
-        fs::read_to_string(Self::path(daemon, layout))
+        fs::read_to_string(Self::path(daemon, paths))
             .ok()
             .map(|text| Self::decode(&text))
     }
 
-    /// Writes the record of `daemon` in `layout`.
-    pub(crate) fn write(&self, daemon: &Daemon, layout: &Layout) -> Result<(), Error> {
-        files::write_file(&Self::path(daemon, layout), &self.encode())
+    /// Writes the record of `daemon` with files in `paths`.
+    pub(crate) fn write(&self, daemon: &Daemon, paths: &Paths) -> Result<(), Error> {
+        files::write_file(&Self::path(daemon, paths), &self.encode())
     }
 
     /// Encodes the record as `version=` and `arg=` lines.

@@ -156,7 +156,7 @@ impl ServiceManager for WindowsService {
         let service = open(target, ServiceAccess::QUERY_CONFIG).ok()?;
         let line = service.query_config().ok()?.executable_path;
         let line = line.to_string_lossy();
-        let binary = target.layout.binary.to_string_lossy().to_lowercase();
+        let binary = target.paths.binary.to_string_lossy().to_lowercase();
         let is_own =
             line.to_lowercase().contains(&binary) || target.daemon.is_own_definition(&line);
         (!is_own).then(|| line.into_owned())
@@ -185,12 +185,12 @@ impl ServiceManager for WindowsService {
                 "Register the Windows service {name} to run `{}` at boot as {account}, and let \
                  {account} change {}",
                 target.command_text(),
-                target.layout.data_dir.display(),
+                target.paths.dirs.data.display(),
                 account = account(target.daemon)
             ),
             ServiceStep::AddFirewallRules => format!(
                 "Allow {} through Windows Firewall for UDP and HTTPS",
-                target.layout.binary.display()
+                target.paths.binary.display()
             ),
             ServiceStep::Start => format!("Start the Windows service {name}"),
             ServiceStep::Unregister => format!("Delete the Windows service {name}"),
@@ -207,7 +207,7 @@ impl ServiceManager for WindowsService {
             ServiceStep::Register => register_commands(target, shell),
             ServiceStep::Start => vec![format!("Start-Service -Name {}", shell.quote(name))],
             ServiceStep::Unregister => vec![shell.command("sc.exe", ["delete", name])],
-            ServiceStep::AddFirewallRules => firewall::add_commands(name, &target.layout.binary),
+            ServiceStep::AddFirewallRules => firewall::add_commands(name, &target.paths.binary),
             ServiceStep::RemoveFirewallRules => vec![firewall::remove_command(name)],
         }
     }
@@ -276,7 +276,7 @@ impl ServiceManager for WindowsService {
             service_type: ServiceType::OWN_PROCESS,
             start_type: ServiceStartType::AutoStart,
             error_control: ServiceErrorControl::Normal,
-            executable_path: target.layout.binary.clone(),
+            executable_path: target.paths.binary.clone(),
             launch_arguments: daemon.args.iter().map(OsString::from).collect(),
             dependencies: after
                 .iter()
@@ -330,7 +330,7 @@ impl ServiceManager for WindowsService {
             .map_err(scm_error("restart the service when it fails"))?;
         set_environment(daemon)?;
         // The service's account exists only once the service does.
-        grant_modify(&target.layout.data_dir, &account_sid(&account(daemon))?)
+        grant_modify(&target.paths.dirs.data, &account_sid(&account(daemon))?)
     }
 
     /// Deletes the service, and waits until the service control manager no longer lists it.
@@ -359,7 +359,7 @@ impl ServiceManager for WindowsService {
     }
 
     fn add_firewall_rules(&self, target: &Target<'_>) -> Result<(), Error> {
-        firewall::add(&target.daemon.name, &target.layout.binary)
+        firewall::add(&target.daemon.name, &target.paths.binary)
     }
 
     fn remove_firewall_rules(&self, target: &Target<'_>) -> Result<(), Error> {
@@ -542,7 +542,7 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
         .join("/");
     let reset = FAILURE_RESET_PERIOD.as_secs().to_string();
     let grant = format!("{account}:(OI)(CI)M");
-    let data_dir = target.layout.data_dir.to_string_lossy();
+    let data_dir = target.paths.dirs.data.to_string_lossy();
     commands.extend([
         shell.command(
             "sc.exe",
@@ -593,7 +593,7 @@ fn environment_command(daemon: &Daemon, shell: Shell) -> String {
 ///
 /// Each word is quoted the way Windows programs parse it.
 pub(crate) fn command_line(target: &Target<'_>) -> String {
-    let binary = target.layout.binary.to_string_lossy();
+    let binary = target.paths.binary.to_string_lossy();
     join_words(iter::once(binary.as_ref()).chain(target.daemon.args.iter().map(String::as_str)))
 }
 
@@ -1124,11 +1124,11 @@ where
         succeeded
     });
     *JOB.lock().unwrap_or_else(PoisonError::into_inner) = Some(job);
-    let layout = daemon.layout(Scope::System).ok();
+    let paths = daemon.paths(Scope::System).ok();
     SERVICE
         .set(ServiceFiles {
             name: daemon.name.clone(),
-            log: layout.and_then(|layout| layout.log_file),
+            log: paths.and_then(|paths| paths.log_file),
         })
         .ok();
 
@@ -1166,15 +1166,11 @@ async fn run_outside_service_manager(daemon: &Daemon, job: Job) -> Result<(), Er
     let _signals = AbortOnDropHandle::new(tokio::spawn(serve::cancel_on_signal(token.clone())));
     let _instance = match serve::current_scope(daemon) {
         Some(Scope::User) => {
-            let layout = daemon.layout(Scope::User)?;
+            let paths = daemon.paths(Scope::User)?;
             if windows_user::relaunch_hidden(daemon)? {
                 std::process::exit(0);
             }
-            Some(windows_user::Instance::hold(
-                daemon,
-                &layout,
-                token.clone(),
-            )?)
+            Some(windows_user::Instance::hold(daemon, &paths, token.clone())?)
         }
         _ => None,
     };

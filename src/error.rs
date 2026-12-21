@@ -49,7 +49,7 @@ pub enum Error {
         /// What to do instead.
         hint: String,
     },
-    /// A directory the layout needs is unknown, such as the home directory.
+    /// A directory a path needs is unknown, such as the home directory.
     #[error("cannot determine the {what} directory")]
     NoDirectory {
         /// The kind of directory, such as "home".

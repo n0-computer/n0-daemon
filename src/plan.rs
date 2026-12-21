@@ -10,7 +10,7 @@ use n0_error::e;
 use tracing::info;
 
 use crate::{
-    Daemon, Error, Layout, RunState, Scope, binary,
+    Daemon, Error, Paths, RunState, Scope, binary,
     daemon::{IS_PACKAGED, Target, words_text},
     files,
     manager::{ServiceManager, ServiceStep},
@@ -92,6 +92,11 @@ pub enum Step {
         /// The directory.
         path: PathBuf,
     },
+    /// Removes the config directory and everything in it.
+    RemoveConfigDir {
+        /// The directory.
+        path: PathBuf,
+    },
 }
 
 /// The kind of change a plan makes.
@@ -116,7 +121,7 @@ pub struct Plan {
     scope: Scope,
     action: Action,
     installed: Option<Record>,
-    layout: Layout,
+    paths: Paths,
     manager: &'static dyn ServiceManager,
     steps: Vec<Step>,
     notes: Vec<String>,
@@ -128,7 +133,7 @@ impl Plan {
         let (daemon, manager) = (target.daemon, target.manager);
         check_install(&target)?;
         let (binary, source) = service_binary(&target)?;
-        target.layout.binary.clone_from(&binary);
+        target.paths.binary.clone_from(&binary);
         let state = manager.state(&target);
         let mut steps = Vec::new();
         // launchd keeps the old definition of a loaded job, even a stopped one.
@@ -139,10 +144,10 @@ impl Plan {
             steps.push(Step::CopyBinary { from, to: binary });
         }
         if manager.has_data_dir_permissions(&target)
-            || (!manager.creates_data_dir(&target) && !target.layout.data_dir.is_dir())
+            || (!manager.creates_data_dir(&target) && !target.paths.dirs.data.is_dir())
         {
             steps.push(Step::CreateDataDir {
-                path: target.layout.data_dir.clone(),
+                path: target.paths.dirs.data.clone(),
             });
         }
         push_service_steps(&mut steps, &target)?;
@@ -169,7 +174,7 @@ impl Plan {
         let manager = target.manager;
         check_install(&target)?;
         let (binary, source) = service_binary(&target)?;
-        target.layout.binary.clone_from(&binary);
+        target.paths.binary.clone_from(&binary);
         let state = manager.state(&target);
         let mut steps = Vec::new();
         if manager.has_stop_before_update() && state.is_known_installed() {
@@ -180,7 +185,7 @@ impl Plan {
         }
         if !manager.creates_data_dir(&target) {
             steps.push(Step::CreateDataDir {
-                path: target.layout.data_dir.clone(),
+                path: target.paths.dirs.data.clone(),
             });
         }
         push_service_steps(&mut steps, &target)?;
@@ -190,15 +195,19 @@ impl Plan {
         Ok(Self::new(target, action, steps, notes))
     }
 
-    /// Returns the plan that removes the target's daemon, and with `purge` its data and log.
+    /// Returns the plan removing the target's daemon.
+    ///
+    /// With `purge`, the plan also removes its data, config and log.
     pub(crate) fn uninstall(target: Target<'_>, purge: bool) -> Result<Self, Error> {
         let (daemon, manager) = (target.daemon, target.manager);
         check_own(&target, MANAGE_HINT)?;
         let state = manager.state(&target);
-        let definition = target.layout.definition.clone().filter(|p| p.exists());
-        let binary = Some(target.layout.binary.clone()).filter(|p| p.exists());
-        let data_dir = Some(target.layout.data_dir.clone()).filter(|p| p.exists());
-        let has_data = purge && data_dir.is_some();
+        let definition = target.paths.definition.clone().filter(|p| p.exists());
+        let binary = Some(target.paths.binary.clone()).filter(|p| p.exists());
+        let dirs = &target.paths.dirs;
+        let data_dir = Some(dirs.data.clone()).filter(|p| p.exists());
+        let config_dir = Some(dirs.config.clone()).filter(|p| *p != dirs.data && p.exists());
+        let has_data = purge && (data_dir.is_some() || config_dir.is_some());
         if state == RunState::NotInstalled && definition.is_none() && binary.is_none() && !has_data
         {
             return Err(e!(Error::NotInstalled {
@@ -226,23 +235,21 @@ impl Plan {
         steps.extend(definition.map(|path| Step::RemoveDefinition { path }));
         steps.extend(binary.map(|path| Step::RemoveBinary { path }));
         let log = target
-            .layout
+            .paths
             .log_file
             .clone()
-            .filter(|log| !log.starts_with(&target.layout.data_dir))
+            .filter(|log| !log.starts_with(&target.paths.dirs.data))
             .filter(|log| log.exists() || platform::previous_log(log).exists());
         if purge {
             steps.extend(log.map(|path| Step::RemoveLog { path }));
             steps.extend(data_dir.map(|path| Step::RemoveDataDir { path }));
-        } else if let Some(data_dir) = data_dir {
+            steps.extend(config_dir.map(|path| Step::RemoveConfigDir { path }));
+        } else {
             let record_file = target.record_file();
             if record_file.exists() {
                 steps.push(Step::RemoveRecord { path: record_file });
             }
-            notes.push(format!(
-                "The data in {} is kept. Remove the directory yourself if you do not need it.",
-                data_dir.display()
-            ));
+            notes.extend(kept_note(data_dir.as_deref(), config_dir.as_deref()));
         }
         Ok(Self::new(target, Action::Uninstall, steps, notes))
     }
@@ -253,7 +260,7 @@ impl Plan {
             scope: target.scope,
             action,
             installed: target.record(),
-            layout: target.layout,
+            paths: target.paths,
             manager: target.manager,
             steps,
             notes,
@@ -278,10 +285,10 @@ impl Plan {
         self.scope
     }
 
-    /// Returns the layout of the daemon's files in the plan's scope.
+    /// Returns the paths of the daemon's files in the plan's scope.
     #[must_use]
-    pub fn layout(&self) -> &Layout {
-        &self.layout
+    pub fn paths(&self) -> &Paths {
+        &self.paths
     }
 
     /// Checks that this process has the rights the plan's scope needs.
@@ -384,12 +391,12 @@ impl Plan {
         Ok(())
     }
 
-    /// Returns the daemon, scope, layout and manager the plan changes.
+    /// Returns the daemon, scope, paths and manager the plan changes.
     fn target(&self) -> Target<'_> {
         Target {
             daemon: &self.daemon,
             scope: self.scope,
-            layout: self.layout.clone(),
+            paths: self.paths.clone(),
             manager: self.manager,
         }
     }
@@ -469,7 +476,7 @@ fn check_own(target: &Target<'_>, hint: &'static str) -> Result<(), Error> {
 
 /// Returns the binary the target's service runs, and the binary to copy there first.
 ///
-/// The service runs a copy in the layout's place, unless the daemon runs in place.
+/// The service runs a copy in its installed place, unless the daemon runs in place.
 fn service_binary(target: &Target<'_>) -> Result<(PathBuf, Option<PathBuf>), Error> {
     let current = platform::current_exe()?;
     // Garbage collection can remove the libraries a copy out of the Nix store uses.
@@ -477,7 +484,7 @@ fn service_binary(target: &Target<'_>) -> Result<(PathBuf, Option<PathBuf>), Err
         Some(link) => (link, true),
         None => (current, target.daemon.in_place),
     };
-    let installed = &target.layout.binary;
+    let installed = &target.paths.binary;
     let is_system = target.scope == Scope::System;
     if in_place {
         // A system service must not run a binary another user can replace.
@@ -541,7 +548,7 @@ fn find_link(binary: &Path, dirs: impl IntoIterator<Item = PathBuf>) -> Option<P
 
 /// Returns a note if the service runs a copy in a directory off the search path.
 fn path_note(target: &Target<'_>) -> Option<String> {
-    let dir = target.layout.binary.parent()?;
+    let dir = target.paths.binary.parent()?;
     (!target.daemon.in_place && !is_on_path(dir)).then(|| {
         format!(
             "{} is not on your PATH. Add it to run {} by name.",
@@ -554,7 +561,7 @@ fn path_note(target: &Target<'_>) -> Option<String> {
 /// Adds the steps to write the definition, register the service and start it.
 fn push_service_steps(steps: &mut Vec<Step>, target: &Target<'_>) -> Result<(), Error> {
     let manager = target.manager;
-    if let (Some(path), Some(contents)) = (&target.layout.definition, manager.definition(target)?) {
+    if let (Some(path), Some(contents)) = (&target.paths.definition, manager.definition(target)?) {
         let path = path.clone();
         steps.push(Step::WriteDefinition { path, contents });
     }
@@ -570,7 +577,7 @@ fn push_service_steps(steps: &mut Vec<Step>, target: &Target<'_>) -> Result<(), 
 
 /// Returns the action of an install over a daemon in `state`.
 fn install_action(state: RunState, target: &Target<'_>) -> Action {
-    if status::is_installed(state, Some(&target.layout)) {
+    if status::is_installed(state, Some(&target.paths)) {
         Action::Update
     } else {
         Action::Install
@@ -608,6 +615,12 @@ fn step_text(step: &Step, target: &Target<'_>) -> String {
         Step::RemoveDataDir { path } => {
             format!(
                 "Remove the data directory {} and everything in it",
+                path.display()
+            )
+        }
+        Step::RemoveConfigDir { path } => {
+            format!(
+                "Remove the config directory {} and everything in it",
                 path.display()
             )
         }
@@ -651,7 +664,9 @@ fn step_commands(
                 .map(|path| shell.remove_file(path))
                 .collect()
         }
-        Step::RemoveDataDir { path } => vec![shell.remove_dir_all(path)],
+        Step::RemoveDataDir { path } | Step::RemoveConfigDir { path } => {
+            vec![shell.remove_dir_all(path)]
+        }
     }
 }
 
@@ -682,8 +697,27 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
             files::remove_file(path)?;
             files::remove_file(&platform::previous_log(path))
         }
-        Step::RemoveDataDir { path } => files::remove_dir_all(path),
+        Step::RemoveDataDir { path } | Step::RemoveConfigDir { path } => {
+            files::remove_dir_all(path)
+        }
     }
+}
+
+/// Returns the note listing the data and config an uninstall keeps, if it keeps any.
+fn kept_note(data_dir: Option<&Path>, config_dir: Option<&Path>) -> Option<String> {
+    let remove = "Remove the directory yourself if you do not need it.";
+    let note = match (data_dir, config_dir) {
+        (Some(data), Some(config)) => format!(
+            "The data in {} and the config in {} are kept. Remove them yourself if you do not \
+             need them.",
+            data.display(),
+            config.display()
+        ),
+        (Some(dir), None) => format!("The data in {} is kept. {remove}", dir.display()),
+        (None, Some(dir)) => format!("The config in {} is kept. {remove}", dir.display()),
+        (None, None) => return None,
+    };
+    Some(note)
 }
 
 /// Returns whether only root or administrators can replace `binary`.
@@ -743,7 +777,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::status::Observation;
+    use crate::{Dirs, status::Observation};
 
     #[derive(Debug)]
     struct FakeManager(RunState);
@@ -795,10 +829,13 @@ mod tests {
         Target {
             daemon,
             scope: Scope::User,
-            layout: Layout {
+            paths: Paths {
                 binary: dir.join("bin").join("hello"),
                 definition: Some(dir.join("hello.service")),
-                data_dir: dir.join("data"),
+                dirs: Dirs {
+                    data: dir.join("data"),
+                    config: dir.join("config"),
+                },
                 log_file: None,
             },
             manager: Box::leak(Box::new(FakeManager(state))),
@@ -810,7 +847,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello").version("1.2.0");
         let target = setup_target(&daemon, dir.path(), RunState::Running);
-        let layout = target.layout.clone();
+        let paths = target.paths.clone();
 
         let plan = Plan::install(target).unwrap();
 
@@ -820,10 +857,10 @@ mod tests {
                 Step::Stop,
                 Step::CopyBinary {
                     from: env::current_exe().unwrap(),
-                    to: layout.binary,
+                    to: paths.binary,
                 },
                 Step::CreateDataDir {
-                    path: layout.data_dir.clone(),
+                    path: paths.dirs.data.clone(),
                 },
                 Step::WriteDefinition {
                     path: dir.path().join("hello.service"),
@@ -845,7 +882,7 @@ mod tests {
         let daemon = Daemon::new("hello").version("1.3.0");
         let recording = daemon.clone().start_record(true);
         let target = setup_target(&daemon, dir.path(), RunState::Running);
-        fs::create_dir(&target.layout.data_dir).unwrap();
+        fs::create_dir(&target.paths.dirs.data).unwrap();
         fs::write(target.record_file(), "version=1.2.0\n").unwrap();
 
         let plain = Plan::install(target).unwrap().to_string();
@@ -868,7 +905,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello").arg("run").start_record(true);
         let target = setup_target(&daemon, dir.path(), RunState::Stopped);
-        fs::create_dir(&target.layout.data_dir).unwrap();
+        fs::create_dir(&target.paths.dirs.data).unwrap();
         fs::write(target.record_file(), "arg=run\narg=--port\narg=2 2\n").unwrap();
 
         let plan = Plan::install(target).unwrap();
@@ -901,7 +938,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");
         let target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
-        let (binary, data_dir) = (target.layout.binary.clone(), target.layout.data_dir.clone());
+        let (binary, data_dir) = (target.paths.binary.clone(), target.paths.dirs.data.clone());
         let current = env::current_exe().unwrap();
 
         let plan = Plan::manual_install(target).unwrap();
@@ -922,7 +959,7 @@ mod tests {
                 Step::Start,
             ]
         );
-        assert_eq!(plan.layout().binary, binary);
+        assert_eq!(plan.paths().binary, binary);
         assert_eq!(plan.definition(), Some("definition"));
         assert_eq!(plan.action(), Action::Install);
     }
@@ -942,7 +979,7 @@ mod tests {
                 .iter()
                 .any(|step| matches!(step, Step::CopyBinary { .. }))
         );
-        assert_eq!(plan.layout().binary, env::current_exe().unwrap());
+        assert_eq!(plan.paths().binary, env::current_exe().unwrap());
         assert_eq!(plan.action(), Action::Update);
     }
 
@@ -952,7 +989,7 @@ mod tests {
         let daemon = Daemon::new("hello");
         let mut target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
         target.scope = Scope::System;
-        target.layout.binary = PathBuf::from("/usr/bin/n0-daemon-test-hello");
+        target.paths.binary = PathBuf::from("/usr/bin/n0-daemon-test-hello");
 
         let plan = Plan::manual_install(target).unwrap();
 
@@ -983,7 +1020,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello").version("1.2.0");
         let target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
-        let data_dir = target.layout.data_dir.to_string_lossy().into_owned();
+        let data_dir = target.paths.dirs.data.to_string_lossy().into_owned();
         let quoted = Shell::new(Scope::User).quote(&data_dir);
 
         let script = Plan::manual_install(target).unwrap().script();
@@ -1088,10 +1125,12 @@ mod tests {
         let daemon = Daemon::new("hello");
         let mut target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
         let log = dir.path().join("hello.log");
-        target.layout.log_file = Some(log.clone());
-        fs::create_dir(&target.layout.data_dir).unwrap();
+        target.paths.log_file = Some(log.clone());
+        fs::create_dir(&target.paths.dirs.data).unwrap();
+        fs::create_dir(&target.paths.dirs.config).unwrap();
         fs::write(&log, "line\n").unwrap();
-        let data_dir = target.layout.data_dir.clone();
+        let data_dir = target.paths.dirs.data.clone();
+        let config_dir = target.paths.dirs.config.clone();
 
         let plan = Plan::uninstall(target, true).unwrap();
         plan.apply_with(|_, _| {}).unwrap();
@@ -1103,10 +1142,14 @@ mod tests {
                 Step::RemoveDataDir {
                     path: data_dir.clone()
                 },
+                Step::RemoveConfigDir {
+                    path: config_dir.clone()
+                },
             ]
         );
         assert!(!log.exists());
         assert!(!data_dir.exists());
+        assert!(!config_dir.exists());
     }
 
     #[test]

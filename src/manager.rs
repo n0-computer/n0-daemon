@@ -172,7 +172,7 @@ pub(crate) trait ServiceManager: fmt::Debug {
         lines: Option<usize>,
         follow: bool,
     ) -> Result<(), Error> {
-        match &target.layout.log_file {
+        match &target.paths.log_file {
             Some(log) => platform::print_log_file(log, lines, follow),
             None => Ok(()),
         }
@@ -181,7 +181,7 @@ pub(crate) trait ServiceManager: fmt::Debug {
 
 /// Returns the path of the target's definition file if neither n0-daemon nor the app wrote it.
 pub(crate) fn unmarked_definition(target: &Target<'_>) -> Option<String> {
-    let path = target.layout.definition.as_ref()?;
+    let path = target.paths.definition.as_ref()?;
     let contents = std::fs::read_to_string(path).ok()?;
     (!target.daemon.is_own_definition(&contents)).then(|| path.display().to_string())
 }

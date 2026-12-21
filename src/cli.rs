@@ -53,7 +53,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<PathBuf>,
     },
-    /// Stop the service, and remove it and its binary. Its data is kept unless --purge is set.
+    /// Stop and remove the service and its binary. Its data and config stay unless --purge is set.
     #[non_exhaustive]
     Uninstall {
         /// The scope the command acts on.
@@ -62,7 +62,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Do not ask for confirmation.
         #[arg(short, long)]
         yes: bool,
-        /// Also remove the data directory and the log file.
+        /// Also remove the data and config directories, and the log file.
         #[arg(long)]
         purge: bool,
         /// Print the removal commands to run yourself, and change nothing.
@@ -235,7 +235,7 @@ impl<A: clap::Args> DaemonCommand<A> {
                 let scope = flags.resolve(daemon)?;
                 let plan = daemon.manual_install_plan(scope)?;
                 let args = std::env::args_os().skip(1);
-                let definition = definition_command(args, scope, &plan.layout().binary);
+                let definition = definition_command(args, scope, &plan.paths().binary);
                 print!("{}", plan.script_with(definition.as_deref()));
                 Ok(Outcome::SUCCESS)
             }
@@ -661,11 +661,11 @@ fn status_text(
     }
     // A path the service manager did not report is where n0-daemon puts the file, if it is there.
     let shown = |path: &Path| path.exists().then(|| path.display().to_string());
-    if let Some(layout) = &status.layout {
-        if let Some(binary) = shown(&layout.binary) {
+    if let Some(paths) = &status.paths {
+        if let Some(binary) = shown(&paths.binary) {
             line("Binary", &binary);
         }
-        let service = match &layout.definition {
+        let service = match &paths.definition {
             Some(definition) => shown(definition),
             None if cfg!(windows) && status.scope == Scope::System => {
                 Some(format!("Windows service {name}"))
@@ -678,10 +678,10 @@ fn status_text(
         if let Some(service) = service {
             line("Service", &service);
         }
-        if let Some(data) = shown(&layout.data_dir) {
+        if let Some(data) = shown(&paths.dirs.data) {
             line("Data", &data);
         }
-        if let Some(log) = &layout.log_file {
+        if let Some(log) = &paths.log_file {
             if let Some(log) = shown(log) {
                 line("Log", &log);
             }
@@ -713,6 +713,7 @@ fn is_color_enabled() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Dirs;
 
     #[test]
     fn definition_command_keeps_the_app_arguments() {
@@ -735,7 +736,7 @@ mod tests {
             None
         );
     }
-    use crate::Layout;
+    use crate::Paths;
 
     #[test]
     fn status_text_lists_what_systemctl_would() {
@@ -755,18 +756,24 @@ mod tests {
             since: Some("Fri 2026-12-18 10:00:00 CET".into()),
             version: Some("0.2.6".into()),
             args: Some(vec!["run".into()]),
-            layout: Some(Layout {
+            paths: Some(Paths {
                 binary: path("pigeons"),
                 definition: Some(path("pigeons.service")),
-                data_dir: path("data"),
+                dirs: Dirs {
+                    data: path("data"),
+                    config: path("config"),
+                },
                 log_file: Some(path("pigeons.log")),
             }),
         };
         let missing = Status {
-            layout: Some(Layout {
+            paths: Some(Paths {
                 binary: path("missing"),
                 definition: Some(path("missing.service")),
-                data_dir: path("missing-data"),
+                dirs: Dirs {
+                    data: path("missing-data"),
+                    config: path("missing-config"),
+                },
                 log_file: Some(path("missing.log")),
             }),
             ..status.clone()
