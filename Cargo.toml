@@ -23,7 +23,7 @@ tokio-util = { version = "0.7", features = ["rt"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", default-features = false, features = ["process"] }
+rustix = { version = "1", default-features = false, features = ["process", "stdio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = "1.7"

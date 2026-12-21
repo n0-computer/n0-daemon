@@ -2,7 +2,8 @@
 
 use std::{
     ffi::OsString,
-    io::IsTerminal as _,
+    fmt,
+    io::{self, IsTerminal as _, Write as _},
     path::{Path, PathBuf},
 };
 
@@ -426,17 +427,67 @@ fn run_plan(
     if !is_copy {
         ask(yes)?;
     }
+    #[cfg(unix)]
+    survive_hangup();
     let total = plan.steps().len();
-    plan.apply_with(|index, text| println!("[{}/{total}] {text}", index + 1))?;
+    plan.apply_with(|index, text| say(format_args!("[{}/{total}] {text}\n", index + 1)))?;
     hooks.after_apply(plan);
     let name = daemon.name();
     if plan.action() == Action::Uninstall {
-        println!("{name} is no longer installed as a {scope} service.");
+        say(format_args!(
+            "{name} is no longer installed as a {scope} service.\n"
+        ));
     } else {
-        println!("{name} is installed as a {scope} service.");
+        say(format_args!("{name} is installed as a {scope} service.\n"));
         print_status(daemon, &daemon.status(scope), hooks);
     }
     Ok(Outcome::SUCCESS)
+}
+
+/// Keeps the process running when its terminal goes away, and sends its output to `/dev/null`.
+///
+/// A plan run over ssh may stop the service carrying the session. The hangup
+/// would end the plan and leave the service stopped, and a write to the closed
+/// terminal would fail. The handler stays for the rest of the process.
+#[cfg(unix)]
+pub(crate) fn survive_hangup() {
+    static WATCHED: std::sync::Once = std::sync::Once::new();
+    WATCHED.call_once(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build();
+        let watched = runtime.and_then(|runtime| {
+            let hangup = {
+                let _context = runtime.enter();
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?
+            };
+            Ok((runtime, hangup))
+        });
+        let (runtime, mut hangup) = match watched {
+            Ok(watched) => watched,
+            Err(err) => {
+                tracing::warn!(%err, "cannot watch for the terminal going away");
+                return;
+            }
+        };
+        std::thread::spawn(move || {
+            runtime.block_on(hangup.recv());
+            if let Ok(null) = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .open("/dev/null")
+            {
+                rustix::stdio::dup2_stdin(&null).ok();
+                rustix::stdio::dup2_stdout(&null).ok();
+                rustix::stdio::dup2_stderr(&null).ok();
+            }
+        });
+    });
+}
+
+/// Prints `text`, and ignores a terminal that went away during the plan.
+fn say(text: fmt::Arguments<'_>) {
+    io::stdout().write_fmt(text).ok();
 }
 
 /// Starts, stops or restarts the service, in an elevated copy if it needs one.
@@ -611,10 +662,10 @@ fn print_statuses(daemon: &Daemon, flags: ScopeArgs, hooks: &impl Hooks) -> Outc
 /// Prints a status block, with the lines `hooks` add.
 fn print_status(daemon: &Daemon, status: &Status, hooks: &impl Hooks) {
     let lines = hooks.status_lines(status);
-    print!(
+    say(format_args!(
         "{}",
         status_text(daemon, status, is_color_enabled(), &lines)
-    );
+    ));
 }
 
 /// Returns a status block in the style of `systemctl status`.
