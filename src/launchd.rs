@@ -148,42 +148,35 @@ impl ServiceManager for Launchd {
 
 /// Returns the property list of `daemon` in `scope`.
 fn property_list(daemon: &Daemon, scope: Scope, layout: &Layout) -> Result<String, Error> {
-    let path = |path: &std::path::Path| Value::String(path.to_string_lossy().into_owned());
-    let mut values = Dictionary::new();
-    values.insert("Label".into(), daemon.launchd_label().into());
-    values.insert(
-        "ProgramArguments".into(),
-        Value::Array(
-            std::iter::once(path(&layout.binary))
-                .chain(daemon.args.iter().map(|arg| arg.clone().into()))
-                .collect(),
-        ),
-    );
-    let environment: Dictionary =
-        std::iter::once((SCOPE_ENV.to_string(), Value::from(scope.as_env_value())))
-            .chain(
-                daemon
-                    .env
-                    .iter()
-                    .map(|(k, v)| (k.clone(), Value::from(v.as_str()))),
-            )
-            .collect();
-    values.insert(
-        "EnvironmentVariables".into(),
-        Value::Dictionary(environment),
-    );
-    values.insert("WorkingDirectory".into(), path(&layout.data_dir));
-    values.insert("RunAtLoad".into(), true.into());
-    let keep_alive: Dictionary = [("SuccessfulExit".to_string(), Value::Boolean(false))]
-        .into_iter()
+    let path = |path: &Path| Value::String(path.to_string_lossy().into_owned());
+    let arguments = std::iter::once(path(&layout.binary))
+        .chain(daemon.args.iter().map(|arg| arg.clone().into()))
         .collect();
-    values.insert("KeepAlive".into(), Value::Dictionary(keep_alive));
-    values.insert("ThrottleInterval".into(), 10_u64.into());
-    values.insert("ExitTimeOut".into(), 30_u64.into());
-    if let Some(log) = &layout.log_file {
-        values.insert("StandardOutPath".into(), path(log));
-        values.insert("StandardErrorPath".into(), path(log));
-    }
+    let environment = std::iter::once((SCOPE_ENV, scope.as_env_value()))
+        .chain(daemon.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .map(|(key, value)| (key.to_string(), Value::from(value)))
+        .collect();
+    let keep_alive = Dictionary::from_iter([("SuccessfulExit".to_string(), Value::Boolean(false))]);
+    let log = layout.log_file.as_deref().map(path);
+    let values = [
+        ("Label", daemon.launchd_label().into()),
+        ("ProgramArguments", Value::Array(arguments)),
+        ("EnvironmentVariables", Value::Dictionary(environment)),
+        ("WorkingDirectory", path(&layout.data_dir)),
+        ("RunAtLoad", true.into()),
+        ("KeepAlive", Value::Dictionary(keep_alive)),
+        ("ThrottleInterval", 10_u64.into()),
+        ("ExitTimeOut", 30_u64.into()),
+    ]
+    .into_iter()
+    .chain(log.iter().flat_map(|log| {
+        [
+            ("StandardOutPath", log.clone()),
+            ("StandardErrorPath", log.clone()),
+        ]
+    }))
+    .map(|(key, value)| (key.to_string(), value));
+    let values: Dictionary = values.collect();
     let mut xml = Vec::new();
     Value::Dictionary(values)
         .to_writer_xml(&mut xml)
