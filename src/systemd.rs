@@ -355,8 +355,7 @@ fn unreachable_hint(
     }
     match runtime_dir {
         None => {
-            // SAFETY: getuid has no preconditions and cannot fail.
-            let uid = unsafe { libc::getuid() };
+            let uid = rustix::process::getuid().as_raw();
             Some(format!(
                 "cannot reach your systemd user instance, because XDG_RUNTIME_DIR is not set, as \
                  after su or sudo. Log in as yourself, or run: \

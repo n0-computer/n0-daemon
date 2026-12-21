@@ -192,8 +192,7 @@ fn domain(scope: Scope) -> String {
     match scope {
         Scope::System => "system".into(),
         Scope::User => {
-            // SAFETY: getuid has no preconditions and cannot fail.
-            let uid = unsafe { libc::getuid() };
+            let uid = rustix::process::getuid().as_raw();
             let gui = format!("gui/{uid}");
             if platform::run(Command::new("/bin/launchctl").args(["print", &gui])).is_ok() {
                 gui

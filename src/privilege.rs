@@ -48,8 +48,7 @@ pub(crate) fn check(scope: Scope) -> Result<(), Error> {
 #[cfg(unix)]
 #[must_use]
 pub fn is_elevated() -> bool {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    unsafe { libc::geteuid() == 0 }
+    rustix::process::geteuid().is_root()
 }
 
 /// Returns whether the process runs as root, or elevated on Windows.

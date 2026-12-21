@@ -59,6 +59,7 @@
 //! # fn main() {}
 //! ```
 #![warn(missing_docs)]
+#![cfg_attr(not(windows), forbid(unsafe_code))]
 #![deny(clippy::all)]
 #![warn(clippy::pedantic)]
 

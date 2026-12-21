@@ -337,9 +337,9 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "derive_more",
- "libc",
  "n0-error",
  "plist",
+ "rustix",
  "shell-escape",
  "tempfile",
  "tokio",
