@@ -101,8 +101,8 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
 /// Removes the installed binary and its directory.
 ///
 /// Windows cannot remove a running binary, and uninstalling usually runs the
-/// installed binary itself. Then a detached PowerShell removes it once this
-/// process exits. A daemon that just stopped may still hold its binary for a
+/// installed binary itself. Then a detached PowerShell removes it once no
+/// process runs it. A daemon that just stopped may still hold its binary for a
 /// moment, so the removal is retried.
 #[cfg(windows)]
 pub(crate) fn remove(path: &Path) -> Result<(), Error> {
@@ -126,16 +126,16 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
             Ok(())
         }
         Err(err) if is_running_binary => {
-            debug!(path = %path.display(), %err, "removing the binary after this process exits");
+            debug!(path = %path.display(), %err, "removing the binary once no process runs it");
             let quote = |path: &Path| crate::script::literal(&path.to_string_lossy());
             let rmdir = dir
                 .map(|dir| format!("; Remove-Item -LiteralPath {}", quote(dir)))
                 .unwrap_or_default();
+            // The command that asked for this elevated copy may run the binary too.
             let script = format!(
-                "Wait-Process -Id {} -Timeout 60 -ErrorAction SilentlyContinue; \
-                 Remove-Item -Force -LiteralPath {}{rmdir}",
-                std::process::id(),
-                quote(path)
+                "Get-Process | Where-Object Path -eq {binary} | Wait-Process -Timeout 60 \
+                 -ErrorAction SilentlyContinue; Remove-Item -Force -LiteralPath {binary}{rmdir}",
+                binary = quote(path)
             );
             let mut command = crate::windows::powershell(&script)?;
             command
