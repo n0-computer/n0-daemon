@@ -403,7 +403,7 @@ fn run_plan(
     if !is_copy {
         println!("{plan}");
         if !yes {
-            println!("Pass --manual to get the commands instead, and run them yourself.\n");
+            println!("Pass --manual to print the commands instead.\n");
         }
     }
     let scope = plan.scope();

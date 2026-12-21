@@ -216,9 +216,8 @@ impl Plan {
                     "root"
                 };
                 notes.push(format!(
-                    "The system service runs a copy of the binary, so that only {admins} can \
-                     change what it runs. Pass --binary with a path only {admins} can change to \
-                     run another binary."
+                    "The service runs a copy only {admins} can change. Pass --binary to run \
+                     another such binary."
                 ));
                 steps.push(Step::CopyBinary {
                     from,
@@ -520,7 +519,7 @@ fn step_text(step: &Step, target: &Target<'_>) -> String {
         ),
         Step::CreateDataDir { path } => format!("Create the data directory {}", path.display()),
         Step::WriteDefinition { path, .. } => format!(
-            "Write the service definition {} to run `{}`",
+            "Write {} to run `{}`",
             path.display(),
             target.command_text()
         ),
@@ -913,10 +912,7 @@ mod tests {
             script.starts_with("# This script installs hello 1.2.0 as a user service.\n"),
             "{script}"
         );
-        assert!(
-            script.contains("\n# 2. Write the service definition "),
-            "{script}"
-        );
+        assert!(script.contains("\n# 2. Write "), "{script}");
         assert!(
             script.contains("\n# 3. Register the service\nfake Register\n"),
             "{script}"
