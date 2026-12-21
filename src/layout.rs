@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 #[cfg(windows)]
-use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, FOLDERID_ProgramFiles};
+use windows_sys::Win32::UI::Shell::{
+    FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFiles,
+};
 
 use crate::{Daemon, Error, Scope};
 
@@ -37,13 +39,13 @@ impl Layout {
                 log_file: None,
             },
             Scope::User => Self {
-                binary: user_dir(dirs::executable_dir(), "executables")?.join(name),
+                binary: xdg_dir("XDG_BIN_HOME", ".local/bin")?.join(name),
                 definition: Some(
-                    user_dir(dirs::config_dir(), "config")?
+                    xdg_dir("XDG_CONFIG_HOME", ".config")?
                         .join("systemd/user")
                         .join(unit),
                 ),
-                data_dir: user_dir(dirs::data_dir(), "data")?.join(name),
+                data_dir: xdg_dir("XDG_DATA_HOME", ".local/share")?.join(name),
                 log_file: None,
             },
         };
@@ -64,11 +66,11 @@ impl Layout {
                 log_file: Some(PathBuf::from("/Library/Logs").join(log)),
             },
             Scope::User => {
-                let home = user_dir(dirs::home_dir(), "home")?;
+                let home = home_dir()?;
                 Self {
                     binary: home.join(".local/bin").join(name),
                     definition: Some(home.join("Library/LaunchAgents").join(plist)),
-                    data_dir: user_dir(dirs::data_dir(), "data")?.join(name),
+                    data_dir: home.join("Library/Application Support").join(name),
                     log_file: Some(home.join("Library/Logs").join(log)),
                 }
             }
@@ -87,7 +89,7 @@ impl Layout {
                 known_dir(&FOLDERID_ProgramData, "program data")?,
             ),
             Scope::User => {
-                let local = user_dir(dirs::data_local_dir(), "local app data")?;
+                let local = known_dir(&FOLDERID_LocalAppData, "local app data")?;
                 (local.join("Programs"), local)
             }
         };
@@ -107,11 +109,23 @@ impl Layout {
     }
 }
 
-/// Returns a directory of the current user, as the `dirs` crate found it.
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-fn user_dir(dir: Option<PathBuf>, what: &'static str) -> Result<PathBuf, Error> {
-    dir.filter(|dir| dir.is_absolute())
-        .ok_or_else(|| n0_error::e!(Error::NoDirectory { what }))
+/// Returns the home directory of the current user.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn home_dir() -> Result<PathBuf, Error> {
+    std::env::home_dir()
+        .filter(|dir| dir.is_absolute())
+        .ok_or_else(|| n0_error::e!(Error::NoDirectory { what: "home" }))
+}
+
+/// Returns the XDG base directory `var` names, or else `default` in the home directory.
+///
+/// The XDG specification ignores a relative path.
+#[cfg(target_os = "linux")]
+fn xdg_dir(var: &str, default: &str) -> Result<PathBuf, Error> {
+    match std::env::var_os(var).map(PathBuf::from) {
+        Some(dir) if dir.is_absolute() => Ok(dir),
+        _ => Ok(home_dir()?.join(default)),
+    }
 }
 
 /// Returns a system-wide Windows folder, such as `FOLDERID_ProgramData`.

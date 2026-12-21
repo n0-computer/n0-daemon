@@ -15,7 +15,6 @@ clap = ["dep:clap"]
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"], optional = true }
-dirs = "7"
 derive_more = { version = "2", features = ["display"] }
 n0-error = "1.0.3"
 shell-escape = "0.1.5"
