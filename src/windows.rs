@@ -39,27 +39,29 @@ use windows_service::{
 use windows_sys::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, ERROR_FILE_NOT_FOUND,
-            ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
-            ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NEVER_STARTED, ERROR_SERVICE_NOT_ACTIVE,
-            ERROR_SUCCESS, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
-            LocalFree, SetHandleInformation,
+            CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT,
+            ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING,
+            ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE,
+            ERROR_SERVICE_NEVER_STARTED, ERROR_SERVICE_NOT_ACTIVE, ERROR_SUCCESS,
+            GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LocalFree,
+            SetHandleInformation,
         },
         Security::{
             ACL,
             Authorization::{
-                EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS,
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, EXPLICIT_ACCESS_W,
+                GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT, SET_ACCESS,
                 SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN,
             },
-            CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid,
-            GetLengthSid, GetTokenInformation, IsWellKnownSid, LookupAccountNameW,
-            OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-            PSID, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser,
-            UNPROTECTED_DACL_SECURITY_INFORMATION, WELL_KNOWN_SID_TYPE,
-            WinBuiltinAdministratorsSid, WinBuiltinUsersSid, WinLocalSystemSid,
+            CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetLengthSid,
+            GetSidIdentifierAuthority, GetSidSubAuthority, GetSidSubAuthorityCount,
+            GetTokenInformation, IsWellKnownSid, LookupAccountNameW, OBJECT_INHERIT_ACE,
+            OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+            PSID, SECURITY_ATTRIBUTES, SECURITY_NT_AUTHORITY, SetFileSecurityW, TOKEN_QUERY,
+            TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
         },
         Storage::FileSystem::{
-            DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT, FILE_GENERIC_EXECUTE,
+            CreateDirectoryW, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_GENERIC_EXECUTE,
             FILE_GENERIC_READ, FILE_GENERIC_WRITE,
         },
         System::{
@@ -97,8 +99,13 @@ const UNREGISTER_TIMEOUT: Duration = Duration::from_secs(10);
 const SYSTEM_SID: &str = "S-1-5-18";
 /// The SID of the built-in Administrators group.
 const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
-/// The SID of the built-in Users group.
-const USERS_SID: &str = "S-1-5-32-545";
+/// The security descriptor of the system data directory, in SDDL.
+///
+/// Administrators own it. The system and administrators have full control, and
+/// users may read. `P` stops it inheriting what `%ProgramData%` grants.
+const DATA_DIR_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)";
+/// The first sub-authority of every service's security identifier, `S-1-5-80-...`.
+const SERVICE_ID_BASE_RID: u32 = 80;
 /// How long the service control manager waits before each restart after a failure.
 const RESTART_DELAYS: [Duration; 3] = [
     Duration::from_secs(5),
@@ -198,37 +205,28 @@ impl ServiceManager for WindowsService {
     ///
     /// Afterwards only administrators can change the directory. Every user may
     /// create folders and files in `%ProgramData%`. A directory another user
-    /// created first, or a directory that inherits that right, would let that
-    /// user change the service's data.
+    /// created first, or an entry they put into it, would let them change the
+    /// service's data.
     fn create_data_dir(&self, _target: &Target<'_>, path: &Path) -> Result<(), Error> {
-        if let Ok(metadata) = fs::symlink_metadata(path) {
-            let reason = if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                Some("it is a link")
-            } else if !is_owned_by_administrators(path)? {
-                Some("it belongs to a user who is not an administrator")
-            } else {
-                None
-            };
-            if let Some(reason) = reason {
-                return Err(e!(Error::InsecureDirectory {
-                    path: path.into(),
-                    reason
-                }));
-            }
+        if let Some(parent) = path.parent() {
+            files::create_dir(parent)?;
         }
-        files::create_dir(path)?;
-        visit_contents(path, &mut |_| Ok(()))?;
-        let system = well_known_sid(WinLocalSystemSid)?;
-        let administrators = well_known_sid(WinBuiltinAdministratorsSid)?;
-        let users = well_known_sid(WinBuiltinUsersSid)?;
-        let entries = [
-            access_entry(&system, FILE_ALL_ACCESS),
-            access_entry(&administrators, FILE_ALL_ACCESS),
-            access_entry(&users, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE),
-        ];
-        set_protected_dacl(path, &entries, false)?;
-        // A user who created an entry before would otherwise keep changing it as its owner.
-        visit_contents(path, &mut |entry| reset_security(entry, &administrators))
+        let descriptor = Descriptor::new(DATA_DIR_SDDL)?;
+        // A new directory has its final owner and access from the start, so no
+        // other user can create an entry in it first.
+        if descriptor.create_dir(path)? {
+            return Ok(());
+        }
+        let metadata = fs::symlink_metadata(path).map_err(files::io_error("read", path))?;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(e!(Error::InsecureDirectory {
+                path: path.into(),
+                reason: "it is a link"
+            }));
+        }
+        check_owner(path)?;
+        descriptor.set(path)?;
+        visit_contents(path, &mut check_owner)
     }
 
     fn create_data_dir_commands(
@@ -237,22 +235,22 @@ impl ServiceManager for WindowsService {
         path: &Path,
         shell: Shell,
     ) -> Vec<String> {
-        let dir = path.to_string_lossy();
-        // icacls takes a SID after a `*`, so localized account names do not matter.
-        let owner = format!("*{ADMINISTRATORS_SID}");
-        let grants = [
-            format!("*{SYSTEM_SID}:(OI)(CI)F"),
-            format!("*{ADMINISTRATORS_SID}:(OI)(CI)F"),
-            format!("*{USERS_SID}:(OI)(CI)RX"),
-        ];
+        let dir = shell.quote(&path.to_string_lossy());
+        let refusal = shell.quote(&format!(
+            "{} is a link, or belongs to a user who is not an administrator. Remove it first.",
+            path.display()
+        ));
         vec![
-            shell.make_dir(path),
-            shell.command("icacls.exe", [dir.as_ref(), "/setowner", owner.as_str()]),
-            shell.command(
-                "icacls.exe",
-                [dir.as_ref(), "/inheritance:r", "/grant:r"]
-                    .into_iter()
-                    .chain(grants.iter().map(String::as_str)),
+            "$acl = New-Object System.Security.AccessControl.DirectorySecurity".into(),
+            format!("$acl.SetSecurityDescriptorSddlForm('{DATA_DIR_SDDL}')"),
+            format!("$dir = [System.IO.Directory]::CreateDirectory({dir}, $acl)"),
+            "$owner = $dir.GetAccessControl('Owner').GetOwner(\
+             [System.Security.Principal.SecurityIdentifier]).Value"
+                .into(),
+            format!(
+                "if ($dir.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or $owner -notin \
+                 '{SYSTEM_SID}', '{ADMINISTRATORS_SID}') {{ throw {refusal} }} \
+                 else {{ Set-Acl -LiteralPath {dir} -AclObject $acl }}"
             ),
         ]
     }
@@ -730,34 +728,75 @@ fn visit_contents(
     Ok(())
 }
 
-/// Makes `owner` own `path`, and leaves it only the access it inherits from its directory.
-fn reset_security(path: &Path, owner: &[u8]) -> Result<(), Error> {
-    let path_wide = wide(path);
-    let action = "take over a file in the data directory";
-    // SAFETY: The owner outlives the call, and the empty ACL is freed once, after it.
-    unsafe {
-        let mut empty: *mut ACL = ptr::null_mut();
-        let status = SetEntriesInAclW(0, ptr::null(), ptr::null(), &raw mut empty);
-        if status != ERROR_SUCCESS {
-            return Err(os_error(action, status));
-        }
-        let status = SetNamedSecurityInfoW(
-            path_wide.as_ptr(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION
-                | DACL_SECURITY_INFORMATION
-                | UNPROTECTED_DACL_SECURITY_INFORMATION,
-            owner.as_ptr().cast_mut().cast(),
-            ptr::null_mut(),
-            empty,
-            ptr::null_mut(),
-        );
-        LocalFree(empty.cast());
-        if status != ERROR_SUCCESS {
-            return Err(os_error(action, status));
-        }
+/// Refuses `path` unless the Administrators group, the system, a service or this process's user owns it.
+fn check_owner(path: &Path) -> Result<(), Error> {
+    if has_trusted_owner(path)? {
+        return Ok(());
     }
-    Ok(())
+    Err(e!(Error::InsecureDirectory {
+        path: path.into(),
+        reason: "it belongs to a user who is not an administrator"
+    }))
+}
+
+/// A security descriptor Windows allocated, freed on drop.
+struct Descriptor(PSECURITY_DESCRIPTOR);
+
+impl Descriptor {
+    /// Parses `sddl`, the string form of a security descriptor.
+    fn new(sddl: &str) -> Result<Self, Error> {
+        let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        // SAFETY: The string is null-terminated, and Windows allocates the descriptor.
+        let parsed = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide(sddl).as_ptr(),
+                SDDL_REVISION_1,
+                &raw mut descriptor,
+                ptr::null_mut(),
+            )
+        };
+        if parsed == 0 {
+            return Err(last_error("parse a security descriptor"));
+        }
+        Ok(Self(descriptor))
+    }
+
+    /// Creates the directory `path` with this descriptor, or returns false if it exists.
+    fn create_dir(&self, path: &Path) -> Result<bool, Error> {
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: saturating_u32(mem::size_of::<SECURITY_ATTRIBUTES>()),
+            lpSecurityDescriptor: self.0,
+            bInheritHandle: 0,
+        };
+        // SAFETY: The path is null-terminated, and the attributes hold a valid descriptor.
+        if unsafe { CreateDirectoryW(wide(path).as_ptr(), &raw const attributes) } != 0 {
+            return Ok(true);
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(ERROR_ALREADY_EXISTS.cast_signed()) {
+            return Ok(false);
+        }
+        Err(files::io_error("create", path)(err))
+    }
+
+    /// Sets the owner and the access control list of `path` to this descriptor's.
+    fn set(&self, path: &Path) -> Result<(), Error> {
+        let parts = OWNER_SECURITY_INFORMATION
+            | DACL_SECURITY_INFORMATION
+            | PROTECTED_DACL_SECURITY_INFORMATION;
+        // SAFETY: The path is null-terminated, and the descriptor is valid.
+        if unsafe { SetFileSecurityW(wide(path).as_ptr(), parts, self.0) } == 0 {
+            return Err(last_error("set who may change the data directory"));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Descriptor {
+    fn drop(&mut self) {
+        // SAFETY: Windows allocated the descriptor, and only this frees it.
+        unsafe { LocalFree(self.0) };
+    }
 }
 
 /// Lets the account with security identifier `sid` read, write and delete in `path`.
@@ -766,7 +805,7 @@ fn grant_modify(path: &Path, sid: &[u8]) -> Result<(), Error> {
         sid,
         FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE,
     );
-    set_protected_dacl(path, &[entry], true)
+    add_to_dacl(path, &[entry])
 }
 
 /// Returns an access control entry giving `sid` the `permissions` in a directory tree.
@@ -782,14 +821,8 @@ fn access_entry(sid: &[u8], permissions: u32) -> EXPLICIT_ACCESS_W {
     access
 }
 
-/// Sets the access control list of `path` to `entries`, and stops it inheriting from its parent.
-///
-/// With `merge`, the entries are added to the current list.
-fn set_protected_dacl(
-    path: &Path,
-    entries: &[EXPLICIT_ACCESS_W],
-    merge: bool,
-) -> Result<(), Error> {
+/// Adds `entries` to the access control list of `path`, and stops it inheriting from its parent.
+fn add_to_dacl(path: &Path, entries: &[EXPLICIT_ACCESS_W]) -> Result<(), Error> {
     let path_wide = wide(path);
     let action = "set who may change the data directory";
     // SAFETY: The entries point into SIDs that outlive the calls. The security
@@ -797,20 +830,18 @@ fn set_protected_dacl(
     unsafe {
         let mut descriptor: *mut c_void = ptr::null_mut();
         let mut existing: *mut ACL = ptr::null_mut();
-        if merge {
-            let status = GetNamedSecurityInfoW(
-                path_wide.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                &raw mut existing,
-                ptr::null_mut(),
-                &raw mut descriptor,
-            );
-            if status != ERROR_SUCCESS {
-                return Err(os_error(action, status));
-            }
+        let status = GetNamedSecurityInfoW(
+            path_wide.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut existing,
+            ptr::null_mut(),
+            &raw mut descriptor,
+        );
+        if status != ERROR_SUCCESS {
+            return Err(os_error(action, status));
         }
         let mut updated: *mut ACL = ptr::null_mut();
         let status = SetEntriesInAclW(
@@ -841,8 +872,10 @@ fn set_protected_dacl(
     Ok(())
 }
 
-/// Returns whether the Administrators group, the system, or this process's user owns `path`.
-fn is_owned_by_administrators(path: &Path) -> Result<bool, Error> {
+/// Returns whether the Administrators group, the system, a service or this process's user owns `path`.
+///
+/// Another user cannot make a service own a file, so the service's own files count.
+fn has_trusted_owner(path: &Path) -> Result<bool, Error> {
     let path_wide = wide(path);
     let user = current_user_sid()?;
     // SAFETY: The owner points into the descriptor, and the descriptor is freed after its last use.
@@ -862,26 +895,16 @@ fn is_owned_by_administrators(path: &Path) -> Result<bool, Error> {
         if status != ERROR_SUCCESS {
             return Err(os_error("read the owner of the data directory", status));
         }
-        let is_trusted = IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+        let is_service = (*GetSidIdentifierAuthority(owner)).Value == SECURITY_NT_AUTHORITY.Value
+            && *GetSidSubAuthorityCount(owner) > 0
+            && *GetSidSubAuthority(owner, 0) == SERVICE_ID_BASE_RID;
+        let is_trusted = is_service
+            || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
             || IsWellKnownSid(owner, WinLocalSystemSid) != 0
             || EqualSid(owner, user.as_ptr().cast_mut().cast()) != 0;
         LocalFree(descriptor);
         Ok(is_trusted)
     }
-}
-
-/// Returns a well-known security identifier, such as the Administrators group's.
-fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> Result<Vec<u8>, Error> {
-    let mut sid = vec![0u8; SECURITY_MAX_SID_SIZE as usize];
-    let mut len = SECURITY_MAX_SID_SIZE;
-    // SAFETY: The buffer holds `len` bytes.
-    let created =
-        unsafe { CreateWellKnownSid(kind, ptr::null_mut(), sid.as_mut_ptr().cast(), &raw mut len) };
-    if created == 0 {
-        return Err(last_error("look up a built-in account"));
-    }
-    sid.truncate(len as usize);
-    Ok(sid)
 }
 
 /// Returns the security identifier of the user this process runs as.
