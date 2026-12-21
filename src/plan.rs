@@ -363,6 +363,14 @@ impl Plan {
     /// PowerShell on Windows. Comments name each step and the plan's notes.
     #[must_use]
     pub fn script(&self) -> String {
+        self.script_with(None)
+    }
+
+    /// Returns the steps as commands like [`Plan::script`], with `definition` writing the service definition.
+    ///
+    /// `definition` is a command line printing the definition. The script then
+    /// runs it, and holds no copy of the definition.
+    pub(crate) fn script_with(&self, definition: Option<&str>) -> String {
         let shell = Shell::new(self.scope);
         let target = self.target();
         let mut lines = vec![
@@ -380,7 +388,7 @@ impl Plan {
         let steps = self
             .steps
             .iter()
-            .map(|step| (step, step_commands(step, &target, shell)));
+            .map(|step| (step, step_commands(step, &target, shell, definition)));
         let steps = steps.filter(|(_, commands)| !commands.is_empty());
         for (number, (step, commands)) in steps.enumerate() {
             lines.push(String::new());
@@ -545,13 +553,23 @@ fn step_text(step: &Step, target: &Target<'_>) -> String {
 }
 
 /// Returns the commands of a step, for the user to run by hand.
-fn step_commands(step: &Step, target: &Target<'_>, shell: Shell) -> Vec<String> {
+///
+/// With `definition`, a command line printing the service definition writes it.
+fn step_commands(
+    step: &Step,
+    target: &Target<'_>,
+    shell: Shell,
+    definition: Option<&str>,
+) -> Vec<String> {
     let manager = target.manager;
     match step {
         Step::Stop => manager.step_commands(ServiceStep::Stop, target, shell),
         Step::CopyBinary { from, to } => shell.copy_binary(from, to),
         Step::CreateDataDir { path } => manager.create_data_dir_commands(target, path, shell),
-        Step::WriteDefinition { path, contents } => shell.write_file(path, contents),
+        Step::WriteDefinition { path, contents } => match definition {
+            Some(command) => shell.write_output(command, path),
+            None => shell.write_file(path, contents),
+        },
         Step::Register => manager.step_commands(ServiceStep::Register, target, shell),
         Step::AddFirewallRules => {
             manager.step_commands(ServiceStep::AddFirewallRules, target, shell)

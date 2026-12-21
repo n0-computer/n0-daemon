@@ -10,6 +10,7 @@ use n0_error::e;
 
 use crate::{
     Daemon, Error, Plan, RunState, Scope, Status, Step, confirm, elevate, plan::Action, privilege,
+    script::Shell,
 };
 
 /// A subcommand installing or controlling the daemon as a service.
@@ -228,8 +229,11 @@ impl<A: clap::Args> DaemonCommand<A> {
                 binary,
                 ..
             } => {
-                let plan = daemon.manual_install_plan(flags.resolve(daemon)?, binary.as_deref())?;
-                print!("{}", plan.script());
+                let scope = flags.resolve(daemon)?;
+                let plan = daemon.manual_install_plan(scope, binary.as_deref())?;
+                let args = std::env::args_os().skip(1);
+                let definition = definition_command(args, scope, &plan.layout().binary);
+                print!("{}", plan.script_with(definition.as_deref()));
                 Ok(Outcome::SUCCESS)
             }
             DaemonCommand::Install {
@@ -499,6 +503,39 @@ fn ask(yes: bool) -> Result<(), Error> {
     }
 }
 
+/// Returns the command line making `binary` print its definition, from the arguments of an install.
+///
+/// It keeps the arguments before `install`, such as the app's own subcommand,
+/// and the app's install arguments after it. It is `None` without an `install`
+/// argument, as when the app built the command itself.
+fn definition_command(
+    args: impl IntoIterator<Item = OsString>,
+    scope: Scope,
+    binary: &Path,
+) -> Option<String> {
+    let args: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let install = args.iter().position(|arg| arg == "install")?;
+    let mut line = vec![binary.to_string_lossy().into_owned()];
+    line.extend(args.iter().take(install).cloned());
+    line.extend(["definition".to_string(), format!("--{scope}")]);
+    // `binary` prints the definition for itself, so it needs no --binary.
+    let mut rest = args.iter().skip(install + 1);
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--binary" => drop(rest.next()),
+            "--manual" | "-y" | "--yes" | "--system" | "--user" => {}
+            _ if arg.starts_with("--binary=") => {}
+            _ => line.push(arg.clone()),
+        }
+    }
+    let shell = Shell::new(Scope::User);
+    let words: Vec<String> = line.iter().map(|word| shell.quote(word)).collect();
+    Some(words.join(" "))
+}
+
 /// Prints the service definition of `scope`, and on standard error the copy it needs.
 fn print_definition(
     daemon: &Daemon,
@@ -659,6 +696,28 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn definition_command_keeps_the_app_arguments() {
+        let args = |line: &str| line.split(' ').map(OsString::from).collect::<Vec<_>>();
+        let binary = Path::new("/opt/x");
+
+        let user = args("daemon install --manual --port 22 --binary /opt/x -y");
+        let system = args("--config c daemon install --manual --binary=/opt/x --user");
+
+        assert_eq!(
+            definition_command(user, Scope::User, binary).as_deref(),
+            Some("/opt/x daemon definition --user --port 22")
+        );
+        assert_eq!(
+            definition_command(system, Scope::System, binary).as_deref(),
+            Some("/opt/x --config c daemon definition --system")
+        );
+        assert_eq!(
+            definition_command(args("daemon run"), Scope::User, binary),
+            None
+        );
+    }
     use crate::Layout;
 
     #[test]
