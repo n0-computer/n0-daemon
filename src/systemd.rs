@@ -226,37 +226,27 @@ fn unit(daemon: &Daemon, scope: Scope, layout: &Layout) -> String {
         .map(|(key, value)| format!("Environment={}\n", quote(&format!("{key}={value}"), "%")))
         .collect::<Vec<_>>()
         .concat();
-    let (order, wanted_by) = match scope {
+    let working_directory = escape_specifiers(&layout.data_dir.to_string_lossy());
+    // StateDirectory= keeps the data directory writable under ProtectSystem=strict.
+    let (order, state_directory, sandbox, wanted_by) = match scope {
         Scope::System => {
-            let after: String = daemon
+            let after = daemon
                 .after
                 .iter()
                 .map(|name| {
-                    if name.contains('.') {
-                        format!("After={name}\n")
-                    } else {
-                        format!("After={name}.service\n")
-                    }
+                    let suffix = if name.contains('.') { "" } else { ".service" };
+                    format!("After={name}{suffix}\n")
                 })
                 .collect::<Vec<_>>()
                 .concat();
             (
                 format!("After=network-online.target\nWants=network-online.target\n{after}"),
+                format!("StateDirectory={}\n", daemon.name),
+                if daemon.sandbox { SANDBOX } else { "" },
                 "multi-user.target",
             )
         }
-        Scope::User => (String::new(), "default.target"),
-    };
-    let working_directory = escape_specifiers(&layout.data_dir.to_string_lossy());
-    let state_directory = match scope {
-        Scope::System => format!("StateDirectory={}\n", daemon.name),
-        Scope::User => String::new(),
-    };
-    // StateDirectory= keeps the data directory writable under ProtectSystem=strict.
-    let sandbox = if daemon.sandbox && scope == Scope::System {
-        SANDBOX
-    } else {
-        ""
+        Scope::User => (String::new(), String::new(), "", "default.target"),
     };
     format!(
         "[Unit]\n\
