@@ -1,6 +1,11 @@
 //! The description of a daemon and the scope it is installed in.
 
-use std::{future::Future, path::PathBuf};
+use std::{
+    future::Future,
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
 
 use n0_error::e;
 use tracing::debug;
@@ -15,6 +20,12 @@ use crate::{
 
 /// The environment variable that tells an installed daemon its scope.
 pub(crate) const SCOPE_ENV: &str = "N0_DAEMON_SCOPE";
+
+/// How long a service must keep running after a start for the start to count.
+const START_CHECK_TIME: Duration = Duration::from_secs(2);
+
+/// How often the start check asks the service manager for the state.
+const START_CHECK_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Whether a distribution package built this binary, as `N0_DAEMON_PACKAGED` says.
 pub(crate) const IS_PACKAGED: bool =
@@ -397,11 +408,13 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// With [`Error::NotInstalled`] if the service is not installed, and with
-    /// [`Error::NotPrivileged`] if this process lacks the rights for `scope`.
+    /// With [`Error::NotInstalled`] if the service is not installed, with
+    /// [`Error::NotPrivileged`] if this process lacks the rights for `scope`,
+    /// and with [`Error::EarlyExit`] if the service stops right after it starts.
     pub fn start(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
-        target.manager.start(&target)
+        target.manager.start(&target)?;
+        target.check_running()
     }
 
     /// Stops the installed service until it is started again or the machine restarts.
@@ -419,11 +432,13 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// With [`Error::NotInstalled`] if the service is not installed, and with
-    /// [`Error::NotPrivileged`] if this process lacks the rights for `scope`.
+    /// With [`Error::NotInstalled`] if the service is not installed, with
+    /// [`Error::NotPrivileged`] if this process lacks the rights for `scope`,
+    /// and with [`Error::EarlyExit`] if the service stops right after it starts.
     pub fn restart(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
-        target.manager.restart(&target)
+        target.manager.restart(&target)?;
+        target.check_running()
     }
 
     /// Asks the service manager about the service in `scope`.
@@ -622,6 +637,25 @@ pub(crate) struct Target<'a> {
 }
 
 impl Target<'_> {
+    /// Checks that the service keeps running for a moment after a start.
+    ///
+    /// A service manager counts a start once the process runs, so a crash at
+    /// startup would pass for a start.
+    pub(crate) fn check_running(&self) -> Result<(), Error> {
+        let started = Instant::now();
+        loop {
+            if let RunState::Failed | RunState::Stopped = self.manager.state(self) {
+                return Err(e!(Error::EarlyExit {
+                    name: self.daemon.name.clone()
+                }));
+            }
+            if started.elapsed() >= START_CHECK_TIME {
+                return Ok(());
+            }
+            thread::sleep(START_CHECK_INTERVAL);
+        }
+    }
+
     /// Returns the file holding the start record.
     pub(crate) fn record_file(&self) -> PathBuf {
         Record::path(self.daemon, &self.paths)

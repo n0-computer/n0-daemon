@@ -142,6 +142,12 @@ pub enum Error {
         /// What the command printed.
         output: String,
     },
+    /// The service stopped right after it started.
+    #[error("{name} stopped right after it started. Its log shows why.")]
+    EarlyExit {
+        /// The daemon's name.
+        name: String,
+    },
     /// The service did not reach a state in time.
     #[error("{name} did not {what} within {seconds}s")]
     Timeout {

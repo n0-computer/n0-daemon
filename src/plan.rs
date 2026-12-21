@@ -705,7 +705,10 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
         Step::AddFirewallRules => manager.add_firewall_rules(target),
         // A restart also replaces an old process that the plan could not stop,
         // because the manager did not report it.
-        Step::Start => manager.restart(target),
+        Step::Start => {
+            manager.restart(target)?;
+            target.check_running()
+        }
         Step::Unregister => manager.unregister(target),
         Step::RemoveFirewallRules => manager.remove_firewall_rules(target),
         Step::RemoveDefinition { path } => manager.remove_definition(target, path),
@@ -1206,5 +1209,16 @@ mod tests {
         );
 
         assert!(matches!(result, Err(Error::NotInstalled { .. })));
+    }
+
+    #[test]
+    fn start_step_fails_when_the_service_exits_right_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let target = setup_target(&daemon, dir.path(), RunState::Failed);
+
+        let result = run_step(&Step::Start, &target);
+
+        assert!(matches!(result, Err(Error::EarlyExit { .. })));
     }
 }
