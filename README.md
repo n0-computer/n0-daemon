@@ -7,16 +7,16 @@ Here the [hello example](examples/hello.rs) installs itself as a user service.
 Pass `--system` instead for a system service:
 
 ```sh
-$ ./hello daemon install --user
-This installs n0-daemon-hello 0.1.0 as a user service:
+$ ~/Downloads/hello daemon install --user
+This installs hello 0.1.0 as a user service:
 
-  1. Copy /home/me/hello to /home/me/.local/bin/n0-daemon-hello
-  2. Create the data directory /home/me/.local/share/n0-daemon-hello
-  3. Write /home/me/.config/systemd/user/n0-daemon-hello.service to run `/home/me/.local/bin/n0-daemon-hello run`
-  4. Enable n0-daemon-hello.service to start at login
-  5. Start n0-daemon-hello.service
+  1. Copy /home/me/Downloads/hello to /home/me/.local/bin/hello
+  2. Create the data directory /home/me/.local/share/hello
+  3. Write /home/me/.config/systemd/user/hello.service to run `/home/me/.local/bin/hello run`
+  4. Enable hello.service to start at login
+  5. Start hello.service
 
-Note: n0-daemon-hello runs while you are logged in. To run it from boot until shutdown, run: sudo loginctl enable-linger me
+Note: hello runs while you are logged in. To run it from boot until shutdown, run: sudo loginctl enable-linger me
 
 Pass --manual to print the commands instead.
 
@@ -26,27 +26,27 @@ Continue? [y/N]
 Or print the same steps as commands, and run them by hand:
 
 ```sh
-$ ./hello daemon install --manual --user
-# This script installs n0-daemon-hello 0.1.0 as a user service.
+$ ~/Downloads/hello daemon install --manual --user
+# This script installs hello 0.1.0 as a user service.
 # Nothing has run yet. Read the commands, then run them yourself.
 
-# 1. Copy /home/me/hello to /home/me/.local/bin/n0-daemon-hello
-install -D -m 0755 /home/me/hello /home/me/.local/bin/n0-daemon-hello
+# 1. Copy /home/me/Downloads/hello to /home/me/.local/bin/hello
+install -D -m 0755 /home/me/Downloads/hello /home/me/.local/bin/hello
 
-# 2. Create the data directory /home/me/.local/share/n0-daemon-hello
-mkdir -p /home/me/.local/share/n0-daemon-hello
+# 2. Create the data directory /home/me/.local/share/hello
+mkdir -p /home/me/.local/share/hello
 
-# 3. Write /home/me/.config/systemd/user/n0-daemon-hello.service to run `/home/me/.local/bin/n0-daemon-hello run`
-/home/me/.local/bin/n0-daemon-hello daemon definition --user | install -D -m 0644 /dev/stdin /home/me/.config/systemd/user/n0-daemon-hello.service
+# 3. Write /home/me/.config/systemd/user/hello.service to run `/home/me/.local/bin/hello run`
+/home/me/.local/bin/hello daemon definition --user | install -D -m 0644 /dev/stdin /home/me/.config/systemd/user/hello.service
 
-# 4. Enable n0-daemon-hello.service to start at login
+# 4. Enable hello.service to start at login
 systemctl --user daemon-reload
-systemctl --user enable n0-daemon-hello.service
+systemctl --user enable hello.service
 
-# 5. Start n0-daemon-hello.service
-systemctl --user restart n0-daemon-hello.service
+# 5. Start hello.service
+systemctl --user restart hello.service
 
-# Note: n0-daemon-hello runs while you are logged in. To run it from boot until shutdown, run: sudo loginctl enable-linger me
+# Note: hello runs while you are logged in. To run it from boot until shutdown, run: sudo loginctl enable-linger me
 ```
 
 ## Usage
@@ -58,8 +58,8 @@ run the service through `Daemon::serve`:
 use n0_daemon::{Daemon, DaemonCommand, DaemonCtx, Scope};
 
 fn daemon() -> Daemon {
-    Daemon::new("n0-daemon-hello")
-        .label("computer.n0.daemon-hello")
+    Daemon::new("hello")
+        .label("computer.n0.hello")
         .description("n0-daemon example that logs a line every ten seconds")
         .version(env!("CARGO_PKG_VERSION"))
         .start_record(true)
@@ -111,7 +111,7 @@ See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 
 `install` and `uninstall` show their plan and ask first, unless you pass `-y`.
 With `--manual`, they print the commands instead, and change nothing.
-`install --inplace` runs the binary where it is, instead of a copy.
+`install --inplace` runs the binary where it is, and copies nothing.
 
 Each command takes `--system` or `--user`. Without either, it uses the scope the
 daemon is installed in, or else the default scope. A command that lacks the
@@ -155,6 +155,24 @@ These `Daemon` options change what the service does:
 | user log | journal | `~/Library/Logs/<name>.log` | `%LOCALAPPDATA%\<name>\<name>.log` |
 
 The data directory is the service's working directory.
+
+## Packaging
+
+Most apps start with users who install them by hand, and a distribution
+packages them later. n0-daemon keeps the two apart:
+
+- `install` and `uninstall` refuse a service of the app's name that n0-daemon
+  did not write, such as a package's unit in `/usr/lib/systemd/system`. The
+  error points to the package manager.
+- A package builds the app with `N0_DAEMON_PACKAGED=1`. Its `install` then runs
+  the packaged binary where it is, so package updates reach the service.
+- A package can ship its own unit of the app's name, such as the output of
+  `definition --system --inplace` with the package's paths.
+- A user who installed by hand before the package came runs `uninstall` to hand
+  the service over. The data directory stays.
+- For a newer version than the package's, run the newer binary's `install
+  --override`. On systemd its unit in `/etc` shadows the package's unit. After
+  `uninstall`, `systemctl enable --now <name>` starts the package's unit again.
 
 ## Notes
 
