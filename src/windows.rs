@@ -470,10 +470,13 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
     let mut commands = if is_service_installed(name) {
         vec![
             format!(
-                "Get-CimInstance -ClassName Win32_Service -Filter \"Name='{name}'\" | \
-                 Invoke-CimMethod -MethodName Change -Arguments @{{ PathName = {image_path} }} \
-                 | Out-Null"
+                "$result = Get-CimInstance -ClassName Win32_Service -Filter \"Name='{name}'\" | \
+                 Invoke-CimMethod -MethodName Change -Arguments @{{ PathName = {image_path} }}"
             ),
+            // The method returns its failure, and throws none.
+            "if ($result.ReturnValue) { throw \"Changing the service failed with code \
+             $($result.ReturnValue).\" }"
+                .into(),
             format!("Set-Service -Name {quoted} -Description {description}"),
         ]
     } else {
