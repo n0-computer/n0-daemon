@@ -273,9 +273,7 @@ fn unit(daemon: &Daemon, scope: Scope, layout: &Layout, has_state_directory: boo
         .map(|(key, value)| format!("Environment={}\n", quote(&format!("{key}={value}"), "%")))
         .collect::<Vec<_>>()
         .concat();
-    // The `-` lets the service start without its data directory.
-    let working_directory = escape_specifiers(&layout.data_dir.to_string_lossy());
-    // StateDirectory= also keeps the data directory writable under ProtectSystem=strict.
+    // StateDirectory= keeps the data directory writable under ProtectSystem=strict.
     let state_directory = if has_state_directory {
         format!("StateDirectory={}\n", daemon.name)
     } else {
@@ -308,7 +306,6 @@ fn unit(daemon: &Daemon, scope: Scope, layout: &Layout, has_state_directory: boo
          Type=simple\n\
          ExecStart={exec}\n\
          {state_directory}\
-         WorkingDirectory=-{working_directory}\n\
          {environment}\
          Restart=on-failure\n\
          RestartSec=5s\n\
@@ -513,7 +510,6 @@ mod tests {
              Type=simple\n\
              ExecStart=/usr/local/bin/pigeons roost --relay-url \"https://r.example/?a=1&b=$$x\"\n\
              StateDirectory=pigeons\n\
-             WorkingDirectory=-/var/lib/pigeons\n\
              Environment=\"N0_DAEMON_SCOPE=system\"\n\
              Environment=\"RUST_LOG=info\"\n\
              Restart=on-failure\n\
@@ -562,10 +558,6 @@ mod tests {
         let unit = unit(&Daemon::new("pigeons"), Scope::User, &layout(), false);
 
         assert!(!unit.contains("StateDirectory"), "{unit}");
-        assert!(
-            unit.contains("WorkingDirectory=-/var/lib/pigeons\n"),
-            "{unit}"
-        );
     }
 
     #[test]

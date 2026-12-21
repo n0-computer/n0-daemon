@@ -134,10 +134,8 @@ impl ServiceManager for RunKey {
                     format!(" -ArgumentList {}", shell.quote(&args))
                 };
                 let binary = shell.quote(&layout.binary.to_string_lossy());
-                let data_dir = shell.quote(&layout.data_dir.to_string_lossy());
                 vec![format!(
-                    "Start-Process -WindowStyle Hidden -FilePath {binary} -WorkingDirectory \
-                     {data_dir}{arguments}"
+                    "Start-Process -WindowStyle Hidden -FilePath {binary}{arguments}"
                 )]
             }
             ServiceStep::Unregister => vec![format!(
@@ -180,7 +178,7 @@ impl ServiceManager for RunKey {
             Some(args) => command.raw_arg(args.trim_start()),
             None => command.args(&daemon.args),
         };
-        spawn_hidden(daemon, layout, command)?;
+        spawn_hidden(daemon, command)?;
         platform::wait_until(&daemon.name, "start", TIMEOUT, || {
             is_running(daemon, layout)
         })
@@ -247,13 +245,11 @@ impl ServiceManager for RunKey {
     }
 }
 
-/// Runs `command` with the daemon's environment, in its data directory, without a console window.
-fn spawn_hidden(daemon: &Daemon, layout: &Layout, mut command: Command) -> Result<(), Error> {
-    files::create_dir(&layout.data_dir)?;
+/// Runs `command` with the daemon's environment, without a console window.
+fn spawn_hidden(daemon: &Daemon, mut command: Command) -> Result<(), Error> {
     command
         .envs(daemon.env.iter().map(|(key, value)| (key, value)))
         .env(SCOPE_ENV, Scope::User.as_env_value())
-        .current_dir(&layout.data_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -270,13 +266,13 @@ fn spawn_hidden(daemon: &Daemon, layout: &Layout, mut command: Command) -> Resul
 /// Returns whether it started a copy, and this process should exit. A process
 /// that `start` spawned has the scope variable set, and one in a terminal
 /// shares the terminal's console, so both carry on.
-pub(crate) fn relaunch_hidden(daemon: &Daemon, layout: &Layout) -> Result<bool, Error> {
+pub(crate) fn relaunch_hidden(daemon: &Daemon) -> Result<bool, Error> {
     if std::env::var_os(SCOPE_ENV).is_some() || !owns_its_console() {
         return Ok(false);
     }
     let mut command = Command::new(platform::current_exe()?);
     command.args(std::env::args_os().skip(1));
-    spawn_hidden(daemon, layout, command)?;
+    spawn_hidden(daemon, command)?;
     Ok(true)
 }
 

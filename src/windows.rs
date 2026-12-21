@@ -1,7 +1,6 @@
 //! Windows services for the system scope, and dispatch to the user scope.
 
 use std::{
-    env,
     ffi::{OsStr, OsString},
     fs::{self, File},
     io, iter, mem,
@@ -122,7 +121,7 @@ type Job = Box<dyn FnOnce(CancellationToken) -> bool + Send>;
 
 /// The job [`service_main`] runs.
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
-/// The service's name, log file and data directory.
+/// The service's name and log file.
 static SERVICE: OnceLock<ServiceFiles> = OnceLock::new();
 /// Whether the service control manager has called [`service_main`].
 static DISPATCHED: AtomicBool = AtomicBool::new(false);
@@ -133,7 +132,6 @@ static STATUS: OnceLock<ServiceStatusHandle> = OnceLock::new();
 struct ServiceFiles {
     name: String,
     log: Option<PathBuf>,
-    data_dir: Option<PathBuf>,
 }
 
 /// The service control manager, running the system service as a virtual account.
@@ -1130,8 +1128,7 @@ where
     SERVICE
         .set(ServiceFiles {
             name: daemon.name.clone(),
-            log: layout.as_ref().and_then(|layout| layout.log_file.clone()),
-            data_dir: layout.map(|layout| layout.data_dir),
+            log: layout.and_then(|layout| layout.log_file),
         })
         .ok();
 
@@ -1170,7 +1167,7 @@ async fn run_outside_service_manager(daemon: &Daemon, job: Job) -> Result<(), Er
     let _instance = match serve::current_scope(daemon) {
         Some(Scope::User) => {
             let layout = daemon.layout(Scope::User)?;
-            if windows_user::relaunch_hidden(daemon, &layout)? {
+            if windows_user::relaunch_hidden(daemon)? {
                 std::process::exit(0);
             }
             Some(windows_user::Instance::hold(
@@ -1202,11 +1199,6 @@ fn service_main(_arguments: Vec<OsString>) {
         && let Err(err) = redirect_output(log)
     {
         warn!(log = %log.display(), %err, "cannot send the output to the log");
-    }
-    if let Some(dir) = &service.data_dir
-        && let Err(err) = env::set_current_dir(dir)
-    {
-        warn!(dir = %dir.display(), %err, "cannot change to the data directory");
     }
     if let Err(err) = run_service(&service.name, job) {
         error!(%err, "the service failed");

@@ -191,7 +191,6 @@ fn property_list(daemon: &Daemon, scope: Scope, layout: &Layout) -> Result<Strin
         ("Label", daemon.launchd_label().into()),
         ("ProgramArguments", Value::Array(arguments)),
         ("EnvironmentVariables", Value::Dictionary(environment)),
-        ("WorkingDirectory", path(&layout.data_dir)),
         ("RunAtLoad", true.into()),
         ("KeepAlive", Value::Dictionary(keep_alive)),
         ("ThrottleInterval", 10_u64.into()),

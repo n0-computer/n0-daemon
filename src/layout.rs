@@ -19,7 +19,7 @@ pub struct Layout {
     ///
     /// `None` on Windows, where the service lives in the registry.
     pub definition: Option<PathBuf>,
-    /// The directory for the service's data, and its working directory.
+    /// The directory for the service's data.
     pub data_dir: PathBuf,
     /// The file the service logs to, or `None` where it logs to the systemd journal.
     pub log_file: Option<PathBuf>,

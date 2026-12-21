@@ -151,9 +151,8 @@ These `Daemon` options change what the service does:
 | user data | `$XDG_STATE_HOME/<name>` or `~/.local/state/<name>` | `~/Library/Application Support/<name>` | `%LOCALAPPDATA%\<name>` |
 | user log | journal | `~/Library/Logs/<name>.log` | `%LOCALAPPDATA%\<name>\<name>.log` |
 
-The data directory is the service's working directory. On Linux, systemd
-creates it when the service starts. Before systemd 254, a user install creates
-it.
+On Linux, systemd creates the data directory when the service starts. Before
+systemd 254, a user install creates it.
 
 ## Packaging
 
