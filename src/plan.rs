@@ -140,21 +140,7 @@ impl Plan {
                 path: target.layout.data_dir.clone(),
             });
         }
-        if let (Some(path), Some(contents)) =
-            (&target.layout.definition, manager.definition(&target)?)
-        {
-            steps.push(Step::WriteDefinition {
-                path: path.clone(),
-                contents,
-            });
-        }
-        if manager.has_register_step() {
-            steps.push(Step::Register);
-        }
-        if manager.has_firewall_rules(&target) {
-            steps.push(Step::AddFirewallRules);
-        }
-        steps.push(Step::Start);
+        push_service_steps(&mut steps, &target)?;
 
         let mut notes = manager.install_notes(&target);
         if let Some(installed) = target.record()
@@ -175,11 +161,7 @@ impl Plan {
                 daemon.name
             ));
         }
-        let action = if status::is_installed(state, Some(&target.layout)) {
-            Action::Update
-        } else {
-            Action::Install
-        };
+        let action = install_action(state, &target);
         Ok(Self::new(target, action, steps, notes))
     }
 
@@ -256,27 +238,9 @@ impl Plan {
                 path: target.layout.data_dir.clone(),
             });
         }
-        if let (Some(path), Some(contents)) =
-            (&target.layout.definition, manager.definition(&target)?)
-        {
-            steps.push(Step::WriteDefinition {
-                path: path.clone(),
-                contents,
-            });
-        }
-        if manager.has_register_step() {
-            steps.push(Step::Register);
-        }
-        if manager.has_firewall_rules(&target) {
-            steps.push(Step::AddFirewallRules);
-        }
-        steps.push(Step::Start);
+        push_service_steps(&mut steps, &target)?;
         notes.extend(manager.install_notes(&target));
-        let action = if status::is_installed(state, Some(&target.layout)) {
-            Action::Update
-        } else {
-            Action::Install
-        };
+        let action = install_action(state, &target);
         Ok(Self::new(target, action, steps, notes))
     }
 
@@ -520,6 +484,32 @@ impl Plan {
             .chain(steps)
             .chain(notes)
             .collect()
+    }
+}
+
+/// Adds the install steps that write the definition, register the service and start it.
+fn push_service_steps(steps: &mut Vec<Step>, target: &Target<'_>) -> Result<(), Error> {
+    let manager = target.manager;
+    if let (Some(path), Some(contents)) = (&target.layout.definition, manager.definition(target)?) {
+        let path = path.clone();
+        steps.push(Step::WriteDefinition { path, contents });
+    }
+    if manager.has_register_step() {
+        steps.push(Step::Register);
+    }
+    if manager.has_firewall_rules(target) {
+        steps.push(Step::AddFirewallRules);
+    }
+    steps.push(Step::Start);
+    Ok(())
+}
+
+/// Returns the action of an install over a daemon in `state`.
+fn install_action(state: RunState, target: &Target<'_>) -> Action {
+    if status::is_installed(state, Some(&target.layout)) {
+        Action::Update
+    } else {
+        Action::Install
     }
 }
 
