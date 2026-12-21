@@ -59,28 +59,29 @@ match command {
 `status`, `logs` and `definition`, each with `--system` or `--user`. Without
 either flag, a command uses the scope the daemon is installed in, or the
 default scope if it is installed in neither. With both installed, the commands
-other than `status` ask for a flag. `status` shows every installed scope in the
-style of `systemctl status`. Like `systemctl status`, it exits with 3 when the
-service does not run, and with 4 when it is not installed. `uninstall --purge`
-also removes the data directory and the log file, and `logs --lines N` prints
-only the last lines.
+other than `status` ask for a flag.
 
-A command that changes the system service from a process without the rights
-for it shows its plan and asks. Then it runs again through sudo, or elevated
-after a Windows UAC prompt. The elevated copy runs without a window on
-Windows, and its output appears in the original terminal.
+`status` shows every installed scope in the style of `systemctl status`, and
+exits like it: with 3 when the service does not run, and with 4 when it is not
+installed. `uninstall --purge` also removes the data directory and the log
+file, and `logs --lines N` prints only the last lines.
+
+`install` prints its plan and asks before it changes anything. Running it from
+a newer binary updates the installed daemon: it stops the service, replaces
+the binary and the definition, and starts it again.
+
+A command that changes the system service without the rights for it shows its
+plan first, and then asks. It runs again through sudo, or elevated after a
+Windows UAC prompt. On Windows the elevated copy runs without a window, and its
+output appears in the original terminal.
 
 An app with its own install arguments, such as a port, uses
 `DaemonCommand<MyArgs>` and reads them with `install_args`. `run_with` takes
 `Hooks` to add lines to the status block and to run after a plan is applied.
+
 Without the `clap` feature, call `Daemon::install_plan`, `Plan::apply`,
 `Daemon::start` and the others directly. For an install by hand, call
 `Daemon::manual_install_plan` and `Plan::script`.
-
-`install` prints its plan and asks before it changes anything. It shows the
-plan before it checks for rights, so an app can show it, then ask for them.
-Running it from a newer binary updates the installed daemon: it stops the
-service, replaces the binary and the definition, and starts it again.
 
 With `Daemon::start_record(true)`, `serve` records the version and the
 arguments in `<data>/<name>.record` each time the service starts, also after
@@ -110,6 +111,7 @@ $ pigeons daemon install --manual --user
 mkdir -p /home/me/.local/share/pigeons
 
 # 2. Write the service definition /home/me/.config/systemd/user/pigeons.service to run `/home/me/.cargo/bin/pigeons roost --ssh-port 22`
+mkdir -p /home/me/.config/systemd/user
 cat > /home/me/.config/systemd/user/pigeons.service <<'EOF'
 [Unit]
 Description=carrier pigeons for your SSH connections
@@ -147,10 +149,12 @@ systemctl --user enable --now pigeons.service
 On Linux without systemd, such as Alpine or most containers, every command
 that changes or controls the service fails before it changes anything. The
 error says to run the binary with the service manager in use.
-A user service also needs the user's systemd instance, and a shell from `su` or
-`sudo` cannot reach it. NixOS declares its system services in its
-configuration, so a system install fails there too, and `install --manual`
-prints the unit for it. `Daemon::check_reachable` lets an app check first.
+`Daemon::check_reachable` lets an app check first.
+
+A user service also needs the user's systemd instance, and a shell from `su`
+or `sudo` cannot reach it. NixOS declares its system services in its
+configuration, so a system install fails there too. `definition` prints the
+unit for it.
 
 ## What goes where
 
