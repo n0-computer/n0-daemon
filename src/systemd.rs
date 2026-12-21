@@ -220,9 +220,10 @@ fn unit(daemon: &Daemon, scope: Scope, layout: &Layout) -> String {
         .map(|word| exec_word(&word))
         .collect::<Vec<_>>()
         .join(" ");
-    let environment: String = std::iter::once((SCOPE_ENV, scope.as_env_value()))
+    let environment = std::iter::once((SCOPE_ENV, scope.as_env_value()))
         .chain(daemon.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .map(|(key, value)| format!("Environment={}\n", environment_assignment(key, value)))
+        // systemd expands `%` in an assignment, but not `$`.
+        .map(|(key, value)| format!("Environment={}\n", quote(&format!("{key}={value}"), "%")))
         .collect::<Vec<_>>()
         .concat();
     let (order, wanted_by) = match scope {
@@ -289,11 +290,16 @@ fn exec_word(word: &str) -> String {
     if is_plain {
         return word.to_string();
     }
+    quote(word, "%$")
+}
+
+/// Quotes `text` for a systemd setting, and doubles the characters in `doubled`.
+fn quote(text: &str, doubled: &str) -> String {
     let mut quoted = String::from("\"");
-    for c in word.chars() {
+    for c in text.chars() {
         match c {
             '\\' | '"' => quoted.extend(['\\', c]),
-            '%' | '$' => quoted.extend([c, c]),
+            c if doubled.contains(c) => quoted.extend([c, c]),
             _ => quoted.push(c),
         }
     }
@@ -304,20 +310,6 @@ fn exec_word(word: &str) -> String {
 /// Escapes the `%` specifiers in the value of a systemd setting.
 fn escape_specifiers(value: &str) -> String {
     value.replace('%', "%%")
-}
-
-/// Quotes a `KEY=value` assignment for `Environment=`, where systemd expands `%` but not `$`.
-fn environment_assignment(key: &str, value: &str) -> String {
-    let mut quoted = String::from("\"");
-    for c in format!("{key}={value}").chars() {
-        match c {
-            '\\' | '"' => quoted.extend(['\\', c]),
-            '%' => quoted.push_str("%%"),
-            _ => quoted.push(c),
-        }
-    }
-    quoted.push('"');
-    quoted
 }
 
 /// Returns the name of the unit.
@@ -595,16 +587,12 @@ mod tests {
     }
 
     #[test]
-    fn exec_word_leaves_plain_words_alone() {
+    fn exec_word_quotes_only_what_needs_it() {
         assert_eq!(
             exec_word("/usr/local/bin/pigeons"),
             "/usr/local/bin/pigeons"
         );
         assert_eq!(exec_word("--ssh-port=22"), "--ssh-port=22");
-    }
-
-    #[test]
-    fn exec_word_escapes_quotes_specifiers_and_variables() {
         assert_eq!(exec_word(""), r#""""#);
         assert_eq!(exec_word("a b"), r#""a b""#);
         assert_eq!(exec_word(r#"say "hi"\"#), r#""say \"hi\"\\""#);
