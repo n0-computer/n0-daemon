@@ -54,6 +54,11 @@ pub(crate) trait ServiceManager: fmt::Debug {
         true
     }
 
+    /// Returns whether an update stops the service right before it starts it again.
+    fn has_stop_before_start(&self) -> bool {
+        false
+    }
+
     /// Returns whether a plan done by hand stops an installed service before it replaces it.
     fn has_stop_before_update(&self) -> bool {
         true

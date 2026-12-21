@@ -39,6 +39,11 @@ impl ServiceManager for Launchd {
         false
     }
 
+    // launchd keeps the old definition of a loaded job, even a stopped one.
+    fn has_stop_before_start(&self) -> bool {
+        true
+    }
+
     // `brew services` runs a job of its own label next to n0-daemon's.
     fn install_notes(&self, target: &Target<'_>) -> Vec<String> {
         let name = &target.daemon.name;

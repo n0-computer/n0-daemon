@@ -8,10 +8,11 @@ use std::{
         ffi::{OsStrExt as _, OsStringExt as _},
         fs::MetadataExt as _,
         io::{AsRawHandle as _, FromRawHandle as _, IntoRawHandle as _, OwnedHandle},
+        process::CommandExt as _,
     },
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
     ptr,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
@@ -38,11 +39,12 @@ use windows_service::{
 use windows_sys::{
     Win32::{
         Foundation::{
-            ERROR_ALREADY_EXISTS, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, ERROR_FILE_NOT_FOUND,
-            ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
-            ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NEVER_STARTED, ERROR_SERVICE_NOT_ACTIVE,
-            ERROR_SUCCESS, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
-            LocalFree, SetHandleInformation,
+            ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT,
+            ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING,
+            ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE,
+            ERROR_SERVICE_NEVER_STARTED, ERROR_SERVICE_NOT_ACTIVE, ERROR_SUCCESS,
+            GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LocalFree,
+            SetHandleInformation,
         },
         Security::{
             ACL,
@@ -71,7 +73,9 @@ use windows_sys::{
             Registry::{HKEY_LOCAL_MACHINE, REG_MULTI_SZ, RegDeleteKeyValueW, RegSetKeyValueW},
             Services::{ChangeServiceConfigW, SERVICE_NO_CHANGE},
             SystemInformation::GetSystemDirectoryW,
-            Threading::{GetCurrentProcess, OpenProcessToken},
+            Threading::{
+                CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken,
+            },
         },
         UI::Shell::SHGetKnownFolderPath,
     },
@@ -84,7 +88,7 @@ use crate::{
     files, firewall,
     manager::{ServiceManager, ServiceStep},
     platform,
-    script::Shell,
+    script::{self, Shell},
     serve,
     status::Observation,
     windows_user,
@@ -92,6 +96,8 @@ use crate::{
 
 /// How long a stop may take before it counts as failed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a start may take before it counts as failed.
+const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the service control manager may take to remove a service.
 const UNREGISTER_TIMEOUT: Duration = Duration::from_secs(10);
 /// The SID of the local system account.
@@ -370,9 +376,34 @@ impl ServiceManager for WindowsService {
         })
     }
 
+    // An SSH session ends every process in its job when it closes, and the service may
+    // carry the session. PowerShell restarts the service from outside the job.
     fn restart(&self, target: &Target<'_>) -> Result<(), Error> {
-        self.stop(target)?;
-        self.start(target)
+        let name = &target.daemon.name;
+        let script = format!(
+            "Restart-Service -Name {} -ErrorAction Stop",
+            script::literal(name)
+        );
+        let mut command = powershell(&script)?;
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = spawn_outside_job(&mut command, CREATE_NO_WINDOW).map_err(
+            platform::spawn_error(format!("powershell.exe -Command {script}")),
+        )?;
+        let mut exit = None;
+        platform::wait_until(name, "restart", STOP_TIMEOUT + START_TIMEOUT, || {
+            exit = child.try_wait().ok().flatten();
+            exit.is_some()
+        })?;
+        match exit {
+            Some(status) if status.success() => Ok(()),
+            status => Err(e!(Error::Command {
+                command: format!("Restart-Service -Name {name}"),
+                output: status.map_or_else(String::new, |status| status.to_string()),
+            })),
+        }
     }
 
     fn observe(&self, target: &Target<'_>) -> Observation {
@@ -978,6 +1009,21 @@ pub(crate) fn powershell(script: &str) -> Result<Command, Error> {
         script,
     ]);
     Ok(command)
+}
+
+/// Spawns `command` with creation `flags`, outside this process's job if the job allows it.
+///
+/// An SSH session ends every process in its job when it closes.
+pub(crate) fn spawn_outside_job(command: &mut Command, flags: u32) -> io::Result<Child> {
+    command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
+    match spawn_detached(command) {
+        // A job that does not allow breaking away refuses the flag.
+        Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED.cast_signed()) => {
+            command.creation_flags(flags);
+            spawn_detached(command)
+        }
+        spawned => spawned,
+    }
 }
 
 /// Spawns `command` without passing it this process's standard handles.

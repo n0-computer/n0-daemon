@@ -141,10 +141,6 @@ impl Plan {
         target.paths.binary.clone_from(&binary);
         let state = manager.state(&target);
         let mut steps = Vec::new();
-        // launchd keeps the old definition of a loaded job, even a stopped one.
-        if state.is_known_installed() {
-            steps.push(Step::Stop);
-        }
         if let Some(from) = source {
             steps.push(Step::CopyBinary { from, to: binary });
         }
@@ -155,7 +151,9 @@ impl Plan {
                 path: target.paths.dirs.data.clone(),
             });
         }
-        push_service_steps(&mut steps, &target)?;
+        // The service runs until the restart, which may carry the session the plan runs in.
+        let has_stop = manager.has_stop_before_start() && state.is_known_installed();
+        push_service_steps(&mut steps, &target, has_stop)?;
 
         let mut notes = manager.install_notes(&target);
         if let Some(installed) = target.record()
@@ -193,7 +191,7 @@ impl Plan {
                 path: target.paths.dirs.data.clone(),
             });
         }
-        push_service_steps(&mut steps, &target)?;
+        push_service_steps(&mut steps, &target, false)?;
         let mut notes = manager.install_notes(&target);
         notes.extend(path_note(&target));
         let action = install_action(state, &target);
@@ -571,7 +569,13 @@ fn path_note(target: &Target<'_>) -> Option<String> {
 }
 
 /// Adds the steps to write the definition, register the service and start it.
-fn push_service_steps(steps: &mut Vec<Step>, target: &Target<'_>) -> Result<(), Error> {
+///
+/// With `has_stop`, the service stops right before the start.
+fn push_service_steps(
+    steps: &mut Vec<Step>,
+    target: &Target<'_>,
+    has_stop: bool,
+) -> Result<(), Error> {
     let manager = target.manager;
     if let (Some(path), Some(contents)) = (&target.paths.definition, manager.definition(target)?) {
         let path = path.clone();
@@ -582,6 +586,9 @@ fn push_service_steps(steps: &mut Vec<Step>, target: &Target<'_>) -> Result<(), 
     }
     if manager.has_firewall_rules(target) {
         steps.push(Step::AddFirewallRules);
+    }
+    if has_stop {
+        steps.push(Step::Stop);
     }
     steps.push(Step::Start);
     Ok(())
@@ -865,7 +872,7 @@ mod tests {
     }
 
     #[test]
-    fn install_over_a_running_service_stops_it_first() {
+    fn install_over_a_running_service_restarts_it_last() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello").version("1.2.0");
         let target = setup_target(&daemon, dir.path(), RunState::Running);
@@ -876,7 +883,6 @@ mod tests {
         assert_eq!(
             plan.steps(),
             [
-                Step::Stop,
                 Step::CopyBinary {
                     from: env::current_exe().unwrap(),
                     to: paths.binary,

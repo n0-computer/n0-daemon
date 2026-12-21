@@ -13,14 +13,14 @@ use n0_error::e;
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 use tracing::warn;
 use windows_sys::Win32::{
-    Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
     System::{
         Console::GetConsoleProcessList,
         Registry::{
             HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
             RegSetKeyValueW,
         },
-        Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW},
+        Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW},
     },
 };
 
@@ -261,26 +261,17 @@ fn spawn_hidden(daemon: &Daemon, paths: &Paths, mut command: Command) -> Result<
         }
         None => (Stdio::null(), Stdio::null()),
     };
-    let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
-    // An SSH session ends every process in its job when it closes.
     command
         .envs(daemon.env.iter().map(|(key, value)| (key, value)))
         .env(SCOPE_ENV, Scope::User.as_env_value())
         .stdin(Stdio::null())
         .stdout(stdout)
-        .stderr(stderr)
-        .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
-    let spawned = match windows::spawn_detached(&mut command) {
-        // A job that does not allow breaking away refuses the flag.
-        Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED.cast_signed()) => {
-            command.creation_flags(flags);
-            windows::spawn_detached(&mut command)
-        }
-        spawned => spawned,
-    };
-    spawned.map(drop).map_err(platform::spawn_error(
-        command.get_program().to_string_lossy(),
-    ))
+        .stderr(stderr);
+    windows::spawn_outside_job(&mut command, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .map(drop)
+        .map_err(platform::spawn_error(
+            command.get_program().to_string_lossy(),
+        ))
 }
 
 /// Starts a hidden copy of the daemon if Windows opened a console window for this process.
