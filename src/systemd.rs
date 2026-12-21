@@ -379,14 +379,13 @@ fn parse_show(stdout: &str) -> Observation {
         (Some(_), Some(_)) => RunState::Stopped,
         _ => RunState::Unknown,
     };
-    let installed = !matches!(state, RunState::NotInstalled | RunState::Unknown);
     Observation {
         state,
         pid: property("MainPID")
             .and_then(|pid| pid.parse().ok())
             .filter(|&pid| pid != 0),
         since: property("StateChangeTimestamp")
-            .filter(|_| installed)
+            .filter(|_| state.is_known_installed())
             .map(str::to_string),
     }
 }

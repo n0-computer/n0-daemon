@@ -65,13 +65,11 @@ impl Status {
 
 /// Returns whether a daemon in `state` with files in `layout` counts as installed.
 pub(crate) fn is_installed(state: RunState, layout: Option<&Layout>) -> bool {
-    match state {
-        RunState::NotInstalled => false,
-        RunState::Unknown => layout.is_some_and(|layout| {
-            layout.binary.exists() || layout.definition.as_ref().is_some_and(|d| d.exists())
-        }),
-        RunState::Running | RunState::Stopped | RunState::Failed => true,
-    }
+    state.is_known_installed()
+        || (state == RunState::Unknown
+            && layout.is_some_and(|layout| {
+                layout.binary.exists() || layout.definition.as_ref().is_some_and(|d| d.exists())
+            }))
 }
 
 /// What a backend learns from the service manager.
