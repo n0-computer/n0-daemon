@@ -27,9 +27,9 @@ use windows_service::{
     Error as ServiceError, define_windows_service,
     service::{
         Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceControl,
-        ServiceControlAccept, ServiceDependency, ServiceErrorControl, ServiceExitCode,
-        ServiceFailureActions, ServiceFailureResetPeriod, ServiceInfo, ServiceSidType,
-        ServiceStartType, ServiceState, ServiceStatus, ServiceType,
+        ServiceControlAccept, ServiceErrorControl, ServiceExitCode, ServiceFailureActions,
+        ServiceFailureResetPeriod, ServiceInfo, ServiceSidType, ServiceStartType, ServiceState,
+        ServiceStatus, ServiceType,
     },
     service_control_handler::{self, ServiceControlHandlerResult, ServiceStatusHandle},
     service_dispatcher,
@@ -162,21 +162,6 @@ impl ServiceManager for WindowsService {
         (!is_own).then(|| line.into_owned())
     }
 
-    fn install_notes(&self, target: &Target<'_>) -> Vec<String> {
-        target
-            .daemon
-            .after
-            .iter()
-            .filter(|name| !is_service_installed(name))
-            .map(|name| {
-                format!(
-                    "The Windows service {name} is not installed, so {} does not wait for it.",
-                    target.daemon.name
-                )
-            })
-            .collect()
-    }
-
     fn step_text(&self, step: ServiceStep, target: &Target<'_>) -> String {
         let name = &target.daemon.name;
         match step {
@@ -266,7 +251,6 @@ impl ServiceManager for WindowsService {
     fn register(&self, target: &Target<'_>) -> Result<(), Error> {
         let daemon = target.daemon;
         let manager = connect(ServiceManagerAccess::CREATE_SERVICE)?;
-        let after = installed_after(daemon);
         // A restart action in the failure actions needs the right to start the service.
         let access =
             ServiceAccess::CHANGE_CONFIG | ServiceAccess::QUERY_CONFIG | ServiceAccess::START;
@@ -278,10 +262,8 @@ impl ServiceManager for WindowsService {
             error_control: ServiceErrorControl::Normal,
             executable_path: target.paths.binary.clone(),
             launch_arguments: daemon.args.iter().map(OsString::from).collect(),
-            dependencies: after
-                .iter()
-                .map(|name| ServiceDependency::Service(OsString::from(name)))
-                .collect(),
+            // A dependency would also start the other service, and fail when it is gone.
+            dependencies: Vec::new(),
             account_name: Some(OsString::from(account(daemon))),
             account_password: None,
         };
@@ -290,9 +272,8 @@ impl ServiceManager for WindowsService {
                 service
                     .change_config(&info)
                     .map_err(scm_error("update the service configuration"))?;
-                if after.is_empty() {
-                    clear_dependencies(&service)?;
-                }
+                // Older installs, such as those of pigeons 0.2, depended on sshd.
+                clear_dependencies(&service)?;
                 service
             }
             Err(err) if is_code(&err, ERROR_SERVICE_DOES_NOT_EXIST) => manager
@@ -490,14 +471,6 @@ fn is_service_installed(name: &str) -> bool {
         .is_err_and(|err| is_code(&err, ERROR_SERVICE_DOES_NOT_EXIST))
 }
 
-/// Returns the installed services of [`Daemon::after`].
-///
-/// A dependency on a missing service would keep this one from starting.
-fn installed_after(daemon: &Daemon) -> Vec<&str> {
-    let after = daemon.after.iter().map(String::as_str);
-    after.filter(|name| is_service_installed(name)).collect()
-}
-
 /// Returns the PowerShell commands doing what [`WindowsService::register`] does.
 fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
     let daemon = target.daemon;
@@ -527,13 +500,6 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
              -BinaryPathName {image_path} -StartupType Disabled | Out-Null"
         )]
     };
-    let after = installed_after(daemon);
-    // sc.exe clears the dependencies when given a lone `/`.
-    let depend = if after.is_empty() {
-        "/".to_string()
-    } else {
-        after.join("/")
-    };
     let account = account(daemon);
     let actions = RESTART_DELAYS
         .iter()
@@ -553,8 +519,9 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
                 "delayed-auto",
                 "obj=",
                 &account,
+                // A lone `/` clears the dependencies.
                 "depend=",
-                &depend,
+                "/",
             ],
         ),
         shell.command("sc.exe", ["sidtype", name, "unrestricted"]),

@@ -185,9 +185,9 @@ impl Daemon {
     /// Starts the system service after the service `name`, such as `sshd`.
     ///
     /// systemd starts the unit after `<name>.service`, or after `name` if it
-    /// has a suffix such as `.target`. On Windows the service depends on
-    /// `name` if `name` is installed. launchd has no order, and user services
-    /// ignore the setting.
+    /// has a suffix such as `.target`. launchd and Windows have no order, and
+    /// user services ignore the setting. A Windows service starts after the
+    /// other automatic services.
     #[must_use]
     pub fn after(mut self, name: impl Into<String>) -> Self {
         self.after.push(name.into());
