@@ -11,7 +11,7 @@ use tracing::info;
 
 use crate::{
     Daemon, Error, Layout, RunState, Scope, binary,
-    daemon::{Target, words_text},
+    daemon::{IS_PACKAGED, Target, words_text},
     files,
     manager::{ServiceManager, ServiceStep},
     platform, privilege,
@@ -19,6 +19,9 @@ use crate::{
     script::Shell,
     status,
 };
+
+/// The hint for a service from elsewhere.
+const MANAGE_HINT: &str = "Manage it the same way.";
 
 /// The directory Nix keeps its packages in.
 const NIX_STORE: &str = "/nix/store";
@@ -123,9 +126,7 @@ impl Plan {
     /// Returns the plan that installs the running binary as the target's daemon.
     pub(crate) fn install(mut target: Target<'_>) -> Result<Self, Error> {
         let (daemon, manager) = (target.daemon, target.manager);
-        if !target.daemon.override_foreign {
-            check_own(&target)?;
-        }
+        check_install(&target)?;
         let (binary, source) = service_binary(&target)?;
         target.layout.binary.clone_from(&binary);
         let state = manager.state(&target);
@@ -166,9 +167,7 @@ impl Plan {
     /// [`Daemon::manual_install_plan`] describes the plan.
     pub(crate) fn manual_install(mut target: Target<'_>) -> Result<Self, Error> {
         let manager = target.manager;
-        if !target.daemon.override_foreign {
-            check_own(&target)?;
-        }
+        check_install(&target)?;
         let (binary, source) = service_binary(&target)?;
         target.layout.binary.clone_from(&binary);
         let state = manager.state(&target);
@@ -194,7 +193,7 @@ impl Plan {
     /// Returns the plan that removes the target's daemon, and with `purge` its data and log.
     pub(crate) fn uninstall(target: Target<'_>, purge: bool) -> Result<Self, Error> {
         let (daemon, manager) = (target.daemon, target.manager);
-        check_own(&target)?;
+        check_own(&target, MANAGE_HINT)?;
         let state = manager.state(&target);
         let definition = target.layout.definition.clone().filter(|p| p.exists());
         let binary = Some(target.layout.binary.clone()).filter(|p| p.exists());
@@ -442,12 +441,27 @@ impl Plan {
     }
 }
 
+/// Checks that the target's daemon may install over the service of its name, unless it overrides.
+fn check_install(target: &Target<'_>) -> Result<(), Error> {
+    if target.daemon.override_foreign {
+        return Ok(());
+    }
+    // A packaged build would only replace its package's service with the same binary.
+    let hint = if IS_PACKAGED {
+        MANAGE_HINT
+    } else {
+        "Manage it the same way, or pass --override to install over it."
+    };
+    check_own(target, hint)
+}
+
 /// Checks that no service of the target's name comes from outside n0-daemon.
-fn check_own(target: &Target<'_>) -> Result<(), Error> {
+fn check_own(target: &Target<'_>, hint: &'static str) -> Result<(), Error> {
     match target.manager.foreign_origin(target) {
         Some(origin) => Err(e!(Error::ForeignService {
             name: target.daemon.name.clone(),
-            origin
+            origin,
+            hint
         })),
         None => Ok(()),
     }

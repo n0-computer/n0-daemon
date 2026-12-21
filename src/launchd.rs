@@ -41,10 +41,18 @@ impl ServiceManager for Launchd {
         let homebrew = format!("homebrew.mxcl.{name}.plist");
         let definition = target.layout.definition.as_deref();
         match definition.map(|path| path.with_file_name(&homebrew)) {
-            Some(path) if path.exists() => vec![format!(
-                "Homebrew runs {name} too, from {}. Stop it with: brew services stop {name}",
-                path.display()
-            )],
+            Some(path) if path.exists() => {
+                let sudo = if target.scope == Scope::System {
+                    "sudo "
+                } else {
+                    ""
+                };
+                vec![format!(
+                    "Homebrew runs {name} too, from {}. Stop it with: {sudo}brew services stop \
+                     {name}",
+                    path.display()
+                )]
+            }
             _ => Vec::new(),
         }
     }

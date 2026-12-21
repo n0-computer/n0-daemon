@@ -16,6 +16,10 @@ use crate::{
 /// The environment variable that tells an installed daemon its scope.
 pub(crate) const SCOPE_ENV: &str = "N0_DAEMON_SCOPE";
 
+/// Whether a distribution package built this binary, as `N0_DAEMON_PACKAGED` says.
+pub(crate) const IS_PACKAGED: bool =
+    matches!(option_env!("N0_DAEMON_PACKAGED"), Some(value) if !value.is_empty());
+
 /// The users a daemon is installed for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, derive_more::Display)]
 pub enum Scope {
@@ -115,7 +119,7 @@ impl Daemon {
             windows_firewall: false,
             sandbox: false,
             start_record: false,
-            in_place: option_env!("N0_DAEMON_PACKAGED").is_some_and(|value| !value.is_empty()),
+            in_place: IS_PACKAGED,
             override_foreign: false,
             legacy_marker: None,
         }

@@ -81,15 +81,15 @@ pub enum Error {
     },
     /// A service of the daemon's name is installed, and n0-daemon did not install it.
     #[error(
-        "{name} is installed as a service from {origin}, and n0-daemon did not install it. \
-         Manage it with what installed it, such as a package manager. install --override \
-         installs over it."
+        "{name} is installed as a service from {origin}, by a package manager or by hand. {hint}"
     )]
     ForeignService {
         /// The daemon's name.
         name: String,
         /// Where the service comes from, such as its definition file.
         origin: String,
+        /// What the user can do about it.
+        hint: &'static str,
     },
     /// Nothing is installed in the scope.
     #[error("{name} is not installed as a {scope} service")]
