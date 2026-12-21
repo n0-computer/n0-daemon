@@ -92,6 +92,11 @@ pub(crate) trait ServiceManager: fmt::Debug {
         Vec::new()
     }
 
+    /// Returns what the user should know before an uninstall.
+    fn uninstall_notes(&self, _target: &Target<'_>) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Returns the text for a step in this manager's terms.
     fn step_text(&self, step: ServiceStep, target: &Target<'_>) -> String;
 

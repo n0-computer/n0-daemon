@@ -132,6 +132,27 @@ impl ServiceManager for Systemd {
         }
     }
 
+    // `disable` also removes the enable link of a package's unit this install shadowed.
+    fn uninstall_notes(&self, target: &Target<'_>) -> Vec<String> {
+        let Some(path) = package_unit(target) else {
+            return Vec::new();
+        };
+        let when = match target.scope {
+            Scope::System => "boot",
+            Scope::User => "login",
+        };
+        let enable = systemctl_command(
+            target,
+            Shell::new(target.scope),
+            &["enable", "--now", &unit_name(target)],
+        );
+        vec![format!(
+            "After the uninstall, systemd uses the unit in {}. It does not start at {when}. To \
+             start it now and at {when}, run: {enable}",
+            path.display()
+        )]
+    }
+
     fn step_text(&self, step: ServiceStep, target: &Target<'_>) -> String {
         let unit = unit_name(target);
         let when = match target.scope {
@@ -335,6 +356,22 @@ fn systemctl(scope: Scope) -> Command {
         command.arg("--user");
     }
     command
+}
+
+/// Returns the unit of the target's name in a package's directory, if one is there.
+fn package_unit(target: &Target<'_>) -> Option<PathBuf> {
+    let dirs: &[&str] = match target.scope {
+        Scope::System => &[
+            "/usr/local/lib/systemd/system",
+            "/usr/lib/systemd/system",
+            "/lib/systemd/system",
+        ],
+        Scope::User => &["/usr/local/lib/systemd/user", "/usr/lib/systemd/user"],
+    };
+    let unit = unit_name(target);
+    dirs.iter()
+        .map(|dir| Path::new(dir).join(&unit))
+        .find(|path| path.exists())
 }
 
 /// Returns a `systemctl` command line with `args`, for the user to run.

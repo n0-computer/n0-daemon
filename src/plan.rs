@@ -211,6 +211,7 @@ impl Plan {
                 daemon.name
             ));
         }
+        notes.extend(manager.uninstall_notes(&target));
         if manager.has_firewall_rules(&target) {
             steps.push(Step::RemoveFirewallRules);
         }
