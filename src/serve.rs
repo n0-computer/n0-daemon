@@ -65,9 +65,25 @@ where
     let token = CancellationToken::new();
     let _signals = AbortOnDropHandle::new(tokio::spawn(cancel_on_signal(token.clone())));
     let ctx = DaemonCtx::new(daemon, token);
+    enter_data_dir(&ctx);
     write_start_record(daemon, &ctx);
     let _rotation = rotate_log_regularly(&ctx);
     main(ctx).await
+}
+
+/// Creates the installed daemon's data directory if it is missing, and makes it the working directory.
+#[cfg(not(windows))]
+fn enter_data_dir(ctx: &DaemonCtx) {
+    use crate::files;
+
+    let Some(dir) = ctx.layout().map(|layout| layout.data_dir.as_path()) else {
+        return;
+    };
+    let entered = files::create_dir(dir)
+        .and_then(|()| env::set_current_dir(dir).map_err(files::io_error("change into", dir)));
+    if let Err(err) = entered {
+        warn!(%err, "cannot enter the data directory");
+    }
 }
 
 /// Writes the start record of an installed daemon with [`Daemon::start_record`] set.

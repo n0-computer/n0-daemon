@@ -11,10 +11,9 @@ $ ~/Downloads/hello daemon install --user
 This installs hello 0.1.0 as a user service:
 
   1. Copy /home/me/Downloads/hello to /home/me/.local/bin/hello
-  2. Create the data directory /home/me/.local/share/hello
-  3. Write /home/me/.config/systemd/user/hello.service to run `/home/me/.local/bin/hello run`
-  4. Enable hello.service to start at login
-  5. Start hello.service
+  2. Write /home/me/.config/systemd/user/hello.service to run `/home/me/.local/bin/hello run`
+  3. Enable hello.service to start at login
+  4. Start hello.service
 
 Note: hello runs while you are logged in. To run it from boot until shutdown, run: sudo loginctl enable-linger me
 
@@ -33,17 +32,14 @@ $ ~/Downloads/hello daemon install --manual --user
 # 1. Copy /home/me/Downloads/hello to /home/me/.local/bin/hello
 install -D -m 0755 /home/me/Downloads/hello /home/me/.local/bin/hello
 
-# 2. Create the data directory /home/me/.local/share/hello
-mkdir -p /home/me/.local/share/hello
-
-# 3. Write /home/me/.config/systemd/user/hello.service to run `/home/me/.local/bin/hello run`
+# 2. Write /home/me/.config/systemd/user/hello.service to run `/home/me/.local/bin/hello run`
 /home/me/.local/bin/hello daemon definition --user | install -D -m 0644 /dev/stdin /home/me/.config/systemd/user/hello.service
 
-# 4. Enable hello.service to start at login
+# 3. Enable hello.service to start at login
 systemctl --user daemon-reload
 systemctl --user enable hello.service
 
-# 5. Start hello.service
+# 4. Start hello.service
 systemctl --user restart hello.service
 
 # Note: hello runs while you are logged in. To run it from boot until shutdown, run: sudo loginctl enable-linger me

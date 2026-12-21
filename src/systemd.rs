@@ -58,9 +58,9 @@ impl ServiceManager for Systemd {
         Ok(Some(unit(target.daemon, target.scope, &target.layout)))
     }
 
-    // The system unit's StateDirectory= creates it.
-    fn creates_data_dir(&self, target: &Target<'_>) -> bool {
-        target.scope == Scope::System
+    // StateDirectory= creates it for a system unit, and the daemon itself for a user unit.
+    fn creates_data_dir(&self, _target: &Target<'_>) -> bool {
+        true
     }
 
     fn check_reachable(&self, target: &Target<'_>) -> Result<(), Error> {
@@ -267,6 +267,7 @@ fn unit(daemon: &Daemon, scope: Scope, layout: &Layout) -> String {
         .map(|(key, value)| format!("Environment={}\n", quote(&format!("{key}={value}"), "%")))
         .collect::<Vec<_>>()
         .concat();
+    // The `-` lets a user unit start before its data directory exists.
     let working_directory = escape_specifiers(&layout.data_dir.to_string_lossy());
     // StateDirectory= keeps the data directory writable under ProtectSystem=strict.
     let (order, state_directory, sandbox, wanted_by) = match scope {
@@ -297,7 +298,7 @@ fn unit(daemon: &Daemon, scope: Scope, layout: &Layout) -> String {
          Type=simple\n\
          ExecStart={exec}\n\
          {state_directory}\
-         WorkingDirectory={working_directory}\n\
+         WorkingDirectory=-{working_directory}\n\
          {environment}\
          Restart=on-failure\n\
          RestartSec=5s\n\
@@ -482,7 +483,7 @@ mod tests {
              Type=simple\n\
              ExecStart=/usr/local/bin/pigeons roost --relay-url \"https://r.example/?a=1&b=$$x\"\n\
              StateDirectory=pigeons\n\
-             WorkingDirectory=/var/lib/pigeons\n\
+             WorkingDirectory=-/var/lib/pigeons\n\
              Environment=\"N0_DAEMON_SCOPE=system\"\n\
              Environment=\"RUST_LOG=info\"\n\
              Restart=on-failure\n\
