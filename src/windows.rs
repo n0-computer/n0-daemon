@@ -1222,9 +1222,11 @@ fn run_service(name: &str, job: Job) -> windows_service::Result<()> {
         ServiceState::Running,
         ServiceExitCode::Win32(0),
     ))?;
+    let requested = token.clone();
     let succeeded = job(token);
     // A service-specific exit code counts as a failure, so the restart policy applies.
-    let exit_code = if succeeded {
+    // After a stop request, an error while shutting down must not restart the service.
+    let exit_code = if succeeded || requested.is_cancelled() {
         ServiceExitCode::Win32(0)
     } else {
         ServiceExitCode::ServiceSpecific(1)
