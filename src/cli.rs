@@ -381,7 +381,7 @@ pub trait Hooks {
         Vec::new()
     }
 
-    /// Runs before this process applies a plan, once the user agreed to it.
+    /// Runs before this process applies a plan, after the user confirms the plan.
     ///
     /// The service still runs the old version, so the hook can prepare the files
     /// the new one reads at start.

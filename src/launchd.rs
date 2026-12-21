@@ -411,8 +411,8 @@ mod tests {
         let killed = "gui/501/computer.n0.pigeons = {\n\tlast terminating signal = Killed: 9\n}";
         let tricked = "gui/501/x = {\n\targuments = {\n\t\tpid = 1\n\t}\n\tstate = not running\n}";
         let renamed = "gui/501/computer.n0.pigeons = {\n\tstate = spawned\n\tpid = 812\n}";
-        let arguments = "system/computer.n0.pigeons = {\n\targuments = {\n\t\t/usr/local/bin/pigeons\n\t\t\
-                         roost\n\t\t--ssh-port\n\t\t2222\n\t}\n\tstate = running\n}";
+        let arguments = "system/x = {\n\targuments = {\n\t\t/usr/local/bin/x\n\t\troost\n\t\t\
+                         --ssh-port\n\t\t2222\n\t}\n\tstate = running\n}";
 
         assert_eq!(parse_print(running).state, RunState::Running);
         assert_eq!(parse_print(running).pid, Some(812));

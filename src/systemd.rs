@@ -491,7 +491,7 @@ fn parse_show(stdout: &str) -> Observation {
         binary: property("ExecStart")
             .and_then(|exec| exec.strip_prefix("{ path=")?.split(" ;").next())
             .map(PathBuf::from),
-        // The words of argv[] lose their quotes, which is enough to tell a change.
+        // The words of argv[] lose their quotes, but still tell a change.
         args: property("ExecStart")
             .and_then(|exec| exec.split_once("argv[]=")?.1.split(" ;").next())
             .map(|argv| {
