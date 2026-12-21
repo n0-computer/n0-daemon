@@ -171,8 +171,8 @@ packages them later. n0-daemon keeps the two apart:
 - A user who installed by hand before the package came runs `uninstall` to hand
   the service over. The data directory stays.
 - For a newer version than the package's, run the newer binary's `install
-  --override`. On systemd its unit in `/etc` shadows the package's unit. After
-  `uninstall`, `systemctl enable --now <name>` starts the package's unit again.
+  --override`. On systemd its unit in `/etc` shadows the package's unit. The
+  `uninstall` plan prints the command to start the package's unit again.
 
 ## Notes
 
@@ -213,6 +213,13 @@ Windows 11 24H2 and later, the `detached` [console allocation policy] in the
 app's manifest avoids the window.
 
 [console allocation policy]: https://learn.microsoft.com/en-us/windows/console/console-allocation-policy
+
+## Build options
+
+| Option | Effect |
+| --- | --- |
+| Feature `clap` | Adds `DaemonCommand`, the subcommand for a clap CLI. |
+| `N0_DAEMON_PACKAGED=1` at build time | `install` runs the binary where it is by default, as `in_place(true)` does. For distribution packages. |
 
 ## License
 
