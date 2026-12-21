@@ -1,18 +1,22 @@
 # n0-daemon
 
-n0-daemon lets a single binary install itself as a system or user service on
-Linux, macOS and Windows, and run as one.
+n0-daemon lets a single binary install and run itself as a system or user
+service on Linux, macOS and Windows.
 
-A user can let the binary install itself:
+Here the [hello example](examples/hello.rs) installs itself as a user service.
+Pass `--system` instead for a system service:
 
 ```sh
-$ ./hello daemon install --system
-This installs n0-daemon-hello 0.1.0 as a system service:
+$ ./hello daemon install --user
+This installs n0-daemon-hello 0.1.0 as a user service:
 
-  1. Copy /home/me/hello to /usr/local/bin/n0-daemon-hello
-  2. Write /etc/systemd/system/n0-daemon-hello.service to run `/usr/local/bin/n0-daemon-hello run`
-  3. Enable n0-daemon-hello.service to start at boot
-  4. Start n0-daemon-hello.service
+  1. Copy /home/me/hello to /home/me/.local/bin/n0-daemon-hello
+  2. Create the data directory /home/me/.local/share/n0-daemon-hello
+  3. Write /home/me/.config/systemd/user/n0-daemon-hello.service to run `/home/me/.local/bin/n0-daemon-hello run`
+  4. Enable n0-daemon-hello.service to start at login
+  5. Start n0-daemon-hello.service
+
+Note: n0-daemon-hello runs while you are logged in. To run it from boot until shutdown, run: sudo loginctl enable-linger me
 
 Pass --manual to print the commands instead.
 
@@ -22,42 +26,42 @@ Continue? [y/N]
 Or print the same steps as commands, and run them by hand:
 
 ```sh
-$ ./hello daemon install --manual --system
-# This script installs n0-daemon-hello 0.1.0 as a system service.
+$ ./hello daemon install --manual --user
+# This script installs n0-daemon-hello 0.1.0 as a user service.
 # Nothing has run yet. Read the commands, then run them yourself.
 
-# 1. Copy /home/me/hello to /usr/local/bin/n0-daemon-hello
-sudo install -m 0755 /home/me/hello /usr/local/bin/n0-daemon-hello
+# 1. Create the data directory /home/me/.local/share/n0-daemon-hello
+mkdir -p /home/me/.local/share/n0-daemon-hello
 
-# 2. Write /etc/systemd/system/n0-daemon-hello.service to run `/usr/local/bin/n0-daemon-hello run`
-sudo tee /etc/systemd/system/n0-daemon-hello.service > /dev/null <<'EOF'
+# 2. Write /home/me/.config/systemd/user/n0-daemon-hello.service to run `/home/me/hello run`
+mkdir -p /home/me/.config/systemd/user
+cat > /home/me/.config/systemd/user/n0-daemon-hello.service <<'EOF'
 [Unit]
 Description=n0-daemon example that logs a line every ten seconds
-After=network-online.target
-Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/n0-daemon-hello run
-StateDirectory=n0-daemon-hello
-WorkingDirectory=/var/lib/n0-daemon-hello
-Environment="N0_DAEMON_SCOPE=system"
+ExecStart=/home/me/hello run
+WorkingDirectory=/home/me/.local/share/n0-daemon-hello
+Environment="N0_DAEMON_SCOPE=user"
 Environment="RUST_LOG=info"
 Restart=on-failure
 RestartSec=5s
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target
 EOF
 
-# 3. Enable n0-daemon-hello.service to start at boot
-sudo systemctl daemon-reload
-sudo systemctl enable n0-daemon-hello.service
+# 3. Enable n0-daemon-hello.service to start at login
+systemctl --user daemon-reload
+systemctl --user enable n0-daemon-hello.service
 
 # 4. Start n0-daemon-hello.service
-sudo systemctl restart n0-daemon-hello.service
+systemctl --user restart n0-daemon-hello.service
 
-# Note: The service runs a copy only root can change. Pass --binary to run another such binary.
+# Note: The service runs /home/me/hello. Pass --binary to run another binary.
+
+# Note: n0-daemon-hello runs while you are logged in. To run it from boot until shutdown, run: sudo loginctl enable-linger me
 ```
 
 ## Usage
