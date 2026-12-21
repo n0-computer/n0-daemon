@@ -226,20 +226,26 @@ impl ServiceManager for WindowsService {
         shell: Shell,
     ) -> Vec<String> {
         let dir = shell.quote(&path.to_string_lossy());
-        let refusal = shell.quote(&format!(
-            "{} is a link, or belongs to a user who is not an administrator. Remove it first.",
-            path.display()
-        ));
         vec![
             "$acl = New-Object System.Security.AccessControl.DirectorySecurity".into(),
             format!("$acl.SetSecurityDescriptorSddlForm('{DATA_DIR_SDDL}')"),
             format!("$dir = [System.IO.Directory]::CreateDirectory({dir}, $acl)"),
-            "$owner = $dir.GetAccessControl('Owner').GetOwner(\
-             [System.Security.Principal.SecurityIdentifier]).Value"
-                .into(),
             format!(
-                "if ($dir.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or $owner -notin \
-                 '{SYSTEM_SID}', '{ADMINISTRATORS_SID}') {{ throw {refusal} }} \
+                "$trusted = '{SYSTEM_SID}', '{ADMINISTRATORS_SID}', \
+                 [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"
+            ),
+            // The search ends at the first entry found, so it follows no link far.
+            format!(
+                "$untrusted = & {{ $dir; Get-ChildItem -LiteralPath {dir} -Recurse -Force }} | \
+                 Where-Object {{ $owner = $_.GetAccessControl('Owner').GetOwner(\
+                 [System.Security.Principal.SecurityIdentifier]).Value; \
+                 $_.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or \
+                 ($owner -notin $trusted -and $owner -notlike 'S-1-5-{SERVICE_ID_BASE_RID}-*') }} | \
+                 Select-Object -First 1"
+            ),
+            format!(
+                "if ($untrusted) {{ throw \"$($untrusted.FullName) is a link, or belongs to a \
+                 user who is not an administrator. Remove it first.\" }} \
                  else {{ Set-Acl -LiteralPath {dir} -AclObject $acl }}"
             ),
         ]
