@@ -23,27 +23,28 @@ Pass --manual to print the commands instead.
 Continue? [y/N]
 ```
 
-Or print the commands to run by hand, and keep the binary where it is:
+Or print the same steps as commands, and run them by hand:
 
 ```sh
 $ ./hello daemon install --manual --user
 # This script installs n0-daemon-hello 0.1.0 as a user service.
 # Nothing has run yet. Read the commands, then run them yourself.
 
-# 1. Create the data directory /home/me/.local/share/n0-daemon-hello
+# 1. Copy /home/me/hello to /home/me/.local/bin/n0-daemon-hello
+install -D -m 0755 /home/me/hello /home/me/.local/bin/n0-daemon-hello
+
+# 2. Create the data directory /home/me/.local/share/n0-daemon-hello
 mkdir -p /home/me/.local/share/n0-daemon-hello
 
-# 2. Write /home/me/.config/systemd/user/n0-daemon-hello.service to run `/home/me/hello run`
-/home/me/hello daemon definition --user | install -D -m 0644 /dev/stdin /home/me/.config/systemd/user/n0-daemon-hello.service
+# 3. Write /home/me/.config/systemd/user/n0-daemon-hello.service to run `/home/me/.local/bin/n0-daemon-hello run`
+/home/me/.local/bin/n0-daemon-hello daemon definition --user | install -D -m 0644 /dev/stdin /home/me/.config/systemd/user/n0-daemon-hello.service
 
-# 3. Enable n0-daemon-hello.service to start at login
+# 4. Enable n0-daemon-hello.service to start at login
 systemctl --user daemon-reload
 systemctl --user enable n0-daemon-hello.service
 
-# 4. Start n0-daemon-hello.service
+# 5. Start n0-daemon-hello.service
 systemctl --user restart n0-daemon-hello.service
-
-# Note: The service runs /home/me/hello. Pass --binary to run another binary.
 
 # Note: n0-daemon-hello runs while you are logged in. To run it from boot until shutdown, run: sudo loginctl enable-linger me
 ```
@@ -110,6 +111,7 @@ See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 
 `install` and `uninstall` show their plan and ask first, unless you pass `-y`.
 With `--manual`, they print the commands instead, and change nothing.
+`install --inplace` runs the binary where it is, instead of a copy.
 
 Each command takes `--system` or `--user`. Without either, it uses the scope the
 daemon is installed in, or else the default scope. A command that lacks the
@@ -129,6 +131,7 @@ These `Daemon` options change what the service does:
 | `start_record(true)` | The service records its version and arguments when it starts. `status` shows them, and an update plan names what it changes. |
 | `after("sshd")` | The system service starts after sshd. launchd and user services ignore it. |
 | `sandbox(true)` | The Linux system service runs in a systemd sandbox. It can write only its data directory, and sees no home directories. |
+| `in_place(true)` | The service runs the binary where it is, as with `--inplace`. |
 | `windows_firewall(true)` | The Windows system service gets firewall rules for UDP and outbound HTTPS, as iroh connections and relays need. |
 
 ## Without clap
@@ -161,18 +164,14 @@ The data directory is the service's working directory.
   Root cannot manage a user service on Linux or macOS.
 - A system install refuses a binary directory another user can change, such as
   `/usr/local/bin` with Homebrew on an Intel Mac. Root would run whatever that
-  user puts there.
+  user puts there. For the same reason, `--inplace` needs a binary only root can
+  change.
 - Every local user can read the data directory, the log, and the service
   definition with its arguments and environment. Keep secrets in files only the
   service can read.
 
 ### Installing by hand
 
-- The service runs the binary where it is, so a binary from a package manager
-  stays in place. `--binary` names another binary.
-- For a system service, the script first copies a binary another user could
-  change into the system binary directory. `--binary` must name one only root
-  can change.
 - The script writes the service definition with the `definition` command. Run
   that command alone to read the definition first.
 - On Windows the script is for PowerShell.
@@ -185,7 +184,8 @@ The data directory is the service's working directory.
 - A user service needs the user's systemd instance. A shell from `su` or `sudo`
   cannot reach it.
 - NixOS declares system services in its configuration, so a system install
-  fails there. Put the output of `definition` into the configuration instead.
+  fails there. Put the output of `definition --inplace` into the configuration
+  instead.
 
 ### Windows
 
