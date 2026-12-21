@@ -227,9 +227,13 @@ fn wait_until_running(target: &Target<'_>) -> Result<(), Error> {
 
 /// Reads the state from the output of `launchctl print`.
 fn parse_print(stdout: &str) -> Observation {
+    // Only the job's own properties count, not lines nested in them, such as its arguments.
     let value = |name: &str| {
         stdout.lines().find_map(|line| {
-            let (key, value) = line.trim().split_once(" = ")?;
+            let line = line
+                .strip_prefix('\t')
+                .filter(|line| !line.starts_with('\t'))?;
+            let (key, value) = line.trim_end().split_once(" = ")?;
             (key == name).then_some(value)
         })
     };
@@ -315,6 +319,7 @@ mod tests {
         let never = "gui/501/computer.n0.pigeons = {\n\tlast exit code = (never exited)\n}";
         let named = "gui/501/computer.n0.pigeons = {\n\tlast exit code = 78: EX_CONFIG\n}";
         let killed = "gui/501/computer.n0.pigeons = {\n\tlast terminating signal = Killed: 9\n}";
+        let tricked = "gui/501/x = {\n\targuments = {\n\t\tpid = 1\n\t}\n\tstate = not running\n}";
 
         assert_eq!(parse_print(running).state, RunState::Running);
         assert_eq!(parse_print(running).pid, Some(812));
@@ -323,5 +328,6 @@ mod tests {
         assert_eq!(parse_print(never).state, RunState::Stopped);
         assert_eq!(parse_print(named).state, RunState::Failed);
         assert_eq!(parse_print(killed).state, RunState::Failed);
+        assert_eq!(parse_print(tricked).pid, None);
     }
 }
