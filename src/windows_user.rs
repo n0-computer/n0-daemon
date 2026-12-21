@@ -105,12 +105,17 @@ impl ServiceManager for RunKey {
             ServiceStep::Stop if is_running(daemon, layout) => {
                 let stop_file = shell.quote(&stop_path(daemon, layout).to_string_lossy());
                 let pid_file = shell.quote(&pid_path(daemon, layout).to_string_lossy());
+                // The process object stays bound to the daemon, even once its id is reused.
                 vec![
+                    format!(
+                        "$process = Get-Process -Id (Get-Content -LiteralPath {pid_file}) \
+                         -ErrorAction SilentlyContinue"
+                    ),
                     format!("New-Item -ItemType File -Force -Path {stop_file} | Out-Null"),
                     format!(
-                        "Wait-Process -Id (Get-Content -LiteralPath {pid_file}) -Timeout {} \
-                         -ErrorAction SilentlyContinue",
-                        TIMEOUT.as_secs()
+                        "if ($process -and -not $process.WaitForExit({})) \
+                         {{ $process | Stop-Process -Force }}",
+                        TIMEOUT.as_millis()
                     ),
                 ]
             }

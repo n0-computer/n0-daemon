@@ -373,11 +373,17 @@ impl Plan {
         if let Some(text) = shell.where_to_run(self.scope) {
             lines.push(shell.comment(text));
         }
-        for (number, step) in self.steps.iter().enumerate() {
+        // A step with no command has nothing to do now, such as stopping a stopped daemon.
+        let steps = self
+            .steps
+            .iter()
+            .map(|step| (step, step_commands(step, &target, shell)));
+        let steps = steps.filter(|(_, commands)| !commands.is_empty());
+        for (number, (step, commands)) in steps.enumerate() {
             lines.push(String::new());
             let text = step_text(step, &target);
             lines.push(shell.comment(&format!("{}. {text}", number + 1)));
-            lines.extend(step_commands(step, &target, shell));
+            lines.extend(commands);
         }
         for note in &self.notes {
             lines.push(String::new());
