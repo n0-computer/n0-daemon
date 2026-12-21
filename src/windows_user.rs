@@ -17,8 +17,8 @@ use windows_sys::Win32::{
     System::{
         Console::GetConsoleProcessList,
         Registry::{
-            HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SAM_FLAGS, REG_SZ,
-            RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+            HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
+            RegSetKeyValueW,
         },
         Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW},
     },
@@ -391,45 +391,15 @@ impl Drop for Instance {
     }
 }
 
-/// The current user's Run key, open until dropped.
-struct OpenRunKey(HKEY);
-
-impl OpenRunKey {
-    /// Opens the current user's Run key with `access`.
-    fn open(access: REG_SAM_FLAGS) -> Result<Self, Error> {
-        let mut key: HKEY = ptr::null_mut();
-        // SAFETY: The path is null-terminated and `key` receives the handle.
-        let status = unsafe {
-            RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                wide(RUN_KEY).as_ptr(),
-                0,
-                access,
-                &raw mut key,
-            )
-        };
-        windows::check_status(status, "open the registry's Run key")?;
-        Ok(Self(key))
-    }
-}
-
-impl Drop for OpenRunKey {
-    fn drop(&mut self) {
-        // SAFETY: The handle came from RegOpenKeyExW and is closed only here.
-        unsafe { RegCloseKey(self.0) };
-    }
-}
-
 /// Sets the Run value `name` to `command`.
 fn set_run_value(name: &str, command: &str) -> Result<(), Error> {
-    let key = OpenRunKey::open(KEY_SET_VALUE)?;
     let data = wide(command);
-    // SAFETY: The data is a null-terminated UTF-16 string of the length passed.
+    // SAFETY: The strings are null-terminated, and the data has the length passed.
     let status = unsafe {
-        RegSetValueExW(
-            key.0,
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            wide(RUN_KEY).as_ptr(),
             wide(name).as_ptr(),
-            0,
             REG_SZ,
             data.as_ptr().cast(),
             windows::saturating_u32(data.len() * 2),
@@ -440,46 +410,43 @@ fn set_run_value(name: &str, command: &str) -> Result<(), Error> {
 
 /// Deletes the Run value `name`, and succeeds if it does not exist.
 fn delete_run_value(name: &str) -> Result<(), Error> {
-    let key = OpenRunKey::open(KEY_SET_VALUE)?;
-    // SAFETY: The name is null-terminated.
-    let status = unsafe { RegDeleteValueW(key.0, wide(name).as_ptr()) };
+    let (key, name) = (wide(RUN_KEY), wide(name));
+    // SAFETY: The strings are null-terminated.
+    let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
     if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
         return Err(windows::os_error("write the registry's Run key", status));
     }
     Ok(())
 }
 
-/// Returns the command line of the Run value `name`, if it exists.
+/// Returns the command line of the Run value `name`, if it exists as a string.
 fn run_value(name: &str) -> Option<String> {
-    let key = OpenRunKey::open(KEY_QUERY_VALUE).ok()?;
-    let name = wide(name);
-    let mut len = 0u32;
-    // SAFETY: The name is null-terminated. The first call only asks for the
-    // size in bytes, and the second gets a buffer of at least that size.
-    unsafe {
-        let status = RegQueryValueExW(
-            key.0,
-            name.as_ptr(),
-            ptr::null(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            &raw mut len,
-        );
-        windows::check_status(status, "read the registry's Run key").ok()?;
-        let mut data = vec![0u16; (len as usize).div_ceil(2)];
-        let status = RegQueryValueExW(
-            key.0,
-            name.as_ptr(),
-            ptr::null(),
-            ptr::null_mut(),
-            data.as_mut_ptr().cast(),
-            &raw mut len,
-        );
-        windows::check_status(status, "read the registry's Run key").ok()?;
-        data.truncate((len as usize) / 2);
-        while data.last() == Some(&0) {
-            data.pop();
+    let (key, name) = (wide(RUN_KEY), wide(name));
+    let read = |data: *mut u16, len: &mut u32| {
+        // SAFETY: The strings are null-terminated, and `data` is null or holds `len` bytes.
+        unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                ptr::null_mut(),
+                data.cast(),
+                len,
+            )
         }
-        Some(String::from_utf16_lossy(&data))
+    };
+    // The first call asks for the size in bytes.
+    let mut len = 0u32;
+    if read(ptr::null_mut(), &mut len) != ERROR_SUCCESS {
+        return None;
     }
+    let mut data = vec![0u16; (len as usize).div_ceil(2)];
+    if read(data.as_mut_ptr(), &mut len) != ERROR_SUCCESS {
+        return None;
+    }
+    // RegGetValueW ends the string with a null.
+    let end = data.iter().position(|&unit| unit == 0);
+    data.truncate(end.unwrap_or(data.len()));
+    Some(String::from_utf16_lossy(&data))
 }
