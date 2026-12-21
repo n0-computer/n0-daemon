@@ -33,7 +33,7 @@ $ ~/Downloads/hello daemon install --manual --user
 install -D -m 0755 /home/me/Downloads/hello /home/me/.local/bin/hello
 
 # 2. Write /home/me/.config/systemd/user/hello.service to run `/home/me/.local/bin/hello run`
-definition=$(/home/me/.local/bin/hello daemon definition --user) && printf '%s\n' "$definition" | install -D -m 0644 /dev/stdin /home/me/.config/systemd/user/hello.service
+/home/me/.local/bin/hello daemon definition --user -o /home/me/.config/systemd/user/hello.service
 
 # 3. Enable hello.service to start at login
 systemctl --user daemon-reload
@@ -105,7 +105,7 @@ See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 | `start`, `stop`, `restart` | Controls the installed service. |
 | `status` | Shows each installed scope like `systemctl status`. Exits with 3 when the service does not run, and 4 when it is not installed. |
 | `logs` | Prints the service's log. `-n N` prints the last lines, and `-f` keeps printing new ones. |
-| `definition` | Prints the service definition, such as a systemd unit. |
+| `definition` | Prints the service definition, such as a systemd unit, or writes it with `-o PATH`. |
 
 `install` and `uninstall` show their plan and ask first, unless you pass `-y`.
 With `--manual`, they print the commands instead, and change nothing.
@@ -201,8 +201,8 @@ packages them later. n0-daemon keeps the two apart:
 
 ### Installing by hand
 
-- The script writes the service definition with the `definition` command. Run
-  that command alone to read the definition first.
+- The script writes the service definition with `definition -o`. Run the
+  command without `-o` to read the definition first.
 - On Windows the script is for PowerShell.
 
 ### Linux

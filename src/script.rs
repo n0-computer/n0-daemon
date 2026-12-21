@@ -102,7 +102,7 @@ impl Shell {
 
     /// Returns the commands copying the executable `from` to `to`.
     pub(crate) fn copy_binary(self, from: &Path, to: &Path) -> Vec<String> {
-        if let Some(install) = self.install_with_dirs("0755", &from.to_string_lossy(), to) {
+        if let Some(install) = self.install_with_dirs(&from.to_string_lossy(), to) {
             return vec![install];
         }
         let mut commands = self.parent_dir(to);
@@ -148,32 +148,13 @@ impl Shell {
         commands
     }
 
-    /// Returns the commands writing what the command line `command` prints to the file `path`.
+    /// Returns the `install` command copying `from` to `to` and making its directories, if it can.
     ///
-    /// A failing command writes nothing, because an empty unit masks a package's.
-    pub(crate) fn write_output(self, command: &str, path: &Path) -> Vec<String> {
-        let output = format!("definition=$({command}) && printf '%s\\n' \"$definition\"");
-        if let Some(install) = self.install_with_dirs("0644", "/dev/stdin", path) {
-            return vec![format!("{output} | {install}")];
-        }
-        let mut commands = self.parent_dir(path);
-        let quoted = self.quote(&path.to_string_lossy());
-        commands.push(match self {
-            Shell::Sh { is_sudo: true } => format!("{output} | sudo tee {quoted} > /dev/null"),
-            Shell::Sh { is_sudo: false } => format!("{output} > {quoted}"),
-            Shell::PowerShell => format!("{command} > {quoted}"),
-        });
-        commands
-    }
-
-    /// Returns the `install` command creating `to` and its missing directories, if it can.
-    ///
-    /// GNU and busybox `install` can. The BSD one on macOS has no `-D`, and
-    /// refuses to read a pipe.
-    fn install_with_dirs(self, mode: &str, from: &str, to: &Path) -> Option<String> {
+    /// GNU and busybox `install` can. The BSD one on macOS has no `-D`.
+    fn install_with_dirs(self, from: &str, to: &Path) -> Option<String> {
         let to = to.to_string_lossy();
         (cfg!(target_os = "linux") && self != Shell::PowerShell)
-            .then(|| self.command("install", ["-D", "-m", mode, from, &to]))
+            .then(|| self.command("install", ["-D", "-m", "0755", from, &to]))
     }
 
     /// Returns the commands writing `contents` to the file `path`.
@@ -313,32 +294,17 @@ mod tests {
     }
 
     #[test]
-    fn sh_writes_output_and_copies_into_a_new_directory() {
+    fn sh_copies_into_a_new_directory() {
         let path = Path::new("/nonexistent-n0-daemon-test/x");
-        let shell = Shell::Sh { is_sudo: true };
 
-        let output = shell.write_output("x definition", path);
-        let copy = shell.copy_binary(Path::new("/tmp/x"), path);
+        let copy = Shell::Sh { is_sudo: true }.copy_binary(Path::new("/tmp/x"), path);
 
         if cfg!(target_os = "linux") {
-            assert_eq!(
-                output,
-                [
-                    "definition=$(x definition) && printf '%s\\n' \"$definition\" | \
-                     sudo install -D -m 0644 /dev/stdin /nonexistent-n0-daemon-test/x"
-                ]
-            );
             assert_eq!(
                 copy,
                 ["sudo install -D -m 0755 /tmp/x /nonexistent-n0-daemon-test/x"]
             );
         } else {
-            assert_eq!(output[0], "sudo mkdir -p /nonexistent-n0-daemon-test");
-            assert_eq!(
-                output[1],
-                "definition=$(x definition) && printf '%s\\n' \"$definition\" | sudo tee \
-                 /nonexistent-n0-daemon-test/x > /dev/null"
-            );
             assert_eq!(copy[0], "sudo mkdir -p /nonexistent-n0-daemon-test");
         }
     }

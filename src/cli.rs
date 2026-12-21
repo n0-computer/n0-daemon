@@ -10,8 +10,8 @@ use std::{
 use n0_error::e;
 
 use crate::{
-    Daemon, Error, Plan, RunState, Scope, Status, Step, confirm, elevate, plan::Action, privilege,
-    script::Shell,
+    Daemon, Error, Plan, RunState, Scope, Status, Step, confirm, elevate, files, plan::Action,
+    privilege,
 };
 
 /// A subcommand installing or controlling the daemon as a service.
@@ -134,10 +134,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         #[arg(short, long)]
         follow: bool,
     },
-    /// Print the service definition, such as a systemd unit, and change nothing.
+    /// Print the service definition, such as a systemd unit, or write it to a file.
     ///
-    /// Write it where the service manager reads it, or into your own
-    /// configuration. install --manual prints every command an install needs.
+    /// install --manual prints every command an install needs.
     #[non_exhaustive]
     Definition {
         /// The app's install arguments.
@@ -152,6 +151,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Print the definition over a service of the same name from elsewhere.
         #[arg(long = "override")]
         override_foreign: bool,
+        /// Write the definition to PATH, and print nothing.
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<PathBuf>,
     },
 }
 
@@ -166,13 +168,13 @@ impl<A: clap::Args> DaemonCommand<A> {
         }
     }
 
-    /// Returns whether the command changes nothing, as status, logs, definition and --manual do.
+    /// Returns whether the command changes nothing, as status, logs and --manual do.
     pub fn is_read_only(&self) -> bool {
         matches!(
             self,
             DaemonCommand::Status { .. }
                 | DaemonCommand::Logs { .. }
-                | DaemonCommand::Definition { .. }
+                | DaemonCommand::Definition { output: None, .. }
                 | DaemonCommand::Install { manual: true, .. }
                 | DaemonCommand::Uninstall { manual: true, .. }
         )
@@ -239,7 +241,9 @@ impl<A: clap::Args> DaemonCommand<A> {
                 let scope = flags.resolve(daemon)?;
                 let plan = daemon.manual_install_plan(scope)?;
                 let args = std::env::args_os().skip(1);
-                let definition = definition_command(args, scope, &plan.paths().binary);
+                let paths = plan.paths();
+                let definition = (paths.definition.as_deref())
+                    .and_then(|output| definition_command(args, scope, &paths.binary, output));
                 print!("{}", plan.script_with(definition.as_deref()));
                 Ok(Outcome::SUCCESS)
             }
@@ -278,10 +282,11 @@ impl<A: clap::Args> DaemonCommand<A> {
                 scope,
                 inplace,
                 override_foreign,
+                output,
                 ..
             } => {
                 let daemon = &apply_install_flags(daemon, inplace, override_foreign);
-                print_definition(daemon, scope.resolve(daemon)?)
+                write_definition(daemon, scope.resolve(daemon)?, output.as_deref())
             }
             DaemonCommand::Start {
                 scope: flags,
@@ -584,16 +589,17 @@ fn apply_install_flags(daemon: &Daemon, inplace: bool, override_foreign: bool) -
         .override_foreign(daemon.override_foreign || override_foreign)
 }
 
-/// Returns the command line making `binary` print its definition, from the arguments of an install.
+/// Returns the words of the command making `binary` write its definition to `output`.
 ///
-/// It keeps the arguments before `install`, such as the app's own subcommand,
-/// and the app's install arguments after it. It is `None` without an `install`
-/// argument, as when the app built the command itself.
+/// It keeps the arguments before `install` in `args`, such as the app's own
+/// subcommand, and the app's install arguments after it. It is `None` without
+/// an `install` argument, as when the app built the command itself.
 fn definition_command(
     args: impl IntoIterator<Item = OsString>,
     scope: Scope,
     binary: &Path,
-) -> Option<String> {
+    output: &Path,
+) -> Option<Vec<String>> {
     let args: Vec<String> = args
         .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -601,7 +607,12 @@ fn definition_command(
     let install = args.iter().position(|arg| arg == "install")?;
     let mut line = vec![binary.to_string_lossy().into_owned()];
     line.extend(args.iter().take(install).cloned());
-    line.extend(["definition".to_string(), format!("--{scope}")]);
+    line.extend([
+        "definition".to_string(),
+        format!("--{scope}"),
+        "-o".to_string(),
+    ]);
+    line.push(output.to_string_lossy().into_owned());
     let rest = args.iter().skip(install + 1);
     line.extend(
         rest.filter(|arg| {
@@ -612,13 +623,17 @@ fn definition_command(
         })
         .cloned(),
     );
-    let shell = Shell::new(Scope::User);
-    let words: Vec<String> = line.iter().map(|word| shell.quote(word)).collect();
-    Some(words.join(" "))
+    Some(line)
 }
 
-/// Prints the service definition of `scope`, and on standard error the copy it needs.
-fn print_definition(daemon: &Daemon, scope: Scope) -> Result<Outcome, Error> {
+/// Writes the service definition of `scope` to `output`, or to standard output without one.
+///
+/// It prints the copy the definition needs on standard error.
+fn write_definition(
+    daemon: &Daemon,
+    scope: Scope,
+    output: Option<&Path>,
+) -> Result<Outcome, Error> {
     let plan = daemon.manual_install_plan(scope)?;
     let Some(definition) = plan.definition() else {
         return Err(e!(Error::NoDefinition { scope }));
@@ -632,7 +647,10 @@ fn print_definition(daemon: &Daemon, scope: Scope) -> Result<Outcome, Error> {
             );
         }
     }
-    print!("{definition}");
+    match output {
+        Some(path) => files::write_file(path, definition)?,
+        None => print!("{definition}"),
+    }
     Ok(Outcome::SUCCESS)
 }
 
@@ -784,23 +802,23 @@ mod tests {
     #[test]
     fn definition_command_keeps_the_app_arguments() {
         let args = |line: &str| line.split(' ').map(OsString::from).collect::<Vec<_>>();
-        let binary = Path::new("/opt/x");
+        let line = |args, scope| {
+            definition_command(args, scope, Path::new("/opt/x"), Path::new("/u/x.service"))
+                .map(|words| words.join(" "))
+        };
 
         let user = args("daemon install --manual --port 22 --inplace --override -y");
         let system = args("--config c daemon install --manual --user");
 
         assert_eq!(
-            definition_command(user, Scope::User, binary).as_deref(),
-            Some("/opt/x daemon definition --user --port 22 --inplace --override")
+            line(user, Scope::User).as_deref(),
+            Some("/opt/x daemon definition --user -o /u/x.service --port 22 --inplace --override")
         );
         assert_eq!(
-            definition_command(system, Scope::System, binary).as_deref(),
-            Some("/opt/x --config c daemon definition --system")
+            line(system, Scope::System).as_deref(),
+            Some("/opt/x --config c daemon definition --system -o /u/x.service")
         );
-        assert_eq!(
-            definition_command(args("daemon run"), Scope::User, binary),
-            None
-        );
+        assert_eq!(line(args("daemon run"), Scope::User), None);
     }
     use crate::Paths;
 

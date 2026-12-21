@@ -348,11 +348,10 @@ impl Plan {
         self.script_with(None)
     }
 
-    /// Returns the script, with `definition` writing the service definition.
+    /// Returns the script, with the command of the words `definition` writing the definition.
     ///
-    /// `definition` is a command line printing the definition. The script then
-    /// runs it, and holds no copy of the definition.
-    pub(crate) fn script_with(&self, definition: Option<&str>) -> String {
+    /// The script then holds no copy of the definition.
+    pub(crate) fn script_with(&self, definition: Option<&[String]>) -> String {
         let shell = Shell::new(self.scope);
         let target = self.target();
         let mut lines = vec![
@@ -667,12 +666,12 @@ fn step_text(step: &Step, target: &Target<'_>) -> String {
 
 /// Returns the commands of a step, for the user to run by hand.
 ///
-/// With `definition`, a command line printing the service definition writes it.
+/// With `definition`, the command of these words writes the service definition.
 fn step_commands(
     step: &Step,
     target: &Target<'_>,
     shell: Shell,
-    definition: Option<&str>,
+    definition: Option<&[String]>,
 ) -> Vec<String> {
     let manager = target.manager;
     match step {
@@ -680,8 +679,10 @@ fn step_commands(
         Step::CopyBinary { from, to } => shell.copy_binary(from, to),
         Step::CreateDataDir { path } => manager.create_data_dir_commands(target, path, shell),
         Step::WriteDefinition { path, contents } => match definition {
-            Some(command) => shell.write_output(command, path),
-            None => shell.write_file(path, contents),
+            Some([program, args @ ..]) => {
+                vec![shell.command(&shell.quote(program), args.iter().map(String::as_str))]
+            }
+            _ => shell.write_file(path, contents),
         },
         Step::Register => manager.step_commands(ServiceStep::Register, target, shell),
         Step::AddFirewallRules => {
