@@ -88,13 +88,17 @@ impl Paths {
         let plist = format!("{}.plist", daemon.launchd_label());
         let log = format!("{name}.log");
         let paths = match scope {
-            Scope::System => Self {
-                binary: PathBuf::from("/usr/local/bin").join(name),
-                definition: Some(PathBuf::from("/Library/LaunchDaemons").join(plist)),
-                dirs: Dirs::same(PathBuf::from("/Library/Application Support").join(name))
-                    .with_cache(daemon, PathBuf::from("/Library/Caches").join(name)),
-                log_file: Some(PathBuf::from("/Library/Logs").join(log)),
-            },
+            // Users of the admin group can write /Library/Caches and /Library/Logs, and
+            // replace a file root writes there with a link.
+            Scope::System => {
+                let data = PathBuf::from("/Library/Application Support").join(name);
+                Self {
+                    binary: PathBuf::from("/usr/local/bin").join(name),
+                    definition: Some(PathBuf::from("/Library/LaunchDaemons").join(plist)),
+                    dirs: Dirs::same(data.clone()).with_cache(daemon, data.join("Caches")),
+                    log_file: Some(PathBuf::from("/var/log").join(log)),
+                }
+            }
             Scope::User => {
                 let home = home_dir()?;
                 Self {

@@ -149,8 +149,8 @@ These `Daemon` options change what the service does:
 | system service | systemd unit in `/etc/systemd/system` | launchd daemon in `/Library/LaunchDaemons` | Windows service |
 | system data | `/var/lib/<name>` | `/Library/Application Support/<name>` | `%ProgramData%\<name>` |
 | system config | `/etc/<name>` | `/Library/Application Support/<name>` | `%ProgramData%\<name>` |
-| system cache | `/var/cache/<name>` | `/Library/Caches/<name>` | `%ProgramData%\<name>\cache` |
-| system log | journal | `/Library/Logs/<name>.log` | `%ProgramData%\<name>\<name>.log` |
+| system cache | `/var/cache/<name>` | `/Library/Application Support/<name>/Caches` | `%ProgramData%\<name>\cache` |
+| system log | journal | `/var/log/<name>.log` | `%ProgramData%\<name>\<name>.log` |
 | user binary | `$XDG_BIN_HOME/<name>` or `~/.local/bin/<name>` | `~/.local/bin/<name>` | `%LOCALAPPDATA%\Programs\<name>\<name>.exe` |
 | user service | systemd user unit | launchd agent in `~/Library/LaunchAgents` | registry Run key, started at sign-in |
 | user data | `$XDG_STATE_HOME/<name>` or `~/.local/state/<name>` | `~/Library/Application Support/<name>` | `%LOCALAPPDATA%\<name>` |
