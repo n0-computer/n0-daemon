@@ -215,16 +215,9 @@ impl ServiceManager for WindowsService {
         if descriptor.create_dir(path)? {
             return Ok(());
         }
-        let metadata = fs::symlink_metadata(path).map_err(files::io_error("read", path))?;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(e!(Error::InsecureDirectory {
-                path: path.into(),
-                reason: "it is a link"
-            }));
-        }
-        check_owner(path)?;
+        check_trusted(path)?;
         descriptor.set(path)?;
-        visit_contents(path, &mut check_owner)
+        check_contents(path)
     }
 
     fn create_data_dir_commands(
@@ -708,40 +701,31 @@ fn account_sid(account: &str) -> Result<Vec<u8>, Error> {
     }
 }
 
-/// Calls `visit` for every entry below `dir`, each before the entries inside it.
-///
-/// # Errors
-///
-/// With [`Error::InsecureDirectory`] if an entry is a link, because it could lead outside `dir`.
-fn visit_contents(
-    dir: &Path,
-    visit: &mut impl FnMut(&Path) -> Result<(), Error>,
-) -> Result<(), Error> {
+/// Checks every entry below `dir` like [`check_trusted`], each before the entries inside it.
+fn check_contents(dir: &Path) -> Result<(), Error> {
     for entry in fs::read_dir(dir).map_err(files::io_error("read", dir))? {
         let path = entry.map_err(files::io_error("read", dir))?.path();
-        let metadata = fs::symlink_metadata(&path).map_err(files::io_error("read", &path))?;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(e!(Error::InsecureDirectory {
-                path: path.clone(),
-                reason: "it is a link"
-            }));
-        }
-        visit(&path)?;
-        if metadata.is_dir() {
-            visit_contents(&path, visit)?;
+        if check_trusted(&path)?.is_dir() {
+            check_contents(&path)?;
         }
     }
     Ok(())
 }
 
-/// Refuses `path` unless the Administrators group, the system, a service or this process's user owns it.
-fn check_owner(path: &Path) -> Result<(), Error> {
-    if has_trusted_owner(path)? {
-        return Ok(());
-    }
+/// Refuses `path` if it is a link, because it could lead elsewhere, or unless
+/// the Administrators group, the system, a service or this process's user owns it.
+fn check_trusted(path: &Path) -> Result<fs::Metadata, Error> {
+    let metadata = fs::symlink_metadata(path).map_err(files::io_error("read", path))?;
+    let reason = if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        "it is a link"
+    } else if !has_trusted_owner(path)? {
+        "it belongs to a user who is not an administrator"
+    } else {
+        return Ok(metadata);
+    };
     Err(e!(Error::InsecureDirectory {
         path: path.into(),
-        reason: "it belongs to a user who is not an administrator"
+        reason
     }))
 }
 
