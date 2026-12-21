@@ -127,7 +127,10 @@ impl Plan {
         if state.is_known_installed() {
             steps.push(Step::Stop);
         }
-        if !binary::is_same(&source, &target.layout.binary) {
+        // A copy replaces an installed binary that a user other than root can change.
+        let is_installed = binary::is_same(&source, &target.layout.binary)
+            && (target.scope == Scope::User || is_protected(&source, &target.layout.binary));
+        if !is_installed {
             steps.push(Step::CopyBinary {
                 from: source,
                 to: target.layout.binary.clone(),
@@ -180,10 +183,8 @@ impl Plan {
                     std::path::absolute(binary).map_err(files::io_error("find", binary))?;
                 files::check_path(&binary)?;
                 #[cfg(unix)]
-                if target.scope == Scope::System
-                    && let Some(dir) = binary.parent()
-                {
-                    files::check_root_only(dir)?;
+                if target.scope == Scope::System {
+                    files::check_root_only(&binary)?;
                 }
                 (binary, None)
             }
@@ -610,9 +611,7 @@ fn is_protected(binary: &Path, installed: &Path) -> bool {
     #[cfg(unix)]
     {
         let _ = installed;
-        binary
-            .parent()
-            .is_some_and(|dir| files::check_root_only(dir).is_ok())
+        files::check_root_only(binary).is_ok()
     }
     #[cfg(not(unix))]
     {

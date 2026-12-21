@@ -77,16 +77,18 @@ pub(crate) fn check_path(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Checks that only root can change `dir` and the directories above it.
+/// Checks that only root can change `path` and the directories above it, also where links lead.
 ///
 /// A root service must not run a binary that another user can replace.
 ///
 /// # Errors
 ///
-/// With [`Error::InsecureDirectory`] for the first directory another user can change.
+/// With [`Error::InsecureDirectory`] for the first file or directory another user can change.
 #[cfg(unix)]
-pub(crate) fn check_root_only(dir: &Path) -> Result<(), Error> {
-    for dir in dir.ancestors() {
+pub(crate) fn check_root_only(path: &Path) -> Result<(), Error> {
+    let resolved = path.ancestors().find_map(|path| path.canonicalize().ok());
+    let resolved = resolved.iter().flat_map(|path| path.ancestors());
+    for dir in path.ancestors().chain(resolved) {
         let metadata = match fs::metadata(dir) {
             Ok(metadata) => metadata,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
