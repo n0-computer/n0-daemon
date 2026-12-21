@@ -114,7 +114,7 @@ impl Daemon {
             windows_firewall: false,
             sandbox: false,
             start_record: false,
-            in_place: false,
+            in_place: option_env!("N0_DAEMON_PACKAGED").is_some_and(|value| !value.is_empty()),
             override_foreign: false,
         }
     }
@@ -228,7 +228,8 @@ impl Daemon {
     /// Runs the service from this binary where it is.
     ///
     /// A system service then needs a binary only root can change. On Windows
-    /// that is only the binary in [`Layout::binary`].
+    /// that is only the binary in [`Layout::binary`]. A package builds with
+    /// `N0_DAEMON_PACKAGED=1`, and such a build runs in place by default.
     #[must_use]
     pub fn in_place(mut self, enabled: bool) -> Self {
         self.in_place = enabled;
