@@ -95,6 +95,7 @@ pub struct Daemon {
     pub(crate) start_record: bool,
     pub(crate) in_place: bool,
     pub(crate) override_foreign: bool,
+    pub(crate) legacy_marker: Option<String>,
 }
 
 impl Daemon {
@@ -116,6 +117,7 @@ impl Daemon {
             start_record: false,
             in_place: option_env!("N0_DAEMON_PACKAGED").is_some_and(|value| !value.is_empty()),
             override_foreign: false,
+            legacy_marker: None,
         }
     }
 
@@ -244,6 +246,23 @@ impl Daemon {
     pub fn override_foreign(mut self, enabled: bool) -> Self {
         self.override_foreign = enabled;
         self
+    }
+
+    /// Counts a service whose definition holds `marker` as n0-daemon's, such as an older release's.
+    ///
+    /// An app moving to n0-daemon from its own install code passes text every
+    /// old definition holds. `install` then replaces the old service, and
+    /// `uninstall` removes it.
+    #[must_use]
+    pub fn legacy_marker(mut self, marker: impl Into<String>) -> Self {
+        self.legacy_marker = Some(marker.into());
+        self
+    }
+
+    /// Returns whether n0-daemon or the app's older install code wrote `definition`.
+    pub(crate) fn is_own_definition(&self, definition: &str) -> bool {
+        let marker = self.legacy_marker.as_deref();
+        definition.contains(SCOPE_ENV) || marker.is_some_and(|marker| definition.contains(marker))
     }
 
     /// Returns the name.

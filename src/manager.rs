@@ -3,11 +3,7 @@
 use std::{fmt, path::Path};
 
 use crate::{
-    Error, RunState, Scope,
-    daemon::{SCOPE_ENV, Target},
-    files, platform,
-    script::Shell,
-    status::Observation,
+    Error, RunState, Scope, daemon::Target, files, platform, script::Shell, status::Observation,
 };
 
 /// A step that only the service manager can run.
@@ -183,13 +179,11 @@ pub(crate) trait ServiceManager: fmt::Debug {
     }
 }
 
-/// Returns the path of the target's definition file if n0-daemon did not write it.
-///
-/// Every definition n0-daemon writes sets [`SCOPE_ENV`].
+/// Returns the path of the target's definition file if neither n0-daemon nor the app wrote it.
 pub(crate) fn unmarked_definition(target: &Target<'_>) -> Option<String> {
     let path = target.layout.definition.as_ref()?;
     let contents = std::fs::read_to_string(path).ok()?;
-    (!contents.contains(SCOPE_ENV)).then(|| path.display().to_string())
+    (!target.daemon.is_own_definition(&contents)).then(|| path.display().to_string())
 }
 
 /// Returns the service manager for `scope` on this platform.

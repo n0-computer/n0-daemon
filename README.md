@@ -132,6 +132,7 @@ These `Daemon` options change what the service does:
 | `after("sshd")` | The system service starts after sshd. launchd and user services ignore it. |
 | `sandbox(true)` | The Linux system service runs in a systemd sandbox. It can write only its data directory, and sees no home directories. |
 | `in_place(true)` | The service runs the binary where it is, as with `--inplace`. |
+| `legacy_marker("--port")` | `install` and `uninstall` take over a service whose definition holds the text, such as one an older release installed with its own code. |
 | `windows_firewall(true)` | The Windows system service gets firewall rules for UDP and outbound HTTPS, as iroh connections and relays need. |
 
 ## Without clap

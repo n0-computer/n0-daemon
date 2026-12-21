@@ -159,7 +159,9 @@ impl ServiceManager for WindowsService {
         let line = service.query_config().ok()?.executable_path;
         let line = line.to_string_lossy();
         let binary = target.layout.binary.to_string_lossy().to_lowercase();
-        (!line.to_lowercase().contains(&binary)).then(|| line.into_owned())
+        let is_own =
+            line.to_lowercase().contains(&binary) || target.daemon.is_own_definition(&line);
+        (!is_own).then(|| line.into_owned())
     }
 
     fn install_notes(&self, target: &Target<'_>) -> Vec<String> {

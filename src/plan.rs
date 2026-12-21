@@ -962,6 +962,21 @@ mod tests {
     }
 
     #[test]
+    fn install_and_uninstall_take_over_a_definition_with_the_legacy_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello").legacy_marker("--port");
+        fs::write(
+            dir.path().join("hello.service"),
+            "ExecStart=/x run --port 1\n",
+        )
+        .unwrap();
+        let target = || setup_target(&daemon, dir.path(), RunState::Stopped);
+
+        assert!(Plan::install(target()).is_ok());
+        assert!(Plan::uninstall(target(), false).is_ok());
+    }
+
+    #[test]
     fn uninstall_keeps_a_registration_it_cannot_see_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");
