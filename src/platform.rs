@@ -130,32 +130,26 @@ pub(crate) fn wait_until(
 /// With `lines`, it starts at the last lines. With `follow`, it keeps writing
 /// what is appended.
 pub(crate) fn print_log_file(path: &Path, lines: Option<usize>, follow: bool) -> Result<(), Error> {
-    let io_error = |source| {
-        e!(Error::Io {
-            action: "read",
-            path: path.into(),
-            source
-        })
-    };
-    let mut file = File::open(path).map_err(io_error)?;
+    let io_error = files::io_error("read", path);
+    let mut file = File::open(path).map_err(&io_error)?;
     if let Some(lines) = lines {
-        let start = tail_start(&mut file, lines).map_err(io_error)?;
-        file.seek(SeekFrom::Start(start)).map_err(io_error)?;
+        let start = tail_start(&mut file, lines).map_err(&io_error)?;
+        file.seek(SeekFrom::Start(start)).map_err(&io_error)?;
     }
     let mut stdout = io::stdout();
-    io::copy(&mut file, &mut stdout).map_err(io_error)?;
+    io::copy(&mut file, &mut stdout).map_err(&io_error)?;
     if !follow {
         return Ok(());
     }
     loop {
         thread::sleep(Duration::from_millis(250));
-        let position = file.stream_position().map_err(io_error)?;
-        let length = file.metadata().map_err(io_error)?.len();
+        let position = file.stream_position().map_err(&io_error)?;
+        let length = file.metadata().map_err(&io_error)?.len();
         if length < position {
-            file.seek(SeekFrom::Start(0)).map_err(io_error)?;
+            file.seek(SeekFrom::Start(0)).map_err(&io_error)?;
         }
-        io::copy(&mut file, &mut stdout).map_err(io_error)?;
-        stdout.flush().map_err(io_error)?;
+        io::copy(&mut file, &mut stdout).map_err(&io_error)?;
+        stdout.flush().map_err(&io_error)?;
     }
 }
 

@@ -92,12 +92,12 @@ pub(crate) fn check_root_only(dir: &Path) -> Result<(), Error> {
 }
 
 /// Returns a function that wraps an IO error about `path`.
-pub(crate) fn io_error(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Error {
+pub(crate) fn io_error(action: &'static str, path: &Path) -> impl Fn(io::Error) -> Error {
     let path: PathBuf = path.into();
     move |source| {
         e!(Error::Io {
             action,
-            path,
+            path: path.clone(),
             source
         })
     }

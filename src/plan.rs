@@ -176,13 +176,8 @@ impl Plan {
         let current = platform::current_exe()?;
         let (binary, source) = match binary {
             Some(binary) => {
-                let binary = std::path::absolute(binary).map_err(|source| {
-                    e!(Error::Io {
-                        action: "find",
-                        path: binary.to_path_buf(),
-                        source
-                    })
-                })?;
+                let binary =
+                    std::path::absolute(binary).map_err(files::io_error("find", binary))?;
                 #[cfg(unix)]
                 if target.scope == Scope::System
                     && let Some(dir) = binary.parent()

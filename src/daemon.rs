@@ -328,32 +328,22 @@ impl Daemon {
 
     /// Asks the service manager about the service in `scope`.
     pub fn status(&self, scope: Scope) -> Status {
-        match self.target(scope) {
-            Ok(target) => {
-                let observation = target.manager.observe(&target);
-                let record = target.record();
-                Status {
-                    scope,
-                    state: observation.state,
-                    pid: observation.pid,
-                    since: observation.since,
-                    version: record.as_ref().and_then(|record| record.version.clone()),
-                    args: record.map(|record| record.args),
-                    layout: Some(target.layout),
-                }
-            }
-            Err(err) => {
-                debug!(%scope, %err, "cannot determine the layout");
-                Status {
-                    scope,
-                    state: RunState::Unknown,
-                    pid: None,
-                    since: None,
-                    version: None,
-                    args: None,
-                    layout: None,
-                }
-            }
+        let target = self.target(scope);
+        let target = target
+            .inspect_err(|err| debug!(%scope, %err, "cannot determine the layout"))
+            .ok();
+        let observation = target.as_ref().map_or(RunState::Unknown.into(), |target| {
+            target.manager.observe(target)
+        });
+        let record = target.as_ref().and_then(Target::record);
+        Status {
+            scope,
+            state: observation.state,
+            pid: observation.pid,
+            since: observation.since,
+            version: record.as_ref().and_then(|record| record.version.clone()),
+            args: record.map(|record| record.args),
+            layout: target.map(|target| target.layout),
         }
     }
 

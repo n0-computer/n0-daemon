@@ -409,7 +409,7 @@ fn run_plan(
         println!("{name} is no longer installed as a {scope} service.");
     } else {
         println!("{name} is installed as a {scope} service.");
-        print_status(daemon, scope, hooks);
+        print_status(daemon, &daemon.status(scope), hooks);
     }
     Ok(Outcome::SUCCESS)
 }
@@ -429,7 +429,7 @@ fn control(
         return rerun_elevated(daemon, flags);
     }
     change(daemon, scope)?;
-    print_status(daemon, scope, hooks);
+    print_status(daemon, &daemon.status(scope), hooks);
     Ok(Outcome::SUCCESS)
 }
 
@@ -529,11 +529,7 @@ fn print_statuses(daemon: &Daemon, flags: ScopeArgs, hooks: &impl Hooks) -> Outc
                 if index > 0 {
                     println!();
                 }
-                let lines = hooks.status_lines(status);
-                print!(
-                    "{}",
-                    status_text(daemon, status, is_color_enabled(), &lines)
-                );
+                print_status(daemon, status, hooks);
             }
         }
     }
@@ -550,13 +546,12 @@ fn print_statuses(daemon: &Daemon, flags: ScopeArgs, hooks: &impl Hooks) -> Outc
     Outcome { exit_code }
 }
 
-/// Prints the state of the daemon in `scope`.
-fn print_status(daemon: &Daemon, scope: Scope, hooks: &impl Hooks) {
-    let status = daemon.status(scope);
-    let lines = hooks.status_lines(&status);
+/// Prints a status block, with the lines `hooks` add.
+fn print_status(daemon: &Daemon, status: &Status, hooks: &impl Hooks) {
+    let lines = hooks.status_lines(status);
     print!(
         "{}",
-        status_text(daemon, &status, is_color_enabled(), &lines)
+        status_text(daemon, status, is_color_enabled(), &lines)
     );
 }
 
