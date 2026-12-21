@@ -486,9 +486,11 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
             format!("Set-Service -Name {quoted} -Description {description}"),
         ]
     } else {
+        // New-Service makes a LocalSystem service. It stays disabled until
+        // sc.exe gives it its own account.
         vec![format!(
             "New-Service -Name {quoted} -DisplayName {quoted} -Description {description} \
-             -BinaryPathName {image_path} -StartupType Automatic | Out-Null"
+             -BinaryPathName {image_path} -StartupType Disabled | Out-Null"
         )]
     };
     let after = installed_after(daemon);
