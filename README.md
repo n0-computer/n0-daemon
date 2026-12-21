@@ -90,8 +90,8 @@ async fn run(ctx: DaemonCtx) -> Result<()> {
 
 `serve` passes `run` a `DaemonCtx`. Its shutdown token is cancelled when the
 service manager stops the service, or on SIGTERM or Ctrl-C. The same command
-thus also runs in the foreground. In the service, `ctx.dirs()` gives the data
-and config directories. Elsewhere, such as in the CLI, `daemon.dirs(scope)`
+thus also runs in the foreground. In the service, `ctx.dirs()` gives the data,
+config and cache directories. Elsewhere, such as in the CLI, `daemon.dirs(scope)`
 gives them.
 
 See [`examples/hello.rs`](examples/hello.rs) for a complete program.
@@ -101,7 +101,7 @@ See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 | Command | What it does |
 | --- | --- |
 | `install` | Copies the binary into place, then installs and starts the service. From a newer binary, it updates the service. |
-| `uninstall` | Removes the service and its binary. `--purge` also removes its data, config and log. |
+| `uninstall` | Removes the service, its binary and its cache. `--purge` also removes its data, config and log. |
 | `start`, `stop`, `restart` | Controls the installed service. |
 | `status` | Shows each installed scope like `systemctl status`. Exits with 3 when the service does not run, and 4 when it is not installed. |
 | `logs` | Prints the service's log. `-n N` prints the last lines, and `-f` keeps printing new ones. |
@@ -128,7 +128,8 @@ These `Daemon` options change what the service does:
 | --- | --- |
 | `start_record(true)` | The service records its version and arguments when it starts. `status` shows them, and an update plan names what it changes. |
 | `after("sshd")` | The system service starts after sshd. launchd and user services ignore it. |
-| `sandbox(true)` | The Linux system service runs in a systemd sandbox. It can write only its data directory, and sees no home directories. |
+| `sandbox(true)` | The Linux system service runs in a systemd sandbox. It can write only its data and cache directories, and sees no home directories. |
+| `cache(true)` | The daemon gets a cache directory, in `Dirs::cache`. Every uninstall removes it. |
 | `in_place(true)` | The service runs the binary where it is, as with `--inplace`. |
 | `legacy_marker("--port")` | `install` and `uninstall` take over a service whose definition holds the text, such as one an older release installed with its own code. |
 | `windows_firewall(true)` | The Windows system service gets firewall rules for UDP and outbound HTTPS, as iroh connections and relays need. |
@@ -148,15 +149,18 @@ These `Daemon` options change what the service does:
 | system service | systemd unit in `/etc/systemd/system` | launchd daemon in `/Library/LaunchDaemons` | Windows service |
 | system data | `/var/lib/<name>` | `/Library/Application Support/<name>` | `%ProgramData%\<name>` |
 | system config | `/etc/<name>` | `/Library/Application Support/<name>` | `%ProgramData%\<name>` |
+| system cache | `/var/cache/<name>` | `/Library/Caches/<name>` | `%ProgramData%\<name>\cache` |
 | system log | journal | `/Library/Logs/<name>.log` | `%ProgramData%\<name>\<name>.log` |
 | user binary | `$XDG_BIN_HOME/<name>` or `~/.local/bin/<name>` | `~/.local/bin/<name>` | `%LOCALAPPDATA%\Programs\<name>\<name>.exe` |
 | user service | systemd user unit | launchd agent in `~/Library/LaunchAgents` | registry Run key, started at sign-in |
 | user data | `$XDG_STATE_HOME/<name>` or `~/.local/state/<name>` | `~/Library/Application Support/<name>` | `%LOCALAPPDATA%\<name>` |
 | user config | `$XDG_CONFIG_HOME/<name>` or `~/.config/<name>` | `~/Library/Application Support/<name>` | `%APPDATA%\<name>` |
+| user cache | `$XDG_CACHE_HOME/<name>` or `~/.cache/<name>` | `~/Library/Caches/<name>` | `%LOCALAPPDATA%\<name>\cache` |
 | user log | journal | `~/Library/Logs/<name>.log` | `%LOCALAPPDATA%\<name>\<name>.log` |
 
 The data directory exists when the service starts. The app creates its config
-directory when it writes a config.
+and cache directories when it writes to them. Only a daemon with `cache(true)`
+has a cache directory.
 
 ## Packaging
 

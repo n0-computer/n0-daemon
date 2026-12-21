@@ -96,6 +96,7 @@ pub struct Daemon {
     pub(crate) after: Vec<String>,
     pub(crate) windows_firewall: bool,
     pub(crate) sandbox: bool,
+    pub(crate) has_cache: bool,
     pub(crate) start_record: bool,
     pub(crate) in_place: bool,
     pub(crate) override_foreign: bool,
@@ -118,6 +119,7 @@ impl Daemon {
             after: Vec::new(),
             windows_firewall: false,
             sandbox: false,
+            has_cache: false,
             start_record: false,
             in_place: IS_PACKAGED,
             override_foreign: false,
@@ -204,8 +206,9 @@ impl Daemon {
 
     /// Runs the Linux system service in a systemd sandbox.
     ///
-    /// The service can then write only its data directory. It still runs as
-    /// root, but in the sandbox it:
+    /// The service can then write only its data directory, and its cache
+    /// directory with [`Daemon::cache`]. It still runs as root, but in the
+    /// sandbox it:
     ///
     /// - cannot gain privileges
     /// - sees no home directories
@@ -217,6 +220,17 @@ impl Daemon {
     #[must_use]
     pub fn sandbox(mut self, enabled: bool) -> Self {
         self.sandbox = enabled;
+        self
+    }
+
+    /// Gives the daemon a cache directory, in [`Dirs::cache`].
+    ///
+    /// The cache holds files the daemon can create again. systemd creates it
+    /// for the Linux system service, and keeps it writable in the
+    /// [sandbox](Daemon::sandbox). Every uninstall removes it.
+    #[must_use]
+    pub fn cache(mut self, enabled: bool) -> Self {
+        self.has_cache = enabled;
         self
     }
 
@@ -302,6 +316,7 @@ impl Daemon {
         for path in [paths.definition.as_ref(), paths.log_file.as_ref()]
             .into_iter()
             .flatten()
+            .chain(paths.dirs.cache.as_ref())
             .chain([&paths.binary, &paths.dirs.data, &paths.dirs.config])
         {
             files::check_path(path)?;

@@ -27,7 +27,9 @@ pub struct Paths {
 
 /// The directories of a daemon in one scope.
 ///
-/// On macOS, and for a Windows system service, both are the same directory.
+/// On macOS, and for a Windows system service, the data and config directories
+/// are the same. The app creates the config and cache directories when it
+/// writes to them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Dirs {
@@ -35,6 +37,8 @@ pub struct Dirs {
     pub data: PathBuf,
     /// The directory for the daemon's configuration.
     pub config: PathBuf,
+    /// The directory for files the daemon can create again, with [`Daemon::cache`] set.
+    pub cache: Option<PathBuf>,
 }
 
 impl Paths {
@@ -50,6 +54,9 @@ impl Paths {
                 dirs: Dirs {
                     data: PathBuf::from("/var/lib").join(name),
                     config: PathBuf::from("/etc").join(name),
+                    cache: daemon
+                        .has_cache
+                        .then(|| PathBuf::from("/var/cache").join(name)),
                 },
                 log_file: None,
             },
@@ -61,6 +68,11 @@ impl Paths {
                     dirs: Dirs {
                         data: xdg_dir("XDG_STATE_HOME", ".local/state")?.join(name),
                         config: config.join(name),
+                        cache: daemon
+                            .has_cache
+                            .then(|| xdg_dir("XDG_CACHE_HOME", ".cache"))
+                            .transpose()?
+                            .map(|dir| dir.join(name)),
                     },
                     log_file: None,
                 }
@@ -79,7 +91,8 @@ impl Paths {
             Scope::System => Self {
                 binary: PathBuf::from("/usr/local/bin").join(name),
                 definition: Some(PathBuf::from("/Library/LaunchDaemons").join(plist)),
-                dirs: Dirs::same(PathBuf::from("/Library/Application Support").join(name)),
+                dirs: Dirs::same(PathBuf::from("/Library/Application Support").join(name))
+                    .with_cache(daemon, PathBuf::from("/Library/Caches").join(name)),
                 log_file: Some(PathBuf::from("/Library/Logs").join(log)),
             },
             Scope::User => {
@@ -87,7 +100,8 @@ impl Paths {
                 Self {
                     binary: home.join(".local/bin").join(name),
                     definition: Some(home.join("Library/LaunchAgents").join(plist)),
-                    dirs: Dirs::same(home.join("Library/Application Support").join(name)),
+                    dirs: Dirs::same(home.join("Library/Application Support").join(name))
+                        .with_cache(daemon, home.join("Library/Caches").join(name)),
                     log_file: Some(home.join("Library/Logs").join(log)),
                 }
             }
@@ -111,10 +125,14 @@ impl Paths {
                 let dirs = Dirs {
                     data: local.join(name),
                     config: roaming.join(name),
+                    cache: None,
                 };
                 (local.join("Programs"), dirs)
             }
         };
+        // Windows has no separate folder for caches.
+        let cache = dirs.data.join("cache");
+        let dirs = dirs.with_cache(daemon, cache);
         Ok(Self {
             binary: programs.join(name).join(exe),
             definition: None,
@@ -137,6 +155,16 @@ impl Dirs {
         Self {
             config: dir.clone(),
             data: dir,
+            cache: None,
+        }
+    }
+
+    /// Returns these directories, with `cache` if `daemon` keeps a cache.
+    #[cfg(any(target_os = "macos", windows))]
+    fn with_cache(self, daemon: &Daemon, cache: PathBuf) -> Self {
+        Self {
+            cache: daemon.has_cache.then_some(cache),
+            ..self
         }
     }
 }

@@ -268,7 +268,12 @@ fn unit(daemon: &Daemon, scope: Scope, paths: &Paths) -> String {
         .map(|(key, value)| format!("Environment={}\n", quote(&format!("{key}={value}"), "%")))
         .collect::<Vec<_>>()
         .concat();
-    // StateDirectory= keeps the data directory writable under ProtectSystem=strict.
+    // StateDirectory= and CacheDirectory= keep the directories writable under ProtectSystem=strict.
+    let cache = if daemon.has_cache {
+        format!("CacheDirectory={}\n", daemon.name)
+    } else {
+        String::new()
+    };
     let (order, state_directory, sandbox, wanted_by) = match scope {
         Scope::System => {
             let after = daemon
@@ -282,7 +287,7 @@ fn unit(daemon: &Daemon, scope: Scope, paths: &Paths) -> String {
                 .concat();
             (
                 format!("After=network-online.target\nWants=network-online.target\n{after}"),
-                format!("StateDirectory={}\n", daemon.name),
+                format!("StateDirectory={}\n{cache}", daemon.name),
                 if daemon.sandbox { SANDBOX } else { "" },
                 "multi-user.target",
             )
@@ -465,6 +470,7 @@ mod tests {
             dirs: Dirs {
                 data: PathBuf::from("/var/lib/pigeons"),
                 config: PathBuf::from("/etc/pigeons"),
+                cache: None,
             },
             log_file: None,
         }
@@ -525,6 +531,19 @@ mod tests {
     }
 
     #[test]
+    fn system_unit_lets_systemd_create_a_cache_only_for_a_daemon_with_one() {
+        let daemon = Daemon::new("pigeons").cache(true);
+
+        let system = unit(&daemon, Scope::System, &paths());
+        let user = unit(&daemon, Scope::User, &paths());
+        let without = unit(&Daemon::new("pigeons"), Scope::System, &paths());
+
+        assert!(system.contains("CacheDirectory=pigeons\n"), "{system}");
+        assert!(!user.contains("CacheDirectory"), "{user}");
+        assert!(!without.contains("CacheDirectory"), "{without}");
+    }
+
+    #[test]
     fn user_unit_starts_with_the_user_session() {
         let unit = unit(&Daemon::new("pigeons"), Scope::User, &paths());
 
@@ -542,6 +561,7 @@ mod tests {
             dirs: Dirs {
                 data: dir.path().to_path_buf(),
                 config: dir.path().to_path_buf(),
+                cache: None,
             },
             log_file: None,
         };
@@ -549,7 +569,8 @@ mod tests {
             .description("a test, 100% harmless")
             .args(["a b", "c\"d", "$e", "%f"])
             .after("time-sync.target")
-            .sandbox(true);
+            .sandbox(true)
+            .cache(true);
         let path = dir.path().join("n0-daemon-test.service");
 
         for scope in Scope::ALL {

@@ -97,6 +97,11 @@ pub enum Step {
         /// The directory.
         path: PathBuf,
     },
+    /// Removes the cache directory and everything in it.
+    RemoveCacheDir {
+        /// The directory.
+        path: PathBuf,
+    },
 }
 
 /// The kind of change a plan makes.
@@ -207,8 +212,14 @@ impl Plan {
         let dirs = &target.paths.dirs;
         let data_dir = Some(dirs.data.clone()).filter(|p| p.exists());
         let config_dir = Some(dirs.config.clone()).filter(|p| *p != dirs.data && p.exists());
-        let has_data = purge && (data_dir.is_some() || config_dir.is_some());
-        if state == RunState::NotInstalled && definition.is_none() && binary.is_none() && !has_data
+        // Every uninstall removes the cache, and a purge of the data removes a cache inside it.
+        let cache_dir = dirs
+            .cache
+            .clone()
+            .filter(|p| p.exists() && !(purge && p.starts_with(&dirs.data)));
+        let has_files =
+            cache_dir.is_some() || (purge && (data_dir.is_some() || config_dir.is_some()));
+        if state == RunState::NotInstalled && definition.is_none() && binary.is_none() && !has_files
         {
             return Err(e!(Error::NotInstalled {
                 name: daemon.name.clone(),
@@ -234,6 +245,7 @@ impl Plan {
         }
         steps.extend(definition.map(|path| Step::RemoveDefinition { path }));
         steps.extend(binary.map(|path| Step::RemoveBinary { path }));
+        steps.extend(cache_dir.map(|path| Step::RemoveCacheDir { path }));
         let log = target
             .paths
             .log_file
@@ -624,6 +636,12 @@ fn step_text(step: &Step, target: &Target<'_>) -> String {
                 path.display()
             )
         }
+        Step::RemoveCacheDir { path } => {
+            format!(
+                "Remove the cache directory {} and everything in it",
+                path.display()
+            )
+        }
     }
 }
 
@@ -664,9 +682,9 @@ fn step_commands(
                 .map(|path| shell.remove_file(path))
                 .collect()
         }
-        Step::RemoveDataDir { path } | Step::RemoveConfigDir { path } => {
-            vec![shell.remove_dir_all(path)]
-        }
+        Step::RemoveDataDir { path }
+        | Step::RemoveConfigDir { path }
+        | Step::RemoveCacheDir { path } => vec![shell.remove_dir_all(path)],
     }
 }
 
@@ -697,9 +715,9 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
             files::remove_file(path)?;
             files::remove_file(&platform::previous_log(path))
         }
-        Step::RemoveDataDir { path } | Step::RemoveConfigDir { path } => {
-            files::remove_dir_all(path)
-        }
+        Step::RemoveDataDir { path }
+        | Step::RemoveConfigDir { path }
+        | Step::RemoveCacheDir { path } => files::remove_dir_all(path),
     }
 }
 
@@ -835,6 +853,7 @@ mod tests {
                 dirs: Dirs {
                     data: dir.join("data"),
                     config: dir.join("config"),
+                    cache: None,
                 },
                 log_file: None,
             },
@@ -1150,6 +1169,30 @@ mod tests {
         assert!(!log.exists());
         assert!(!data_dir.exists());
         assert!(!config_dir.exists());
+    }
+
+    #[test]
+    fn uninstall_removes_the_cache_and_keeps_the_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let mut target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
+        let cache_dir = dir.path().join("cache");
+        target.paths.dirs.cache = Some(cache_dir.clone());
+        fs::create_dir(&target.paths.dirs.data).unwrap();
+        fs::create_dir(&cache_dir).unwrap();
+        let data_dir = target.paths.dirs.data.clone();
+
+        let plan = Plan::uninstall(target, false).unwrap();
+        plan.apply_with(|_, _| {}).unwrap();
+
+        assert_eq!(
+            plan.steps(),
+            [Step::RemoveCacheDir {
+                path: cache_dir.clone()
+            }]
+        );
+        assert!(!cache_dir.exists());
+        assert!(data_dir.exists());
     }
 
     #[test]

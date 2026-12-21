@@ -198,6 +198,7 @@ mod tests {
                 dirs: Dirs {
                     data: dir.to_path_buf(),
                     config: dir.to_path_buf(),
+                    cache: None,
                 },
                 log_file: None,
             }),

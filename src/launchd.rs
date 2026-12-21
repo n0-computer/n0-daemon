@@ -300,6 +300,7 @@ mod tests {
             dirs: Dirs {
                 data: home.join("Library/Application Support/pigeons"),
                 config: home.join("Library/Application Support/pigeons"),
+                cache: None,
             },
             log_file: Some(home.join("Library/Logs/pigeons.log")),
         };

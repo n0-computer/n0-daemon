@@ -762,6 +762,7 @@ mod tests {
                 dirs: Dirs {
                     data: path("data"),
                     config: path("config"),
+                    cache: None,
                 },
                 log_file: Some(path("pigeons.log")),
             }),
@@ -773,6 +774,7 @@ mod tests {
                 dirs: Dirs {
                     data: path("missing-data"),
                     config: path("missing-config"),
+                    cache: None,
                 },
                 log_file: Some(path("missing.log")),
             }),
