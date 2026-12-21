@@ -960,6 +960,20 @@ pub(crate) fn system_program(name: &str) -> Result<PathBuf, Error> {
     Ok(PathBuf::from(OsString::from_wide(dir)).join(name))
 }
 
+/// Returns a command running `script` in Windows PowerShell.
+pub(crate) fn powershell(script: &str) -> Result<Command, Error> {
+    let mut command = Command::new(system_program(r"WindowsPowerShell\v1.0\powershell.exe")?);
+    command.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        script,
+    ]);
+    Ok(command)
+}
+
 /// Spawns `command` without passing it this process's standard handles.
 ///
 /// Windows hands every inheritable handle to a child, so a long-lived child

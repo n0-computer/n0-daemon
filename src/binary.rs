@@ -6,7 +6,7 @@ use std::{fs, path::Path};
 #[cfg(windows)]
 use std::{
     os::windows::process::CommandExt as _,
-    process::{Command, Stdio},
+    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -99,7 +99,7 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
 /// Removes the installed binary and its directory.
 ///
 /// Windows cannot remove a running binary, and uninstalling usually runs the
-/// installed binary itself. Then a detached `cmd` removes it once this
+/// installed binary itself. Then a detached PowerShell removes it once this
 /// process exits. A daemon that just stopped may still hold its binary for a
 /// moment, so the removal is retried.
 #[cfg(windows)]
@@ -125,23 +125,18 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
         }
         Err(err) if is_running_binary => {
             debug!(path = %path.display(), %err, "removing the binary after this process exits");
+            let quote = |path: &Path| crate::script::literal(&path.to_string_lossy());
             let rmdir = dir
-                .map(|dir| format!(" & rmdir \"{}\"", dir.display()))
+                .map(|dir| format!("; Remove-Item -LiteralPath {}", quote(dir)))
                 .unwrap_or_default();
-            // Two pings of the local host wait about two seconds for this process
-            // to exit. The timeout command of cmd needs a console.
             let script = format!(
-                "/C ping -n 3 127.0.0.1 >NUL & del /F /Q \"{}\"{rmdir}",
-                path.display()
+                "Wait-Process -Id {} -Timeout 60 -ErrorAction SilentlyContinue; \
+                 Remove-Item -Force -LiteralPath {}{rmdir}",
+                std::process::id(),
+                quote(path)
             );
-            let cmd = crate::windows::system_program("cmd.exe")?;
-            let mut command = Command::new(&cmd);
-            // cmd looks for `ping` in its current directory first.
-            if let Some(system_dir) = cmd.parent() {
-                command.current_dir(system_dir);
-            }
+            let mut command = crate::windows::powershell(&script)?;
             command
-                .raw_arg(&script)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -150,7 +145,7 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
                 .map(drop)
                 .map_err(|source| {
                     e!(Error::Spawn {
-                        command: format!("cmd.exe {script}"),
+                        command: format!("powershell.exe -Command {script}"),
                         source
                     })
                 })

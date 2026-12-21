@@ -1,6 +1,6 @@
 //! Windows Firewall rules for the system service.
 
-use std::{path::Path, process::Command};
+use std::path::Path;
 
 use crate::{Error, platform, script::literal, windows};
 
@@ -57,14 +57,5 @@ pub(crate) fn remove_command(name: &str) -> String {
 
 /// Runs a PowerShell script.
 fn powershell(script: &str) -> Result<(), Error> {
-    let powershell = windows::system_program(r"WindowsPowerShell\v1.0\powershell.exe")?;
-    platform::run(Command::new(powershell).args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        script,
-    ]))
-    .map(drop)
+    platform::run(&mut windows::powershell(script)?).map(drop)
 }
