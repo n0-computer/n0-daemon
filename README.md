@@ -167,6 +167,11 @@ packages them later. n0-daemon keeps the two apart:
   `definition --system --inplace` with the package's paths.
 - A user who installed by hand before the package came runs `uninstall` to hand
   the service over. The data directory stays.
+- A binary in the Nix store runs from its profile's link, such as
+  `~/.nix-profile/bin/<name>`, and is not copied. A copy would keep using store
+  libraries garbage collection can remove. A Nix package needs no
+  `N0_DAEMON_PACKAGED`. A system service needs the binary in a profile only root
+  changes, such as `/nix/var/nix/profiles/default`.
 - For a newer version than the package's, run the newer binary's `install
   --override`. On systemd its unit in `/etc` shadows the package's unit. The
   `uninstall` plan prints the command to start the package's unit again.

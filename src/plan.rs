@@ -20,6 +20,15 @@ use crate::{
     status,
 };
 
+/// The directory Nix keeps its packages in.
+const NIX_STORE: &str = "/nix/store";
+
+/// The Nix profiles only root changes.
+const NIX_ROOT_PROFILES: [&str; 2] = [
+    "/run/current-system/sw/bin",
+    "/nix/var/nix/profiles/default/bin",
+];
+
 /// A single change a [`Plan`] makes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -449,9 +458,14 @@ fn check_own(target: &Target<'_>) -> Result<(), Error> {
 /// The service runs a copy in the layout's place, unless the daemon runs in place.
 fn service_binary(target: &Target<'_>) -> Result<(PathBuf, Option<PathBuf>), Error> {
     let current = platform::current_exe()?;
+    // Garbage collection can remove the libraries a copy out of the Nix store uses.
+    let (current, in_place) = match nix_profile_link(&current, target.scope)? {
+        Some(link) => (link, true),
+        None => (current, target.daemon.in_place),
+    };
     let installed = &target.layout.binary;
     let is_system = target.scope == Scope::System;
-    if target.daemon.in_place {
+    if in_place {
         // A system service must not run a binary another user can replace.
         #[cfg(unix)]
         if is_system {
@@ -474,6 +488,41 @@ fn service_binary(target: &Target<'_>) -> Result<(PathBuf, Option<PathBuf>), Err
     let is_installed =
         binary::is_same(&current, installed) && (!is_system || is_protected(&current, installed));
     Ok((installed.clone(), (!is_installed).then_some(current)))
+}
+
+/// Returns the link a Nix profile has to `binary`, if `binary` is in the Nix store.
+///
+/// A system service looks in the profiles only root changes first.
+///
+/// # Errors
+///
+/// With [`Error::NixStore`] if no profile links to `binary`.
+fn nix_profile_link(binary: &Path, scope: Scope) -> Result<Option<PathBuf>, Error> {
+    let Ok(real) = binary.canonicalize() else {
+        return Ok(None);
+    };
+    if !real.starts_with(NIX_STORE) {
+        return Ok(None);
+    }
+    let search = env::var_os("PATH").unwrap_or_default();
+    let on_path = env::split_paths(&search);
+    let root = NIX_ROOT_PROFILES.iter().map(PathBuf::from);
+    let dirs: Vec<PathBuf> = match scope {
+        Scope::System => root.chain(on_path).collect(),
+        Scope::User => on_path.chain(root).collect(),
+    };
+    match find_link(&real, dirs) {
+        Some(link) => Ok(Some(link)),
+        None => Err(e!(Error::NixStore { binary: real })),
+    }
+}
+
+/// Returns the first link in `dirs` to `binary`, outside the Nix store.
+fn find_link(binary: &Path, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    let name = binary.file_name()?;
+    dirs.into_iter().map(|dir| dir.join(name)).find(|link| {
+        !link.starts_with(NIX_STORE) && link.canonicalize().is_ok_and(|path| path == binary)
+    })
 }
 
 /// Returns a note if the service runs a copy in a directory off the search path.
@@ -959,6 +1008,31 @@ mod tests {
             "{uninstall}"
         );
         assert!(Plan::install(target(&overriding)).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_link_returns_the_first_link_to_the_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let (store, other, empty, profile) = (
+            dir.join("store"),
+            dir.join("other"),
+            dir.join("empty"),
+            dir.join("profile"),
+        );
+        for path in [&store, &other, &empty, &profile] {
+            fs::create_dir(path).unwrap();
+        }
+        let binary = store.join("hello");
+        fs::write(&binary, "").unwrap();
+        fs::write(other.join("hello"), "").unwrap();
+        std::os::unix::fs::symlink(&binary, profile.join("hello")).unwrap();
+
+        let dirs = [empty.clone(), other.clone(), profile.clone()];
+
+        assert_eq!(find_link(&binary, dirs), Some(profile.join("hello")));
+        assert_eq!(find_link(&binary, [empty, other]), None);
     }
 
     #[test]

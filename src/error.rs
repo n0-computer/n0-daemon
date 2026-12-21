@@ -69,6 +69,16 @@ pub enum Error {
         /// The reason the directory is not safe.
         reason: &'static str,
     },
+    /// The binary is in the Nix store, and no Nix profile links to it.
+    #[error(
+        "{} is in the Nix store, and no Nix profile links to it, so garbage collection can \
+         remove it. Install it into a profile, and run it from there.",
+        binary.display()
+    )]
+    NixStore {
+        /// The binary.
+        binary: PathBuf,
+    },
     /// A service of the daemon's name is installed, and n0-daemon did not install it.
     #[error(
         "{name} is installed as a service from {origin}, and n0-daemon did not install it. \
