@@ -6,7 +6,7 @@ service on Linux, macOS and Windows.
 Here the [hello example](examples/hello.rs) installs itself as a user service.
 Pass `--system` instead for a system service:
 
-```sh
+```text
 $ ~/Downloads/hello daemon install --user
 This installs hello 0.1.0 as a user service:
 
