@@ -466,7 +466,7 @@ fn installed_after(daemon: &Daemon) -> Vec<&str> {
     after.filter(|name| is_service_installed(name)).collect()
 }
 
-/// Returns the PowerShell commands doing what [`register`] does.
+/// Returns the PowerShell commands doing what [`WindowsService::register`] does.
 fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
     let daemon = target.daemon;
     let name = &daemon.name;

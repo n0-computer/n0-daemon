@@ -13,7 +13,7 @@
 //! downloaded binary can install itself. The service runs the
 //! binary's own entry point through [`Daemon::serve`].
 //!
-//! With the `clap` feature, [`DaemonCommand`] adds all of this as a
+//! With the `clap` feature, `DaemonCommand` adds all of this as a
 //! subcommand.
 //!
 //! # Examples
