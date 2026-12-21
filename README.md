@@ -1,7 +1,10 @@
 # n0-daemon
 
 n0-daemon lets a single downloaded binary install itself as a service, and run
-as one, on Linux, macOS and Windows.
+as one, on Linux, macOS and Windows. The binary either installs itself, or
+prints the commands for the user to run.
+
+`install` shows its plan, asks, and then applies it:
 
 ```sh
 $ ./pigeons daemon install --system
@@ -15,6 +18,35 @@ This installs pigeons 0.3.0 as a system service:
 Pass --manual to get the commands instead, and run them yourself.
 
 Continue? [y/N]
+```
+
+`install --manual` prints the same steps as commands to read and run, and
+changes nothing. It is for users who do not want a program to change their
+system:
+
+```sh
+$ ./pigeons daemon install --manual --system
+# This script installs pigeons 0.3.0 as a system service.
+# Nothing has run yet. Read the commands, then run them yourself.
+
+# 1. Copy /home/me/Downloads/pigeons to /usr/local/bin/pigeons
+sudo install -m 0755 /home/me/Downloads/pigeons /usr/local/bin/pigeons
+
+# 2. Write the service definition /etc/systemd/system/pigeons.service to run `/usr/local/bin/pigeons roost --ssh-port 22`
+sudo tee /etc/systemd/system/pigeons.service > /dev/null <<'EOF'
+[Unit]
+Description=carrier pigeons for your SSH connections
+...
+EOF
+
+# 3. Enable pigeons.service to start at boot
+sudo systemctl daemon-reload
+sudo systemctl enable pigeons.service
+
+# 4. Start pigeons.service
+sudo systemctl restart pigeons.service
+
+# Note: The system service runs a copy of the binary, so that only root can change what it runs. Pass --binary with a path only root can change to run another binary.
 ```
 
 ## Usage
@@ -66,9 +98,8 @@ exits like it: with 3 when the service does not run, and with 4 when it is not
 installed. `uninstall --purge` also removes the data directory and the log
 file, and `logs --lines N` prints only the last lines.
 
-`install` prints its plan and asks before it changes anything. Running it from
-a newer binary updates the installed daemon: it stops the service, replaces
-the binary and the definition, and starts it again.
+Running `install` from a newer binary updates the installed daemon: it stops
+the service, replaces the binary and the definition, and starts it again.
 
 A command that changes the system service without the rights for it shows its
 plan first, and then asks. It runs again through sudo, or elevated after a
@@ -99,41 +130,12 @@ See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 
 ## By hand
 
-For users who do not want a program to change their system, `install
---manual` prints the steps as commands to read and run, and changes nothing:
-
-```sh
-$ pigeons daemon install --manual --user
-# This script installs pigeons 0.3.0 as a user service.
-# Nothing has run yet. Read the commands, then run them yourself.
-
-# 1. Create the data directory /home/me/.local/share/pigeons
-mkdir -p /home/me/.local/share/pigeons
-
-# 2. Write the service definition /home/me/.config/systemd/user/pigeons.service to run `/home/me/.cargo/bin/pigeons roost --ssh-port 22`
-mkdir -p /home/me/.config/systemd/user
-cat > /home/me/.config/systemd/user/pigeons.service <<'EOF'
-[Unit]
-Description=carrier pigeons for your SSH connections
-...
-EOF
-
-# 3. Enable pigeons.service to start at login
-systemctl --user daemon-reload
-systemctl --user enable pigeons.service
-
-# 4. Start pigeons.service
-systemctl --user restart pigeons.service
-
-# Note: The service runs /home/me/.cargo/bin/pigeons. Pass --binary to run another binary.
-```
-
-The service runs the binary where it is, or the binary `--binary` names. A
-binary from a package manager thus stays where the package manager put it. A
-system service runs a copy in the system binary directory if a user other than
-root could change the binary. For a system service, `--binary` must name a
-place only root can change. Commands for the system scope use sudo, and on
-Windows the script is for PowerShell.
+With `--manual`, the service runs the binary where it is, or the binary
+`--binary` names. A binary from a package manager thus stays where the package
+manager put it. A system service runs a copy in the system binary directory if a
+user other than root could change the binary. For a system service, `--binary`
+must name a place only root can change. Commands for the system scope use sudo,
+and on Windows the script is for PowerShell.
 
 `uninstall --manual` prints the commands that remove the service. `definition`
 prints only the service definition, such as the systemd unit or the launchd
