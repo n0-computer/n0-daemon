@@ -112,29 +112,18 @@ pub struct Plan {
 
 impl Plan {
     /// Returns the plan that installs the running binary as the target's daemon.
-    pub(crate) fn install(target: Target<'_>) -> Result<Self, Error> {
+    pub(crate) fn install(mut target: Target<'_>) -> Result<Self, Error> {
         let (daemon, manager) = (target.daemon, target.manager);
-        let source = platform::current_exe()?;
-        #[cfg(unix)]
-        if target.scope == Scope::System
-            && let Some(dir) = target.layout.binary.parent()
-        {
-            files::check_root_only(dir)?;
-        }
+        let (binary, source) = service_binary(&target)?;
+        target.layout.binary.clone_from(&binary);
         let state = manager.state(&target);
         let mut steps = Vec::new();
         // launchd keeps the old definition of a loaded job, even a stopped one.
         if state.is_known_installed() {
             steps.push(Step::Stop);
         }
-        // A copy replaces an installed binary that a user other than root can change.
-        let is_installed = binary::is_same(&source, &target.layout.binary)
-            && (target.scope == Scope::User || is_protected(&source, &target.layout.binary));
-        if !is_installed {
-            steps.push(Step::CopyBinary {
-                from: source,
-                to: target.layout.binary.clone(),
-            });
+        if let Some(from) = source {
+            steps.push(Step::CopyBinary { from, to: binary });
         }
         if manager.has_data_dir_permissions(&target)
             || (!manager.creates_data_dir(&target) && !target.layout.data_dir.is_dir())
@@ -155,15 +144,7 @@ impl Plan {
                 args_text(&daemon.args)
             ));
         }
-        if let Some(dir) = target.layout.binary.parent()
-            && !is_on_path(dir)
-        {
-            notes.push(format!(
-                "{} is not on your PATH. Add it to run {} by name.",
-                dir.display(),
-                daemon.name
-            ));
-        }
+        notes.extend(path_note(&target));
         let action = install_action(state, &target);
         Ok(Self::new(target, action, steps, notes))
     }
@@ -171,63 +152,17 @@ impl Plan {
     /// Returns the plan for the user to install the target's daemon by hand.
     ///
     /// [`Daemon::manual_install_plan`] describes the plan.
-    pub(crate) fn manual_install(
-        mut target: Target<'_>,
-        binary: Option<&Path>,
-    ) -> Result<Self, Error> {
+    pub(crate) fn manual_install(mut target: Target<'_>) -> Result<Self, Error> {
         let manager = target.manager;
-        let current = platform::current_exe()?;
-        let (binary, source) = match binary {
-            Some(binary) => {
-                let binary =
-                    std::path::absolute(binary).map_err(files::io_error("find", binary))?;
-                files::check_path(&binary)?;
-                #[cfg(unix)]
-                if target.scope == Scope::System {
-                    files::check_root_only(&binary)?;
-                }
-                (binary, None)
-            }
-            None if target.scope == Scope::User
-                || is_protected(&current, &target.layout.binary) =>
-            {
-                (current, None)
-            }
-            None => {
-                #[cfg(unix)]
-                if let Some(dir) = target.layout.binary.parent() {
-                    files::check_root_only(dir)?;
-                }
-                (target.layout.binary.clone(), Some(current))
-            }
-        };
+        let (binary, source) = service_binary(&target)?;
         target.layout.binary.clone_from(&binary);
         let state = manager.state(&target);
         let mut steps = Vec::new();
         if manager.has_stop_before_update() && state.is_known_installed() {
             steps.push(Step::Stop);
         }
-        let mut notes = Vec::new();
-        match source {
-            Some(from) => {
-                let admins = if cfg!(windows) {
-                    "administrators"
-                } else {
-                    "root"
-                };
-                notes.push(format!(
-                    "The service runs a copy only {admins} can change. Pass --binary to run \
-                     another such binary."
-                ));
-                steps.push(Step::CopyBinary {
-                    from,
-                    to: binary.clone(),
-                });
-            }
-            None => notes.push(format!(
-                "The service runs {}. Pass --binary to run another binary.",
-                binary.display()
-            )),
+        if let Some(from) = source {
+            steps.push(Step::CopyBinary { from, to: binary });
         }
         if !manager.creates_data_dir(&target) {
             steps.push(Step::CreateDataDir {
@@ -235,7 +170,8 @@ impl Plan {
             });
         }
         push_service_steps(&mut steps, &target)?;
-        notes.extend(manager.install_notes(&target));
+        let mut notes = manager.install_notes(&target);
+        notes.extend(path_note(&target));
         let action = install_action(state, &target);
         Ok(Self::new(target, action, steps, notes))
     }
@@ -487,6 +423,50 @@ impl Plan {
             .chain(notes)
             .collect()
     }
+}
+
+/// Returns the binary the target's service runs, and the binary to copy there first.
+///
+/// The service runs a copy in the layout's place, unless the daemon runs in place.
+fn service_binary(target: &Target<'_>) -> Result<(PathBuf, Option<PathBuf>), Error> {
+    let current = platform::current_exe()?;
+    let installed = &target.layout.binary;
+    let is_system = target.scope == Scope::System;
+    if target.daemon.in_place {
+        // A system service must not run a binary that another user can replace.
+        #[cfg(unix)]
+        if is_system {
+            files::check_root_only(&current)?;
+        }
+        #[cfg(not(unix))]
+        if is_system && !binary::is_same(&current, installed) {
+            return Err(e!(Error::InsecureDirectory {
+                path: current,
+                reason: "a system service runs only its copy in Program Files"
+            }));
+        }
+        return Ok((current, None));
+    }
+    #[cfg(unix)]
+    if is_system && let Some(dir) = installed.parent() {
+        files::check_root_only(dir)?;
+    }
+    // A copy replaces an installed binary that a user other than root can change.
+    let is_installed =
+        binary::is_same(&current, installed) && (!is_system || is_protected(&current, installed));
+    Ok((installed.clone(), (!is_installed).then_some(current)))
+}
+
+/// Returns a note if the service runs a copy in a directory off the search path.
+fn path_note(target: &Target<'_>) -> Option<String> {
+    let dir = target.layout.binary.parent()?;
+    (!target.daemon.in_place && !is_on_path(dir)).then(|| {
+        format!(
+            "{} is not on your PATH. Add it to run {} by name.",
+            dir.display(),
+            target.daemon.name
+        )
+    })
 }
 
 /// Adds the steps to write the definition, register the service and start it.
@@ -835,18 +815,22 @@ mod tests {
     }
 
     #[test]
-    fn manual_install_runs_this_binary_where_it_is() {
+    fn manual_install_copies_this_binary() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");
         let target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
-        let data_dir = target.layout.data_dir.clone();
+        let (binary, data_dir) = (target.layout.binary.clone(), target.layout.data_dir.clone());
         let current = env::current_exe().unwrap();
 
-        let plan = Plan::manual_install(target, None).unwrap();
+        let plan = Plan::manual_install(target).unwrap();
 
         assert_eq!(
             plan.steps(),
             [
+                Step::CopyBinary {
+                    from: current,
+                    to: binary.clone(),
+                },
                 Step::CreateDataDir { path: data_dir },
                 Step::WriteDefinition {
                     path: dir.path().join("hello.service"),
@@ -856,22 +840,18 @@ mod tests {
                 Step::Start,
             ]
         );
-        assert_eq!(plan.layout().binary, current);
+        assert_eq!(plan.layout().binary, binary);
         assert_eq!(plan.definition(), Some("definition"));
         assert_eq!(plan.action(), Action::Install);
     }
 
     #[test]
-    fn manual_install_runs_the_given_binary_and_stops_an_installed_service() {
+    fn manual_install_in_place_runs_this_binary_and_stops_an_installed_service() {
         let dir = tempfile::tempdir().unwrap();
-        let daemon = Daemon::new("hello");
-        let binary = dir.path().join("elsewhere").join("hello");
+        let daemon = Daemon::new("hello").in_place(true);
 
-        let plan = Plan::manual_install(
-            setup_target(&daemon, dir.path(), RunState::Running),
-            Some(&binary),
-        )
-        .unwrap();
+        let plan =
+            Plan::manual_install(setup_target(&daemon, dir.path(), RunState::Running)).unwrap();
 
         assert_eq!(plan.steps().first(), Some(&Step::Stop));
         assert!(
@@ -880,7 +860,7 @@ mod tests {
                 .iter()
                 .any(|step| matches!(step, Step::CopyBinary { .. }))
         );
-        assert_eq!(plan.layout().binary, binary);
+        assert_eq!(plan.layout().binary, env::current_exe().unwrap());
         assert_eq!(plan.action(), Action::Update);
     }
 
@@ -892,7 +872,7 @@ mod tests {
         target.scope = Scope::System;
         target.layout.binary = PathBuf::from("/usr/bin/n0-daemon-test-hello");
 
-        let plan = Plan::manual_install(target, None).unwrap();
+        let plan = Plan::manual_install(target).unwrap();
 
         assert_eq!(
             plan.steps().first(),
@@ -905,13 +885,13 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn manual_system_install_refuses_a_given_binary_others_can_change() {
+    fn system_install_in_place_refuses_a_binary_others_can_change() {
         let dir = tempfile::tempdir().unwrap();
-        let daemon = Daemon::new("hello");
+        let daemon = Daemon::new("hello").in_place(true);
         let mut target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
         target.scope = Scope::System;
 
-        let err = Plan::manual_install(target, Some(&dir.path().join("hello"))).unwrap_err();
+        let err = Plan::manual_install(target).unwrap_err();
 
         assert!(matches!(err, Error::InsecureDirectory { .. }), "{err}");
     }
@@ -924,20 +904,20 @@ mod tests {
         let data_dir = target.layout.data_dir.to_string_lossy().into_owned();
         let quoted = Shell::new(Scope::User).quote(&data_dir);
 
-        let script = Plan::manual_install(target, None).unwrap().script();
+        let script = Plan::manual_install(target).unwrap().script();
 
         assert!(
             script.starts_with("# This script installs hello 1.2.0 as a user service.\n"),
             "{script}"
         );
-        assert!(script.contains("\n# 2. Write "), "{script}");
+        assert!(script.contains("\n# 1. Copy "), "{script}");
+        assert!(script.contains("\n# 3. Write "), "{script}");
         assert!(
-            script.contains("\n# 3. Register the service\nfake Register\n"),
+            script.contains("\n# 4. Register the service\nfake Register\n"),
             "{script}"
         );
-        assert!(script.contains("\n# Note: The service runs "), "{script}");
         if cfg!(unix) {
-            let create = format!("# 1. Create the data directory {data_dir}\nmkdir -p {quoted}\n");
+            let create = format!("# 2. Create the data directory {data_dir}\nmkdir -p {quoted}\n");
             assert!(script.contains(&create), "{script}");
             assert!(script.contains("<<'EOF'\ndefinition\nEOF\n"), "{script}");
         }

@@ -1,9 +1,6 @@
 //! The description of a daemon and the scope it is installed in.
 
-use std::{
-    future::Future,
-    path::{Path, PathBuf},
-};
+use std::{future::Future, path::PathBuf};
 
 use n0_error::e;
 use tracing::debug;
@@ -80,6 +77,10 @@ impl Scope {
 /// # Ok::<(), n0_daemon::Error>(())
 /// ```
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each bool is a separate builder option"
+)]
 pub struct Daemon {
     pub(crate) name: String,
     pub(crate) label: Option<String>,
@@ -92,6 +93,7 @@ pub struct Daemon {
     pub(crate) windows_firewall: bool,
     pub(crate) sandbox: bool,
     pub(crate) start_record: bool,
+    pub(crate) in_place: bool,
 }
 
 impl Daemon {
@@ -111,6 +113,7 @@ impl Daemon {
             windows_firewall: false,
             sandbox: false,
             start_record: false,
+            in_place: false,
         }
     }
 
@@ -220,6 +223,16 @@ impl Daemon {
         self
     }
 
+    /// Runs the service from this binary where it is, instead of a copy in [`Layout::binary`].
+    ///
+    /// A system service then needs a binary only root can change. On Windows
+    /// that is only the binary in [`Layout::binary`].
+    #[must_use]
+    pub fn in_place(mut self, enabled: bool) -> Self {
+        self.in_place = enabled;
+        self
+    }
+
     /// Returns the name.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -254,7 +267,8 @@ impl Daemon {
 
     /// Returns the steps installing this binary as a service in `scope`.
     ///
-    /// Installing over an existing installation replaces its binary and
+    /// The service runs a copy in [`Layout::binary`], unless the daemon runs
+    /// [in place](Daemon::in_place). Installing over an existing installation replaces its binary and
     /// definition and restarts it, so running `install` from a newer binary
     /// updates the daemon. Building the plan changes nothing and needs no
     /// rights, so an app can show the plan before it asks for them.
@@ -269,28 +283,26 @@ impl Daemon {
 
     /// Returns the steps installing the service in `scope`, for the user to run by hand.
     ///
-    /// The service runs `binary`, or else this binary where it is. A system
-    /// service runs a copy in [`Layout::binary`] instead if a user other than
-    /// root or an administrator can replace this binary. Building the plan
-    /// changes nothing and needs neither rights nor a running service manager.
-    /// [`Plan::script`] returns its commands.
+    /// The service runs the same binary as with [`Daemon::install_plan`].
+    /// Building the plan changes nothing and needs neither rights nor a running
+    /// service manager. [`Plan::script`] returns its commands.
     ///
     /// # Errors
     ///
-    /// With [`Error::InsecureDirectory`] if `binary` is for a system service
-    /// and a user other than root can replace it.
+    /// With [`Error::InsecureDirectory`] if a system service would run a binary
+    /// a user other than root can replace.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// use n0_daemon::{Daemon, Scope};
     ///
-    /// let plan = Daemon::new("hello").manual_install_plan(Scope::User, None)?;
+    /// let plan = Daemon::new("hello").manual_install_plan(Scope::User)?;
     /// print!("{}", plan.script());
     /// # Ok::<(), n0_daemon::Error>(())
     /// ```
-    pub fn manual_install_plan(&self, scope: Scope, binary: Option<&Path>) -> Result<Plan, Error> {
-        Plan::manual_install(self.target(scope)?, binary)
+    pub fn manual_install_plan(&self, scope: Scope) -> Result<Plan, Error> {
+        Plan::manual_install(self.target(scope)?)
     }
 
     /// Returns the steps removing the service and its binary from `scope`.

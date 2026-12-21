@@ -37,15 +37,13 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         #[arg(short, long)]
         yes: bool,
         /// Print the install commands to run yourself, and change nothing.
-        ///
-        /// The service then runs this binary where it is, or the binary given with
-        /// --binary. A system service runs a copy only root or administrators can
-        /// change, if others can change this binary.
         #[arg(long)]
         manual: bool,
-        /// The binary the service runs, with --manual.
-        #[arg(long, value_name = "PATH", requires = "manual")]
-        binary: Option<PathBuf>,
+        /// Run this binary where it is, instead of a copy.
+        ///
+        /// A system service needs a binary only root can change.
+        #[arg(long)]
+        inplace: bool,
         /// Marks the elevated copy of the command.
         ///
         /// On Windows it holds the file for the copy's output.
@@ -144,9 +142,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
-        /// The binary the service runs. Defaults to this binary.
-        #[arg(long, value_name = "PATH")]
-        binary: Option<PathBuf>,
+        /// Run this binary where it is, instead of a copy.
+        #[arg(long)]
+        inplace: bool,
     },
 }
 
@@ -226,11 +224,12 @@ impl<A: clap::Args> DaemonCommand<A> {
             DaemonCommand::Install {
                 scope: flags,
                 manual: true,
-                binary,
+                inplace,
                 ..
             } => {
+                let daemon = &daemon.clone().in_place(daemon.in_place || inplace);
                 let scope = flags.resolve(daemon)?;
-                let plan = daemon.manual_install_plan(scope, binary.as_deref())?;
+                let plan = daemon.manual_install_plan(scope)?;
                 let args = std::env::args_os().skip(1);
                 let definition = definition_command(args, scope, &plan.layout().binary);
                 print!("{}", plan.script_with(definition.as_deref()));
@@ -239,9 +238,11 @@ impl<A: clap::Args> DaemonCommand<A> {
             DaemonCommand::Install {
                 scope: flags,
                 yes,
+                inplace,
                 elevated,
                 ..
             } => {
+                let daemon = &daemon.clone().in_place(daemon.in_place || inplace);
                 let plan = daemon.install_plan(flags.resolve(daemon)?)?;
                 run_plan(daemon, &plan, flags, yes, elevated, hooks)
             }
@@ -264,8 +265,9 @@ impl<A: clap::Args> DaemonCommand<A> {
                 }
                 run_plan(daemon, &plan, flags, yes, elevated, hooks)
             }
-            DaemonCommand::Definition { scope, binary, .. } => {
-                print_definition(daemon, scope.resolve(daemon)?, binary.as_deref())
+            DaemonCommand::Definition { scope, inplace, .. } => {
+                let daemon = &daemon.clone().in_place(daemon.in_place || inplace);
+                print_definition(daemon, scope.resolve(daemon)?)
             }
             DaemonCommand::Start {
                 scope: flags,
@@ -521,28 +523,24 @@ fn definition_command(
     let mut line = vec![binary.to_string_lossy().into_owned()];
     line.extend(args.iter().take(install).cloned());
     line.extend(["definition".to_string(), format!("--{scope}")]);
-    // `binary` prints the definition for itself, so it needs no --binary.
-    let mut rest = args.iter().skip(install + 1);
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
-            "--binary" => drop(rest.next()),
-            "--manual" | "-y" | "--yes" | "--system" | "--user" => {}
-            _ if arg.starts_with("--binary=") => {}
-            _ => line.push(arg.clone()),
-        }
-    }
+    let rest = args.iter().skip(install + 1);
+    line.extend(
+        rest.filter(|arg| {
+            !matches!(
+                arg.as_str(),
+                "--manual" | "-y" | "--yes" | "--system" | "--user"
+            )
+        })
+        .cloned(),
+    );
     let shell = Shell::new(Scope::User);
     let words: Vec<String> = line.iter().map(|word| shell.quote(word)).collect();
     Some(words.join(" "))
 }
 
 /// Prints the service definition of `scope`, and on standard error the copy it needs.
-fn print_definition(
-    daemon: &Daemon,
-    scope: Scope,
-    binary: Option<&Path>,
-) -> Result<Outcome, Error> {
-    let plan = daemon.manual_install_plan(scope, binary)?;
+fn print_definition(daemon: &Daemon, scope: Scope) -> Result<Outcome, Error> {
+    let plan = daemon.manual_install_plan(scope)?;
     let Some(definition) = plan.definition() else {
         return Err(e!(Error::NoDefinition { scope }));
     };
@@ -702,12 +700,12 @@ mod tests {
         let args = |line: &str| line.split(' ').map(OsString::from).collect::<Vec<_>>();
         let binary = Path::new("/opt/x");
 
-        let user = args("daemon install --manual --port 22 --binary /opt/x -y");
-        let system = args("--config c daemon install --manual --binary=/opt/x --user");
+        let user = args("daemon install --manual --port 22 --inplace -y");
+        let system = args("--config c daemon install --manual --user");
 
         assert_eq!(
             definition_command(user, Scope::User, binary).as_deref(),
-            Some("/opt/x daemon definition --user --port 22")
+            Some("/opt/x daemon definition --user --port 22 --inplace")
         );
         assert_eq!(
             definition_command(system, Scope::System, binary).as_deref(),
