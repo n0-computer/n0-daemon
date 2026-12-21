@@ -2,44 +2,117 @@ name: CI
 
 on:
   pull_request:
+  merge_group:
   push:
-    branches: [main]
+    branches:
+      - main
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_BACKTRACE: 1
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+  MSRV: "1.89"
+  NEXTEST_VERSION: "0.9.80"
+
+# Default to read-only; jobs that need more grant it explicitly.
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
-
 jobs:
-  check:
-    name: check (${{ matrix.os }})
+  tests:
+    timeout-minutes: 30
+    name: Tests
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - run: cargo clippy --all-features --all-targets
-      - run: cargo test --all-features
 
-  fmt:
+      - name: Install stable rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: nextest@${{ env.NEXTEST_VERSION }}
+
+      - name: run tests
+        run: cargo nextest run --locked --workspace --all-features --lib --bins --tests --no-fail-fast
+        env:
+          RUST_LOG: ${{ runner.debug && 'TRACE' || 'DEBUG'}}
+
+      - name: doctests
+        run: cargo test --locked --workspace --all-features --doc
+
+  check_fmt:
+    timeout-minutes: 30
+    name: Checking fmt
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
+          toolchain: stable
           components: rustfmt
-      - run: cargo fmt --all --check -- --config unstable_features=true --config imports_granularity=Crate,group_imports=StdExternalCrate,reorder_imports=true,format_code_in_doc_comments=true
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: cargo-make
+      - run: cargo make format-check
+      - name: Lockfile must not have moved
+        # cargo make takes no --locked; assert the lockfile instead.
+        run: git diff --exit-code Cargo.lock
+
+  clippy_check:
+    timeout-minutes: 30
+    name: Clippy
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          components: clippy
+
+      - name: clippy check (all features)
+        run: cargo clippy --locked --workspace --all-features --all-targets --lib --bins --tests --benches --examples
+
+      - name: clippy check (no features)
+        run: cargo clippy --locked --workspace --no-default-features --all-targets --lib --bins --tests --benches --examples
+
+  msrv:
+    timeout-minutes: 30
+    name: Minimal Supported Rust Version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ env.MSRV }}
+
+      - name: Check MSRV all features
+        run: |
+          cargo +$MSRV check --locked --workspace --all-targets --all-features
 
   # Installs the example as a real service, drives it through every command,
   # updates it in place, and removes it again.
@@ -64,11 +137,13 @@ jobs:
       SCOPE: ${{ matrix.scope }}
       SUDO: ${{ matrix.sudo }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --example hello --features clap
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - run: cargo build --locked --example hello --features clap
       - name: install
         run: $SUDO target/debug/examples/hello daemon install --$SCOPE --yes
       - name: runs after install
@@ -141,11 +216,13 @@ jobs:
     env:
       SCOPE: ${{ matrix.scope }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --example hello --features clap
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - run: cargo build --locked --example hello --features clap
       # Windows PowerShell 5 is what users have, and it runs only .ps1 files.
       - name: install by hand
         run: |
