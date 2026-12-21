@@ -12,9 +12,14 @@ use n0_error::e;
 
 use crate::Error;
 
-/// Creates a directory and its parents.
+/// Creates a directory and its parents, which only their owner may change.
 pub(crate) fn create_dir(path: &Path) -> Result<(), Error> {
-    fs::create_dir_all(path).map_err(io_error("create", path))
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    // The umask of root may let others write a directory it creates.
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o755);
+    builder.create(path).map_err(io_error("create", path))
 }
 
 /// Removes a file, and succeeds if it is already gone.
