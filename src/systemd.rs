@@ -319,7 +319,7 @@ fn unit_name(target: &Target<'_>) -> String {
 
 /// Returns a `systemctl` command for the scope's service manager.
 fn systemctl(scope: Scope) -> Command {
-    // A path search, because NixOS keeps systemctl outside /usr/bin.
+    // The command searches the path for systemctl, because NixOS keeps it outside /usr/bin.
     let mut command = Command::new("systemctl");
     if scope == Scope::User {
         command.arg("--user");

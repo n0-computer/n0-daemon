@@ -203,17 +203,14 @@ impl ServiceManager for WindowsService {
 
     /// Creates the system data directory, or checks an existing one.
     ///
-    /// Afterwards only administrators can change the directory. Every user may
-    /// create folders and files in `%ProgramData%`. A directory another user
-    /// created first, or an entry they put into it, would let them change the
-    /// service's data.
+    /// Afterwards only administrators can change the directory.
     fn create_data_dir(&self, _target: &Target<'_>, path: &Path) -> Result<(), Error> {
         if let Some(parent) = path.parent() {
             files::create_dir(parent)?;
         }
         let descriptor = Descriptor::new(DATA_DIR_SDDL)?;
-        // A new directory has its final owner and access from the start, so no
-        // other user can create an entry in it first.
+        // Every user may create entries in %ProgramData%. A new directory has
+        // its final owner and access at once, so no other user can add to it.
         if descriptor.create_dir(path)? {
             return Ok(());
         }
@@ -326,7 +323,7 @@ impl ServiceManager for WindowsService {
         grant_modify(&target.layout.data_dir, &account_sid(&account(daemon))?)
     }
 
-    /// Deletes the service, and waits until the service control manager has removed it.
+    /// Deletes the service, and waits until the service control manager no longer lists it.
     fn unregister(&self, target: &Target<'_>) -> Result<(), Error> {
         let manager = connect(ServiceManagerAccess::CONNECT)?;
         let name = &target.daemon.name;
@@ -460,7 +457,7 @@ fn is_service_installed(name: &str) -> bool {
         .is_err_and(|err| is_code(&err, ERROR_SERVICE_DOES_NOT_EXIST))
 }
 
-/// Returns the services in [`Daemon::after`] that are installed.
+/// Returns the installed services of [`Daemon::after`].
 ///
 /// A dependency on a missing service would keep this one from starting.
 fn installed_after(daemon: &Daemon) -> Vec<&str> {

@@ -73,8 +73,8 @@ pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Err
     // SAFETY: The structure is plain data, for which zero is a valid value.
     let mut info: SHELLEXECUTEINFOW = unsafe { mem::zeroed() };
     info.cbSize = crate::windows::saturating_u32(mem::size_of::<SHELLEXECUTEINFOW>());
-    // The process handle gives the copy's exit code. NOASYNC finishes the
-    // launch before the call returns, as a thread without a message loop needs.
+    // The process handle gives the copy's exit code. With NOASYNC the call returns
+    // once the copy starts, as a thread without a message loop needs.
     info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
     info.lpVerb = verb.as_ptr();
     info.lpFile = file.as_ptr();

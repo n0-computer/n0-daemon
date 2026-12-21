@@ -356,7 +356,7 @@ impl Instance {
             }
         }
         // Once this process holds the lock, a stop request is from before its
-        // start. A copy that fails to take the lock leaves the request alone.
+        // start. A second copy failing to take the lock leaves the request alone.
         let stop_file = stop_path(daemon, layout);
         files::remove_file(&stop_file)?;
         if let Some(log) = &layout.log_file {

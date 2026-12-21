@@ -484,7 +484,7 @@ impl Plan {
     }
 }
 
-/// Adds the install steps that write the definition, register the service and start it.
+/// Adds the steps to write the definition, register the service and start it.
 fn push_service_steps(steps: &mut Vec<Step>, target: &Target<'_>) -> Result<(), Error> {
     let manager = target.manager;
     if let (Some(path), Some(contents)) = (&target.layout.definition, manager.definition(target)?) {
