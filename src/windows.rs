@@ -424,6 +424,8 @@ impl ServiceManager for WindowsService {
                     state,
                     pid: status.process_id,
                     since: None,
+                    binary: configured_binary(target),
+                    definition: None,
                 }
             }
             Err(err) => {
@@ -460,6 +462,27 @@ fn open(target: &Target<'_>, access: ServiceAccess) -> Result<Service, Error> {
     connect(ServiceManagerAccess::CONNECT)?
         .open_service(&target.daemon.name, access)
         .map_err(scm_error("open the service"))
+}
+
+/// Returns the binary the service's command line starts, if the service manager tells.
+fn configured_binary(target: &Target<'_>) -> Option<PathBuf> {
+    let config = open(target, ServiceAccess::QUERY_CONFIG)
+        .ok()?
+        .query_config()
+        .ok()?;
+    command_binary(&config.executable_path.to_string_lossy())
+}
+
+/// Returns the program a Windows command line starts, quoted or not.
+pub(crate) fn command_binary(line: &str) -> Option<PathBuf> {
+    let line = line.trim_start();
+    let program = match line.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next(),
+        None => line.split_whitespace().next(),
+    };
+    program
+        .filter(|program| !program.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Returns whether a Windows service called `name` is installed, or may be.
@@ -1242,5 +1265,23 @@ fn service_status(state: ServiceState, exit_code: ServiceExitCode) -> ServiceSta
         checkpoint: 0,
         wait_hint,
         process_id: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_binary_takes_the_quoted_or_first_word() {
+        let quoted = command_binary(r#""C:\Program Files\x\x.exe" run --port 1"#);
+        let plain = command_binary(r"C:\Windows\System32\svchost.exe -k netsvcs");
+
+        assert_eq!(quoted, Some(PathBuf::from(r"C:\Program Files\x\x.exe")));
+        assert_eq!(
+            plain,
+            Some(PathBuf::from(r"C:\Windows\System32\svchost.exe"))
+        );
+        assert_eq!(command_binary("  "), None);
     }
 }

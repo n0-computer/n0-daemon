@@ -223,7 +223,8 @@ impl ServiceManager for Systemd {
     fn observe(&self, target: &Target<'_>) -> Observation {
         let show = [
             "show",
-            "--property=LoadState,ActiveState,SubState,MainPID,StateChangeTimestamp",
+            "--property=LoadState,ActiveState,SubState,MainPID,StateChangeTimestamp,FragmentPath,\
+             ExecStart",
             &unit_name(target),
         ];
         match platform::run(systemctl(target.scope).args(show)) {
@@ -445,6 +446,11 @@ fn parse_show(stdout: &str) -> Observation {
         since: property("StateChangeTimestamp")
             .filter(|_| state.is_known_installed())
             .map(str::to_string),
+        // systemd writes a command as `{ path=/usr/bin/x ; argv[]=/usr/bin/x run ; ... }`.
+        binary: property("ExecStart")
+            .and_then(|exec| exec.strip_prefix("{ path=")?.split(" ;").next())
+            .map(PathBuf::from),
+        definition: property("FragmentPath").map(PathBuf::from),
     }
 }
 
@@ -649,10 +655,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_show_reads_state_pid_and_time() {
+    fn parse_show_reads_state_pid_time_and_files() {
         let observation = parse_show(
             "LoadState=loaded\nActiveState=active\nMainPID=1234\n\
-             StateChangeTimestamp=Fri 2026-12-18 10:00:00 CET\n",
+             StateChangeTimestamp=Fri 2026-12-18 10:00:00 CET\n\
+             FragmentPath=/usr/lib/systemd/system/x.service\n\
+             ExecStart={ path=/usr/bin/x ; argv[]=/usr/bin/x run ; ignore_errors=no ; pid=0 }\n",
         );
 
         assert_eq!(
@@ -661,6 +669,8 @@ mod tests {
                 state: RunState::Running,
                 pid: Some(1234),
                 since: Some("Fri 2026-12-18 10:00:00 CET".into()),
+                binary: Some(PathBuf::from("/usr/bin/x")),
+                definition: Some(PathBuf::from("/usr/lib/systemd/system/x.service")),
             }
         );
     }

@@ -405,6 +405,13 @@ impl Daemon {
             target.manager.observe(target)
         });
         let record = target.as_ref().and_then(Target::record);
+        let mut layout = target.map(|target| target.layout);
+        if let Some(layout) = &mut layout {
+            if let Some(binary) = observation.binary {
+                layout.binary = binary;
+            }
+            layout.definition = observation.definition.or(layout.definition.take());
+        }
         Status {
             scope,
             state: observation.state,
@@ -412,7 +419,7 @@ impl Daemon {
             since: observation.since,
             version: record.as_ref().and_then(|record| record.version.clone()),
             args: record.map(|record| record.args),
-            layout: target.map(|target| target.layout),
+            layout,
         }
     }
 

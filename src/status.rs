@@ -1,5 +1,7 @@
 //! What the service manager reports about a daemon.
 
+use std::path::PathBuf;
+
 use crate::{Layout, Scope};
 
 /// The state of a service, from not installed to running.
@@ -48,7 +50,10 @@ pub struct Status {
     ///
     /// An update can keep the values of options the user did not pass again.
     pub args: Option<Vec<String>>,
-    /// Where the daemon's files go, or `None` if that is unknown.
+    /// Where the daemon's files are, or `None` if that is unknown.
+    ///
+    /// The binary and definition are the ones the service manager reports, where
+    /// it reports them, as for a package's service.
     pub layout: Option<Layout>,
 }
 
@@ -78,6 +83,8 @@ pub(crate) struct Observation {
     pub(crate) state: RunState,
     pub(crate) pid: Option<u32>,
     pub(crate) since: Option<String>,
+    pub(crate) binary: Option<PathBuf>,
+    pub(crate) definition: Option<PathBuf>,
 }
 
 impl From<RunState> for Observation {
@@ -86,6 +93,8 @@ impl From<RunState> for Observation {
             state,
             pid: None,
             since: None,
+            binary: None,
+            definition: None,
         }
     }
 }

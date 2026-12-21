@@ -224,6 +224,8 @@ impl ServiceManager for RunKey {
     /// Returns whether the daemon runs, is registered, or neither.
     fn observe(&self, target: &Target<'_>) -> Observation {
         let (daemon, layout) = (target.daemon, &target.layout);
+        let command = run_value(&daemon.name);
+        let binary = command.as_deref().and_then(windows::command_binary);
         if is_running(daemon, layout) {
             Observation {
                 state: RunState::Running,
@@ -231,9 +233,14 @@ impl ServiceManager for RunKey {
                     .ok()
                     .and_then(|pid| pid.trim().parse().ok()),
                 since: None,
+                binary,
+                definition: None,
             }
-        } else if run_value(&daemon.name).is_some() {
-            RunState::Stopped.into()
+        } else if command.is_some() {
+            Observation {
+                binary,
+                ..RunState::Stopped.into()
+            }
         } else {
             RunState::NotInstalled.into()
         }

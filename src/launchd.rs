@@ -1,6 +1,10 @@
 //! launchd daemons and agents on macOS.
 
-use std::{path::Path, process::Command, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
 
 use n0_error::e;
 use plist::{Dictionary, Value};
@@ -276,6 +280,8 @@ fn parse_print(stdout: &str) -> Observation {
         state,
         pid: value("pid").and_then(|pid| pid.parse().ok()),
         since: None,
+        binary: value("program").map(PathBuf::from),
+        definition: value("path").map(PathBuf::from),
     }
 }
 
@@ -336,7 +342,8 @@ mod tests {
 
     #[test]
     fn parse_print_reads_state_pid_and_exit_code() {
-        let running = "gui/501/computer.n0.pigeons = {\n\tstate = running\n\tpid = 812\n}";
+        let running = "gui/501/computer.n0.pigeons = {\n\tpath = /L/x.plist\n\tstate = running\n\t\
+                       program = /bin/x\n\tstdout path = /L/x.log\n\tpid = 812\n}";
         let stopped =
             "gui/501/computer.n0.pigeons = {\n\tstate = not running\n\tlast exit code = 0\n}";
         let failed =
@@ -348,6 +355,11 @@ mod tests {
 
         assert_eq!(parse_print(running).state, RunState::Running);
         assert_eq!(parse_print(running).pid, Some(812));
+        assert_eq!(parse_print(running).binary, Some(PathBuf::from("/bin/x")));
+        assert_eq!(
+            parse_print(running).definition,
+            Some(PathBuf::from("/L/x.plist"))
+        );
         assert_eq!(parse_print(stopped).state, RunState::Stopped);
         assert_eq!(parse_print(failed).state, RunState::Failed);
         assert_eq!(parse_print(never).state, RunState::Stopped);

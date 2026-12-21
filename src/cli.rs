@@ -659,10 +659,14 @@ fn status_text(
     if let Some(pid) = status.pid {
         line("PID", &pid.to_string());
     }
+    // A path the service manager did not report is where n0-daemon puts the file, if it is there.
+    let shown = |path: &Path| path.exists().then(|| path.display().to_string());
     if let Some(layout) = &status.layout {
-        line("Binary", &layout.binary.display().to_string());
+        if let Some(binary) = shown(&layout.binary) {
+            line("Binary", &binary);
+        }
         let service = match &layout.definition {
-            Some(definition) => Some(definition.display().to_string()),
+            Some(definition) => shown(definition),
             None if cfg!(windows) && status.scope == Scope::System => {
                 Some(format!("Windows service {name}"))
             }
@@ -674,9 +678,13 @@ fn status_text(
         if let Some(service) = service {
             line("Service", &service);
         }
-        line("Data", &layout.data_dir.display().to_string());
+        if let Some(data) = shown(&layout.data_dir) {
+            line("Data", &data);
+        }
         if let Some(log) = &layout.log_file {
-            line("Log", &log.display().to_string());
+            if let Some(log) = shown(log) {
+                line("Log", &log);
+            }
         } else {
             let unit = match status.scope {
                 Scope::System => format!("-u {name}.service"),
@@ -704,8 +712,6 @@ fn is_color_enabled() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
 
     #[test]
@@ -733,6 +739,12 @@ mod tests {
 
     #[test]
     fn status_text_lists_what_systemctl_would() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        for file in ["pigeons", "pigeons.service", "pigeons.log"] {
+            std::fs::write(path(file), "").unwrap();
+        }
+        std::fs::create_dir(path("data")).unwrap();
         let daemon = Daemon::new("pigeons")
             .description("carrier pigeons")
             .version("0.3.0");
@@ -744,30 +756,48 @@ mod tests {
             version: Some("0.2.6".into()),
             args: Some(vec!["run".into()]),
             layout: Some(Layout {
-                binary: PathBuf::from("/home/me/.local/bin/pigeons"),
-                definition: Some(PathBuf::from(
-                    "/home/me/.config/systemd/user/pigeons.service",
-                )),
-                data_dir: PathBuf::from("/home/me/.local/share/pigeons"),
-                log_file: Some(PathBuf::from("/home/me/pigeons.log")),
+                binary: path("pigeons"),
+                definition: Some(path("pigeons.service")),
+                data_dir: path("data"),
+                log_file: Some(path("pigeons.log")),
             }),
+        };
+        let missing = Status {
+            layout: Some(Layout {
+                binary: path("missing"),
+                definition: Some(path("missing.service")),
+                data_dir: path("missing-data"),
+                log_file: Some(path("missing.log")),
+            }),
+            ..status.clone()
         };
 
         let plain = status_text(&daemon, &status, false, &[]);
         let colored = status_text(&daemon, &status, true, &[]);
+        let without_files = status_text(&daemon, &missing, false, &[]);
 
+        let shown = |name: &str| path(name).display().to_string();
+        let (binary, unit, data, log) = (
+            shown("pigeons"),
+            shown("pigeons.service"),
+            shown("data"),
+            shown("pigeons.log"),
+        );
         assert_eq!(
             plain,
-            "\u{25cf} pigeons - carrier pigeons\n\
-             \x20   Scope: user\n\
-             \x20 Version: 0.2.6 (this binary is 0.3.0)\n\
-             \x20   State: running since Fri 2026-12-18 10:00:00 CET\n\
-             \x20     PID: 1234\n\
-             \x20  Binary: /home/me/.local/bin/pigeons\n\
-             \x20 Service: /home/me/.config/systemd/user/pigeons.service\n\
-             \x20    Data: /home/me/.local/share/pigeons\n\
-             \x20     Log: /home/me/pigeons.log\n"
+            format!(
+                "\u{25cf} pigeons - carrier pigeons\n\
+                 \x20   Scope: user\n\
+                 \x20 Version: 0.2.6 (this binary is 0.3.0)\n\
+                 \x20   State: running since Fri 2026-12-18 10:00:00 CET\n\
+                 \x20     PID: 1234\n\
+                 \x20  Binary: {binary}\n\
+                 \x20 Service: {unit}\n\
+                 \x20    Data: {data}\n\
+                 \x20     Log: {log}\n"
+            )
         );
         assert!(colored.contains("\x1b[1;32mrunning\x1b[0m"), "{colored}");
+        assert!(!without_files.contains("missing"), "{without_files}");
     }
 }
