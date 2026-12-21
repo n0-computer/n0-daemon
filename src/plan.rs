@@ -151,7 +151,7 @@ impl Plan {
                 path: target.paths.dirs.data.clone(),
             });
         }
-        // The service runs until the restart, which may carry the session the plan runs in.
+        // The service keeps running until the restart, since it may carry the plan's session.
         let has_stop = manager.has_stop_before_start() && state.is_known_installed();
         push_service_steps(&mut steps, &target, has_stop)?;
 
@@ -726,7 +726,7 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
         // because the manager did not report it.
         Step::Start => {
             manager.restart(target)?;
-            target.check_running()
+            target.check_start()
         }
         Step::Unregister => manager.unregister(target),
         Step::RemoveFirewallRules => manager.remove_firewall_rules(target),
@@ -1233,7 +1233,7 @@ mod tests {
     }
 
     #[test]
-    fn uninstall_keeps_a_binary_no_install_copied() {
+    fn uninstall_keeps_a_binary_from_elsewhere() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");
         let target = setup_target(&daemon, dir.path(), RunState::Stopped);

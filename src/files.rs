@@ -12,7 +12,7 @@ use n0_error::e;
 
 use crate::Error;
 
-/// Creates a directory and its parents, which only their owner may change.
+/// Creates a directory and its parents with mode 0755.
 pub(crate) fn create_dir(path: &Path) -> Result<(), Error> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);

@@ -454,11 +454,11 @@ fn run_plan(
 
 /// Keeps the process running when its terminal goes away, and sends its output to `/dev/null`.
 ///
-/// A plan run over ssh may stop the service carrying the session. The hangup
-/// would end the plan and leave the service stopped, and a write to the closed
-/// terminal would fail. The handler stays for the rest of the process.
+/// The handler stays for the rest of the process.
 #[cfg(unix)]
-pub(crate) fn survive_hangup() {
+fn survive_hangup() {
+    // A plan over ssh may stop the service carrying its session. The hangup would
+    // otherwise end the plan and leave the service stopped.
     static WATCHED: std::sync::Once = std::sync::Once::new();
     WATCHED.call_once(|| {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -493,7 +493,7 @@ pub(crate) fn survive_hangup() {
     });
 }
 
-/// Prints `text`, and ignores a terminal that went away during the plan.
+/// Prints `text`, and ignores the error of a closed terminal.
 fn say(text: fmt::Arguments<'_>) {
     io::stdout().write_fmt(text).ok();
 }

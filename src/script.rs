@@ -324,8 +324,8 @@ mod tests {
             assert_eq!(
                 output,
                 [
-                    "definition=$(x definition) && printf '%s\\n' \"$definition\" | sudo install -D \
-                     -m 0644 /dev/stdin /nonexistent-n0-daemon-test/x"
+                    "definition=$(x definition) && printf '%s\\n' \"$definition\" | \
+                     sudo install -D -m 0644 /dev/stdin /nonexistent-n0-daemon-test/x"
                 ]
             );
             assert_eq!(

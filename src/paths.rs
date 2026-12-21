@@ -25,22 +25,6 @@ pub struct Paths {
     pub log_file: Option<PathBuf>,
 }
 
-/// The directories of a daemon in one scope.
-///
-/// On macOS, and for a Windows system service, the data and config directories
-/// are the same. The app creates the config and cache directories when it
-/// writes to them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Dirs {
-    /// The directory for the daemon's data, such as keys and databases.
-    pub data: PathBuf,
-    /// The directory for the daemon's configuration.
-    pub config: PathBuf,
-    /// The directory for files the daemon can create again, with [`Daemon::cache`] set.
-    pub cache: Option<PathBuf>,
-}
-
 impl Paths {
     /// Returns the paths of `daemon` in `scope` on this platform.
     #[cfg(target_os = "linux")]
@@ -150,6 +134,22 @@ impl Paths {
     pub(crate) fn new(_daemon: &Daemon, scope: Scope) -> Result<Self, Error> {
         Err(n0_error::e!(Error::Unsupported { scope }))
     }
+}
+
+/// The directories of a daemon in one scope.
+///
+/// On macOS, and for a Windows system service, the data and config directories
+/// are the same. The app creates the config and cache directories when it
+/// writes to them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Dirs {
+    /// The directory for the daemon's data, such as keys and databases.
+    pub data: PathBuf,
+    /// The directory for the daemon's configuration.
+    pub config: PathBuf,
+    /// The directory for files the daemon can create again, with [`Daemon::cache`] set.
+    pub cache: Option<PathBuf>,
 }
 
 impl Dirs {

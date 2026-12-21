@@ -261,7 +261,7 @@ fn services(target: &Target<'_>) -> Vec<String> {
     }
 }
 
-/// Returns the service target of the loaded job, and what `launchctl print` says about it.
+/// Returns the service target of the loaded job, and the job's `launchctl print` output.
 fn print(target: &Target<'_>) -> Option<(String, String)> {
     services(target).into_iter().find_map(|service| {
         let stdout = platform::run(launchctl().args(["print", &service])).ok()?;

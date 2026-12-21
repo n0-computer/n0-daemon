@@ -414,7 +414,7 @@ impl Daemon {
     pub fn start(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
         target.manager.start(&target)?;
-        target.check_running()
+        target.check_start()
     }
 
     /// Stops the installed service until it is started again or the machine restarts.
@@ -438,7 +438,7 @@ impl Daemon {
     pub fn restart(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
         target.manager.restart(&target)?;
-        target.check_running()
+        target.check_start()
     }
 
     /// Asks the service manager about the service in `scope`.
@@ -641,7 +641,7 @@ impl Target<'_> {
     ///
     /// A service manager counts a start once the process runs, so a crash at
     /// startup would pass for a start.
-    pub(crate) fn check_running(&self) -> Result<(), Error> {
+    pub(crate) fn check_start(&self) -> Result<(), Error> {
         let started = Instant::now();
         loop {
             if let RunState::Failed | RunState::Stopped = self.manager.state(self) {
