@@ -44,6 +44,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// A system service needs a binary only root can change.
         #[arg(long)]
         inplace: bool,
+        /// Install over a service of the same name from elsewhere, such as a package.
+        #[arg(long = "override")]
+        override_foreign: bool,
         /// Marks the elevated copy of the command.
         ///
         /// On Windows it holds the file for the copy's output.
@@ -225,9 +228,10 @@ impl<A: clap::Args> DaemonCommand<A> {
                 scope: flags,
                 manual: true,
                 inplace,
+                override_foreign,
                 ..
             } => {
-                let daemon = &daemon.clone().in_place(daemon.in_place || inplace);
+                let daemon = &apply_install_flags(daemon, inplace, override_foreign);
                 let scope = flags.resolve(daemon)?;
                 let plan = daemon.manual_install_plan(scope)?;
                 let args = std::env::args_os().skip(1);
@@ -239,10 +243,11 @@ impl<A: clap::Args> DaemonCommand<A> {
                 scope: flags,
                 yes,
                 inplace,
+                override_foreign,
                 elevated,
                 ..
             } => {
-                let daemon = &daemon.clone().in_place(daemon.in_place || inplace);
+                let daemon = &apply_install_flags(daemon, inplace, override_foreign);
                 let plan = daemon.install_plan(flags.resolve(daemon)?)?;
                 run_plan(daemon, &plan, flags, yes, elevated, hooks)
             }
@@ -505,6 +510,14 @@ fn ask(yes: bool) -> Result<(), Error> {
     }
 }
 
+/// Returns the daemon with the options the flags of `install` add.
+fn apply_install_flags(daemon: &Daemon, inplace: bool, override_foreign: bool) -> Daemon {
+    daemon
+        .clone()
+        .in_place(daemon.in_place || inplace)
+        .override_foreign(daemon.override_foreign || override_foreign)
+}
+
 /// Returns the command line making `binary` print its definition, from the arguments of an install.
 ///
 /// It keeps the arguments before `install`, such as the app's own subcommand,
@@ -528,7 +541,7 @@ fn definition_command(
         rest.filter(|arg| {
             !matches!(
                 arg.as_str(),
-                "--manual" | "-y" | "--yes" | "--system" | "--user"
+                "--manual" | "-y" | "--yes" | "--system" | "--user" | "--override"
             )
         })
         .cloned(),

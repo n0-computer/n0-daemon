@@ -153,6 +153,15 @@ impl ServiceManager for WindowsService {
         target.daemon.windows_firewall
     }
 
+    // The command line of the service n0-daemon installs starts with its binary.
+    fn foreign_origin(&self, target: &Target<'_>) -> Option<String> {
+        let service = open(target, ServiceAccess::QUERY_CONFIG).ok()?;
+        let line = service.query_config().ok()?.executable_path;
+        let line = line.to_string_lossy();
+        let binary = target.layout.binary.to_string_lossy().to_lowercase();
+        (!line.to_lowercase().contains(&binary)).then(|| line.into_owned())
+    }
+
     fn install_notes(&self, target: &Target<'_>) -> Vec<String> {
         target
             .daemon

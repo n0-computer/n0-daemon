@@ -3,7 +3,11 @@
 use std::{fmt, path::Path};
 
 use crate::{
-    Error, RunState, Scope, daemon::Target, files, platform, script::Shell, status::Observation,
+    Error, RunState, Scope,
+    daemon::{SCOPE_ENV, Target},
+    files, platform,
+    script::Shell,
+    status::Observation,
 };
 
 /// A step that only the service manager can run.
@@ -74,6 +78,13 @@ pub(crate) trait ServiceManager: fmt::Debug {
     /// Returns whether plans add and remove firewall rules.
     fn has_firewall_rules(&self, _target: &Target<'_>) -> bool {
         false
+    }
+
+    /// Returns where a service of the daemon's name comes from, if n0-daemon did not install it.
+    ///
+    /// Such a service is a package's, or written by hand.
+    fn foreign_origin(&self, target: &Target<'_>) -> Option<String> {
+        unmarked_definition(target)
     }
 
     /// Returns what the user should know before an install.
@@ -165,6 +176,15 @@ pub(crate) trait ServiceManager: fmt::Debug {
             None => Ok(()),
         }
     }
+}
+
+/// Returns the path of the target's definition file if n0-daemon did not write it.
+///
+/// Every definition n0-daemon writes sets [`SCOPE_ENV`].
+pub(crate) fn unmarked_definition(target: &Target<'_>) -> Option<String> {
+    let path = target.layout.definition.as_ref()?;
+    let contents = std::fs::read_to_string(path).ok()?;
+    (!contents.contains(SCOPE_ENV)).then(|| path.display().to_string())
 }
 
 /// Returns the service manager for `scope` on this platform.

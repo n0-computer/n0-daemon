@@ -35,6 +35,20 @@ impl ServiceManager for Launchd {
         false
     }
 
+    // `brew services` runs a job of its own label next to n0-daemon's.
+    fn install_notes(&self, target: &Target<'_>) -> Vec<String> {
+        let name = &target.daemon.name;
+        let homebrew = format!("homebrew.mxcl.{name}.plist");
+        let definition = target.layout.definition.as_deref();
+        match definition.map(|path| path.with_file_name(&homebrew)) {
+            Some(path) if path.exists() => vec![format!(
+                "Homebrew runs {name} too, from {}. Stop it with: brew services stop {name}",
+                path.display()
+            )],
+            _ => Vec::new(),
+        }
+    }
+
     fn step_text(&self, step: ServiceStep, target: &Target<'_>) -> String {
         let label = target.daemon.launchd_label();
         let when = match target.scope {

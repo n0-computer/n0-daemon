@@ -94,6 +94,7 @@ pub struct Daemon {
     pub(crate) sandbox: bool,
     pub(crate) start_record: bool,
     pub(crate) in_place: bool,
+    pub(crate) override_foreign: bool,
 }
 
 impl Daemon {
@@ -114,6 +115,7 @@ impl Daemon {
             sandbox: false,
             start_record: false,
             in_place: false,
+            override_foreign: false,
         }
     }
 
@@ -230,6 +232,16 @@ impl Daemon {
     #[must_use]
     pub fn in_place(mut self, enabled: bool) -> Self {
         self.in_place = enabled;
+        self
+    }
+
+    /// Installs over a service of the daemon's name from elsewhere, such as a package's.
+    ///
+    /// A systemd unit in `/etc` then shadows the package's unit, until an
+    /// uninstall removes it. On Windows the service runs this binary from then on.
+    #[must_use]
+    pub fn override_foreign(mut self, enabled: bool) -> Self {
+        self.override_foreign = enabled;
         self
     }
 

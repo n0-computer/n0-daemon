@@ -13,7 +13,7 @@ use crate::{
     Daemon, Error, Layout, RunState, Scope,
     daemon::{SCOPE_ENV, Target, words_text},
     files,
-    manager::{ServiceManager, ServiceStep},
+    manager::{self, ServiceManager, ServiceStep},
     platform,
     script::Shell,
     status::Observation,
@@ -94,6 +94,26 @@ impl ServiceManager for Systemd {
     // asked for it goes away.
     fn has_stop_before_update(&self) -> bool {
         false
+    }
+
+    // systemd loads a unit from the first directory holding it, such as a package's in /usr/lib.
+    fn foreign_origin(&self, target: &Target<'_>) -> Option<String> {
+        let show = [
+            "show",
+            "--property=FragmentPath",
+            "--value",
+            &unit_name(target),
+        ];
+        let loaded = platform::run(systemctl(target.scope).args(show)).ok();
+        match loaded.as_deref().map(str::trim) {
+            Some(path)
+                if !path.is_empty()
+                    && target.layout.definition.as_deref() != Some(Path::new(path)) =>
+            {
+                Some(path.to_string())
+            }
+            _ => manager::unmarked_definition(target),
+        }
     }
 
     fn install_notes(&self, target: &Target<'_>) -> Vec<String> {

@@ -114,6 +114,9 @@ impl Plan {
     /// Returns the plan that installs the running binary as the target's daemon.
     pub(crate) fn install(mut target: Target<'_>) -> Result<Self, Error> {
         let (daemon, manager) = (target.daemon, target.manager);
+        if !target.daemon.override_foreign {
+            check_own(&target)?;
+        }
         let (binary, source) = service_binary(&target)?;
         target.layout.binary.clone_from(&binary);
         let state = manager.state(&target);
@@ -154,6 +157,9 @@ impl Plan {
     /// [`Daemon::manual_install_plan`] describes the plan.
     pub(crate) fn manual_install(mut target: Target<'_>) -> Result<Self, Error> {
         let manager = target.manager;
+        if !target.daemon.override_foreign {
+            check_own(&target)?;
+        }
         let (binary, source) = service_binary(&target)?;
         target.layout.binary.clone_from(&binary);
         let state = manager.state(&target);
@@ -179,6 +185,7 @@ impl Plan {
     /// Returns the plan that removes the target's daemon, and with `purge` its data and log.
     pub(crate) fn uninstall(target: Target<'_>, purge: bool) -> Result<Self, Error> {
         let (daemon, manager) = (target.daemon, target.manager);
+        check_own(&target)?;
         let state = manager.state(&target);
         let definition = target.layout.definition.clone().filter(|p| p.exists());
         let binary = Some(target.layout.binary.clone()).filter(|p| p.exists());
@@ -422,6 +429,17 @@ impl Plan {
             .chain(steps)
             .chain(notes)
             .collect()
+    }
+}
+
+/// Checks that no service of the target's name comes from outside n0-daemon.
+fn check_own(target: &Target<'_>) -> Result<(), Error> {
+    match target.manager.foreign_origin(target) {
+        Some(origin) => Err(e!(Error::ForeignService {
+            name: target.daemon.name.clone(),
+            origin
+        })),
+        None => Ok(()),
     }
 }
 
@@ -924,11 +942,30 @@ mod tests {
     }
 
     #[test]
+    fn install_and_uninstall_refuse_a_definition_from_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let overriding = Daemon::new("hello").override_foreign(true);
+        fs::write(dir.path().join("hello.service"), "[Service]\n").unwrap();
+        let target = |daemon| setup_target(daemon, dir.path(), RunState::Stopped);
+
+        let install = Plan::install(target(&daemon)).unwrap_err();
+        let uninstall = Plan::uninstall(target(&daemon), false).unwrap_err();
+
+        assert!(matches!(install, Error::ForeignService { .. }), "{install}");
+        assert!(
+            matches!(uninstall, Error::ForeignService { .. }),
+            "{uninstall}"
+        );
+        assert!(Plan::install(target(&overriding)).is_ok());
+    }
+
+    #[test]
     fn uninstall_keeps_a_registration_it_cannot_see_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");
         let definition = dir.path().join("hello.service");
-        fs::write(&definition, "definition").unwrap();
+        fs::write(&definition, "N0_DAEMON_SCOPE=user").unwrap();
 
         let plan =
             Plan::uninstall(setup_target(&daemon, dir.path(), RunState::Unknown), false).unwrap();
