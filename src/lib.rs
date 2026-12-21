@@ -10,8 +10,9 @@
 //!
 //! An install copies the running binary into the standard location for the
 //! [`Scope`], such as `/usr/local/bin` or `~/.local/bin`, so a single
-//! downloaded binary can install itself. The service runs the
-//! binary's own entry point through [`Daemon::serve`].
+//! downloaded binary can install itself. The service runs the binary's own
+//! entry point through [`Daemon::serve`]. For a user who installs by hand,
+//! [`Daemon::manual_install_plan`] gives the same install as commands.
 //!
 //! With the `clap` feature, `DaemonCommand` adds all of this as a
 //! subcommand.

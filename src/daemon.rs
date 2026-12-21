@@ -279,6 +279,16 @@ impl Daemon {
     ///
     /// With [`Error::InsecureDirectory`] if `binary` is for a system service
     /// and a user other than root can replace it.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use n0_daemon::{Daemon, Scope};
+    ///
+    /// let plan = Daemon::new("hello").manual_install_plan(Scope::User, None)?;
+    /// print!("{}", plan.script());
+    /// # Ok::<(), n0_daemon::Error>(())
+    /// ```
     pub fn manual_install_plan(&self, scope: Scope, binary: Option<&Path>) -> Result<Plan, Error> {
         Plan::manual_install(self.target(scope)?, binary)
     }

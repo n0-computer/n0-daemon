@@ -341,6 +341,20 @@ impl ScopeArgs {
 }
 
 /// What an app adds to the commands of a [`DaemonCommand`].
+///
+/// # Examples
+///
+/// ```
+/// use n0_daemon::{Hooks, Status};
+///
+/// struct ShowPort(u16);
+///
+/// impl Hooks for ShowPort {
+///     fn status_lines(&self, _status: &Status) -> Vec<(String, String)> {
+///         vec![("Port".into(), self.0.to_string())]
+///     }
+/// }
+/// ```
 pub trait Hooks {
     /// Returns extra `(label, value)` lines for the status of an installed daemon.
     fn status_lines(&self, _status: &Status) -> Vec<(String, String)> {
