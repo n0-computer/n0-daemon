@@ -23,7 +23,7 @@ Pass --manual to print the commands instead.
 Continue? [y/N]
 ```
 
-Or print the same steps as commands, and run them by hand:
+Or print the commands to run by hand, and keep the binary where it is:
 
 ```sh
 $ ./hello daemon install --manual --user
@@ -34,23 +34,7 @@ $ ./hello daemon install --manual --user
 mkdir -p /home/me/.local/share/n0-daemon-hello
 
 # 2. Write /home/me/.config/systemd/user/n0-daemon-hello.service to run `/home/me/hello run`
-mkdir -p /home/me/.config/systemd/user
-cat > /home/me/.config/systemd/user/n0-daemon-hello.service <<'EOF'
-[Unit]
-Description=n0-daemon example that logs a line every ten seconds
-
-[Service]
-Type=simple
-ExecStart=/home/me/hello run
-WorkingDirectory=/home/me/.local/share/n0-daemon-hello
-Environment="N0_DAEMON_SCOPE=user"
-Environment="RUST_LOG=info"
-Restart=on-failure
-RestartSec=5s
-
-[Install]
-WantedBy=default.target
-EOF
+/home/me/hello daemon definition --user | install -D -m 0644 /dev/stdin /home/me/.config/systemd/user/n0-daemon-hello.service
 
 # 3. Enable n0-daemon-hello.service to start at login
 systemctl --user daemon-reload
@@ -189,6 +173,8 @@ The data directory is the service's working directory.
 - For a system service, the script first copies a binary another user could
   change into the system binary directory. `--binary` must name one only root
   can change.
+- The script writes the service definition with the `definition` command. Run
+  that command alone to read the definition first.
 - On Windows the script is for PowerShell.
 
 ### Linux
