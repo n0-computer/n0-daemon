@@ -215,9 +215,9 @@ impl ServiceManager for Systemd {
 
 /// Returns the unit of `daemon` in `scope`.
 fn unit(daemon: &Daemon, scope: Scope, layout: &Layout) -> String {
-    let exec = std::iter::once(layout.binary.to_string_lossy().into_owned())
-        .chain(daemon.args.iter().cloned())
-        .map(|word| exec_word(&word))
+    let binary = exec_word(&layout.binary.to_string_lossy(), "%");
+    let exec = std::iter::once(binary)
+        .chain(daemon.args.iter().map(|arg| exec_word(arg, "%$")))
         .collect::<Vec<_>>()
         .join(" ");
     let environment = std::iter::once((SCOPE_ENV, scope.as_env_value()))
@@ -278,11 +278,11 @@ fn unit(daemon: &Daemon, scope: Scope, layout: &Layout) -> String {
     )
 }
 
-/// Quotes a word for an `ExecStart=` line.
+/// Quotes a word for an `ExecStart=` line, and doubles the characters in `doubled`.
 ///
-/// systemd expands `%` specifiers and `$` variables even inside quotes, so
-/// both are doubled.
-fn exec_word(word: &str) -> String {
+/// systemd expands `%` specifiers even inside quotes, and `$` variables in the
+/// arguments but not in the program's path.
+fn exec_word(word: &str, doubled: &str) -> String {
     let is_plain = !word.is_empty()
         && word
             .chars()
@@ -290,7 +290,7 @@ fn exec_word(word: &str) -> String {
     if is_plain {
         return word.to_string();
     }
-    quote(word, "%$")
+    quote(word, doubled)
 }
 
 /// Quotes `text` for a systemd setting, and doubles the characters in `doubled`.
@@ -588,15 +588,16 @@ mod tests {
     #[test]
     fn exec_word_quotes_only_what_needs_it() {
         assert_eq!(
-            exec_word("/usr/local/bin/pigeons"),
+            exec_word("/usr/local/bin/pigeons", "%"),
             "/usr/local/bin/pigeons"
         );
-        assert_eq!(exec_word("--ssh-port=22"), "--ssh-port=22");
-        assert_eq!(exec_word(""), r#""""#);
-        assert_eq!(exec_word("a b"), r#""a b""#);
-        assert_eq!(exec_word(r#"say "hi"\"#), r#""say \"hi\"\\""#);
-        assert_eq!(exec_word("100%"), r#""100%%""#);
-        assert_eq!(exec_word("$HOME"), r#""$$HOME""#);
+        assert_eq!(exec_word("/opt/d$x/bin", "%"), r#""/opt/d$x/bin""#);
+        assert_eq!(exec_word("--ssh-port=22", "%$"), "--ssh-port=22");
+        assert_eq!(exec_word("", "%$"), r#""""#);
+        assert_eq!(exec_word("a b", "%$"), r#""a b""#);
+        assert_eq!(exec_word(r#"say "hi"\"#, "%$"), r#""say \"hi\"\\""#);
+        assert_eq!(exec_word("100%", "%$"), r#""100%%""#);
+        assert_eq!(exec_word("$HOME", "%$"), r#""$$HOME""#);
     }
 
     #[test]
