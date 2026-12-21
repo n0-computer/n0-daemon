@@ -176,6 +176,8 @@ impl Daemon {
     }
 
     /// Sets the scope a command uses when none is given. Defaults to [`Scope::User`].
+    ///
+    /// Root on Linux and macOS always defaults to [`Scope::System`].
     #[must_use]
     pub fn default_scope(mut self, scope: Scope) -> Self {
         self.default_scope = scope;
@@ -292,7 +294,13 @@ impl Daemon {
     /// Returns the scope a command uses when none is given.
     #[must_use]
     pub fn scope_or_default(&self, scope: Option<Scope>) -> Scope {
-        scope.unwrap_or(self.default_scope)
+        // Root cannot manage a user service, so a root login gets the system scope.
+        let default = if cfg!(unix) && privilege::is_elevated() {
+            Scope::System
+        } else {
+            self.default_scope
+        };
+        scope.unwrap_or(default)
     }
 
     /// Returns the directories for the daemon's data and configuration in `scope`.

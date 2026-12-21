@@ -112,9 +112,9 @@ With `--manual`, they print the commands instead, and change nothing.
 `install --inplace` runs the binary where it is, and copies nothing.
 
 Each command takes `--system` or `--user`. Without either, it uses the scope the
-daemon is installed in, or else the default scope. A command that lacks the
-rights for a system service runs again through sudo, or after a UAC prompt on
-Windows.
+daemon is installed in, or else the default scope. Root on Linux and macOS
+defaults to the system scope. A command that lacks the rights for a system
+service runs again through sudo, or after a UAC prompt on Windows.
 
 An app with its own install arguments, such as a port, uses
 `DaemonCommand<MyArgs>`. `DaemonCommand::run_with` takes `Hooks` to add status
