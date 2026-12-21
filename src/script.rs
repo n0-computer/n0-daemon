@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::{Scope, privilege};
+use crate::{Scope, binary, privilege};
 
 /// Characters a PowerShell argument may hold without quotes.
 const POWERSHELL_PLAIN: &str = "-_./\\:=";
@@ -103,15 +103,45 @@ impl Shell {
     /// Returns the commands copying the executable `from` to `to`.
     pub(crate) fn copy_binary(self, from: &Path, to: &Path) -> Vec<String> {
         let mut commands = self.parent_dir(to);
+        let old = binary::old_path(to);
         let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
-        commands.push(match self {
-            Shell::Sh { .. } => self.command("install", ["-m", "0755", &from, &to]),
-            Shell::PowerShell => format!(
-                "Copy-Item -Force -LiteralPath {} -Destination {}",
-                self.quote(&from),
-                self.quote(&to)
+        match self {
+            Shell::Sh { .. } => commands.push(self.command("install", ["-m", "0755", &from, &to])),
+            Shell::PowerShell => {
+                let (from, to) = (self.quote(&from), self.quote(&to));
+                let moved = self.quote(&old.to_string_lossy());
+                // Windows can rename a running binary, but not overwrite it.
+                commands.extend([
+                    format!(
+                        "if (Test-Path -LiteralPath {to}) \
+                         {{ Move-Item -Force -LiteralPath {to} -Destination {moved} }}"
+                    ),
+                    format!("Copy-Item -Force -LiteralPath {from} -Destination {to}"),
+                    format!("Unblock-File -LiteralPath {to}"),
+                    self.remove_file(&old),
+                ]);
+            }
+        }
+        commands
+    }
+
+    /// Returns the commands removing the installed binary, and on Windows its directory too.
+    pub(crate) fn remove_binary(self, path: &Path) -> Vec<String> {
+        let Shell::PowerShell = self else {
+            return vec![self.remove_file(path)];
+        };
+        let mut commands = vec![
+            self.remove_file(&binary::old_path(path)),
+            format!(
+                "Remove-Item -Force -LiteralPath {}",
+                self.quote(&path.to_string_lossy())
             ),
-        });
+        ];
+        // Directory.Delete removes only an empty directory.
+        commands.extend(path.parent().map(|dir| {
+            let dir = self.quote(&dir.to_string_lossy());
+            format!("try {{ [System.IO.Directory]::Delete({dir}) }} catch {{}}")
+        }));
         commands
     }
 

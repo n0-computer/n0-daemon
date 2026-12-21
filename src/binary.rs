@@ -79,12 +79,16 @@ pub(crate) fn install(from: &Path, to: &Path) -> Result<(), Error> {
         return Err(files::io_error("copy the binary to", to)(source));
     }
     files::remove_file(&old).ok();
+    // A copy keeps the mark of the web of a download, which can warn when it
+    // starts. macOS drops its quarantine the same way.
+    let mut mark = to.as_os_str().to_owned();
+    mark.push(":Zone.Identifier");
+    files::remove_file(Path::new(&mark)).ok();
     Ok(())
 }
 
 /// Returns where [`install`] moves a running binary aside on Windows.
-#[cfg(windows)]
-fn old_path(binary: &Path) -> std::path::PathBuf {
+pub(crate) fn old_path(binary: &Path) -> std::path::PathBuf {
     binary.with_extension("exe.old")
 }
 

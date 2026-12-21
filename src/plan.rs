@@ -553,7 +553,8 @@ fn step_commands(step: &Step, target: &Target<'_>, shell: Shell) -> Vec<String> 
             manager.step_commands(ServiceStep::RemoveFirewallRules, target, shell)
         }
         Step::RemoveDefinition { path } => manager.remove_definition_commands(target, path, shell),
-        Step::RemoveBinary { path } | Step::RemoveRecord { path } => vec![shell.remove_file(path)],
+        Step::RemoveBinary { path } => shell.remove_binary(path),
+        Step::RemoveRecord { path } => vec![shell.remove_file(path)],
         Step::RemoveLog { path } => {
             let previous = platform::previous_log(path);
             std::iter::once(path.as_path())
