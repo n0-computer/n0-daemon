@@ -148,10 +148,12 @@ These `Daemon` options change what the service does:
 | system log | journal | `/Library/Logs/<name>.log` | `%ProgramData%\<name>\<name>.log` |
 | user binary | `$XDG_BIN_HOME/<name>` or `~/.local/bin/<name>` | `~/.local/bin/<name>` | `%LOCALAPPDATA%\Programs\<name>\<name>.exe` |
 | user service | systemd user unit | launchd agent in `~/Library/LaunchAgents` | registry Run key, started at sign-in |
-| user data | `$XDG_DATA_HOME/<name>` or `~/.local/share/<name>` | `~/Library/Application Support/<name>` | `%LOCALAPPDATA%\<name>` |
+| user data | `$XDG_STATE_HOME/<name>` or `~/.local/state/<name>` | `~/Library/Application Support/<name>` | `%LOCALAPPDATA%\<name>` |
 | user log | journal | `~/Library/Logs/<name>.log` | `%LOCALAPPDATA%\<name>\<name>.log` |
 
-The data directory is the service's working directory.
+The data directory is the service's working directory. On Linux, systemd
+creates it when the service starts. Before systemd 254, a user install creates
+it.
 
 ## Packaging
 

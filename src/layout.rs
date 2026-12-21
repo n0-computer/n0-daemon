@@ -45,7 +45,7 @@ impl Layout {
                         .join("systemd/user")
                         .join(unit),
                 ),
-                data_dir: xdg_dir("XDG_DATA_HOME", ".local/share")?.join(name),
+                data_dir: xdg_dir("XDG_STATE_HOME", ".local/state")?.join(name),
                 log_file: None,
             },
         };

@@ -55,12 +55,17 @@ pub(crate) struct Systemd;
 
 impl ServiceManager for Systemd {
     fn definition(&self, target: &Target<'_>) -> Result<Option<String>, Error> {
-        Ok(Some(unit(target.daemon, target.scope, &target.layout)))
+        let has_state_directory = has_state_directory(target.scope);
+        Ok(Some(unit(
+            target.daemon,
+            target.scope,
+            &target.layout,
+            has_state_directory,
+        )))
     }
 
-    // StateDirectory= creates it for a system unit, and the daemon itself for a user unit.
-    fn creates_data_dir(&self, _target: &Target<'_>) -> bool {
-        true
+    fn creates_data_dir(&self, target: &Target<'_>) -> bool {
+        has_state_directory(target.scope)
     }
 
     fn check_reachable(&self, target: &Target<'_>) -> Result<(), Error> {
@@ -255,8 +260,8 @@ impl ServiceManager for Systemd {
     }
 }
 
-/// Returns the unit of `daemon` in `scope`.
-fn unit(daemon: &Daemon, scope: Scope, layout: &Layout) -> String {
+/// Returns the unit of `daemon` in `scope`, with `StateDirectory=` if `has_state_directory`.
+fn unit(daemon: &Daemon, scope: Scope, layout: &Layout, has_state_directory: bool) -> String {
     let binary = exec_word(&layout.binary.to_string_lossy(), "%");
     let exec = std::iter::once(binary)
         .chain(daemon.args.iter().map(|arg| exec_word(arg, "%$")))
@@ -268,10 +273,15 @@ fn unit(daemon: &Daemon, scope: Scope, layout: &Layout) -> String {
         .map(|(key, value)| format!("Environment={}\n", quote(&format!("{key}={value}"), "%")))
         .collect::<Vec<_>>()
         .concat();
-    // The `-` lets a user unit start before its data directory exists.
+    // The `-` lets the service start without its data directory.
     let working_directory = escape_specifiers(&layout.data_dir.to_string_lossy());
-    // StateDirectory= keeps the data directory writable under ProtectSystem=strict.
-    let (order, state_directory, sandbox, wanted_by) = match scope {
+    // StateDirectory= also keeps the data directory writable under ProtectSystem=strict.
+    let state_directory = if has_state_directory {
+        format!("StateDirectory={}\n", daemon.name)
+    } else {
+        String::new()
+    };
+    let (order, sandbox, wanted_by) = match scope {
         Scope::System => {
             let after = daemon
                 .after
@@ -284,12 +294,11 @@ fn unit(daemon: &Daemon, scope: Scope, layout: &Layout) -> String {
                 .concat();
             (
                 format!("After=network-online.target\nWants=network-online.target\n{after}"),
-                format!("StateDirectory={}\n", daemon.name),
                 if daemon.sandbox { SANDBOX } else { "" },
                 "multi-user.target",
             )
         }
-        Scope::User => (String::new(), String::new(), "", "default.target"),
+        Scope::User => (String::new(), "", "default.target"),
     };
     format!(
         "[Unit]\n\
@@ -348,6 +357,21 @@ fn escape_specifiers(value: &str) -> String {
 /// Returns the name of the unit.
 fn unit_name(target: &Target<'_>) -> String {
     format!("{}.service", target.daemon.name)
+}
+
+/// Returns whether the unit sets `StateDirectory=`, so systemd creates the data directory.
+fn has_state_directory(scope: Scope) -> bool {
+    // Before version 254, a user unit's StateDirectory= is in $XDG_CONFIG_HOME.
+    scope == Scope::System
+        || platform::run(Command::new("systemctl").arg("--version"))
+            .ok()
+            .and_then(|stdout| parse_version(&stdout))
+            .is_none_or(|version| version >= 254)
+}
+
+/// Reads the version from the output of `systemctl --version`, as in `systemd 254 (254.5-1)`.
+fn parse_version(stdout: &str) -> Option<u32> {
+    stdout.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// Returns a `systemctl` command for the scope's service manager.
@@ -476,7 +500,7 @@ mod tests {
             .args(["roost", "--relay-url", "https://r.example/?a=1&b=$x"])
             .env("RUST_LOG", "info");
 
-        let unit = unit(&daemon, Scope::System, &layout());
+        let unit = unit(&daemon, Scope::System, &layout(), true);
 
         assert_eq!(
             unit,
@@ -506,7 +530,7 @@ mod tests {
             .after("sshd")
             .after("time-sync.target");
 
-        let unit = unit(&daemon, Scope::System, &layout());
+        let unit = unit(&daemon, Scope::System, &layout(), true);
 
         assert!(unit.contains("After=sshd.service\n"), "{unit}");
         assert!(unit.contains("After=time-sync.target\n"), "{unit}");
@@ -516,8 +540,8 @@ mod tests {
     fn sandboxed_system_unit_writes_only_its_data_directory() {
         let daemon = Daemon::new("pigeons").sandbox(true);
 
-        let system = unit(&daemon, Scope::System, &layout());
-        let user = unit(&daemon, Scope::User, &layout());
+        let system = unit(&daemon, Scope::System, &layout(), true);
+        let user = unit(&daemon, Scope::User, &layout(), true);
 
         assert!(system.contains("ProtectSystem=strict\n"), "{system}");
         assert!(system.contains("StateDirectory=pigeons\n"), "{system}");
@@ -526,11 +550,32 @@ mod tests {
 
     #[test]
     fn user_unit_starts_with_the_user_session() {
-        let unit = unit(&Daemon::new("pigeons"), Scope::User, &layout());
+        let unit = unit(&Daemon::new("pigeons"), Scope::User, &layout(), true);
 
         assert!(unit.contains("WantedBy=default.target\n"), "{unit}");
         assert!(!unit.contains("network-online"), "{unit}");
+        assert!(unit.contains("StateDirectory=pigeons\n"), "{unit}");
+    }
+
+    #[test]
+    fn unit_without_state_directory_leaves_it_out() {
+        let unit = unit(&Daemon::new("pigeons"), Scope::User, &layout(), false);
+
         assert!(!unit.contains("StateDirectory"), "{unit}");
+        assert!(
+            unit.contains("WorkingDirectory=-/var/lib/pigeons\n"),
+            "{unit}"
+        );
+    }
+
+    #[test]
+    fn parse_version_reads_the_major_version() {
+        assert_eq!(
+            parse_version("systemd 262 (262.2-1-arch)\n+PAM +AUDIT\n"),
+            Some(262)
+        );
+        assert_eq!(parse_version("systemd 219\n+PAM\n"), Some(219));
+        assert_eq!(parse_version(""), None);
     }
 
     #[test]
@@ -550,7 +595,7 @@ mod tests {
         let path = dir.path().join("n0-daemon-test.service");
 
         for scope in Scope::ALL {
-            std::fs::write(&path, unit(&daemon, scope, &layout)).unwrap();
+            std::fs::write(&path, unit(&daemon, scope, &layout, true)).unwrap();
             let output = Command::new("systemd-analyze")
                 .args(["verify", "--man=no"])
                 .arg(&path)
