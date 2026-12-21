@@ -142,7 +142,7 @@ impl Shell {
         ];
         // Directory.Delete fails on a directory that holds files.
         commands.extend(path.parent().map(|dir| {
-            let dir = self.quote(&dir.to_string_lossy());
+            let dir = literal(&dir.to_string_lossy());
             format!("try {{ [System.IO.Directory]::Delete({dir}) }} catch {{}}")
         }));
         commands
@@ -353,6 +353,16 @@ mod tests {
         assert_eq!(shell.quote("*S-1-5-18:(OI)(CI)F"), "'*S-1-5-18:(OI)(CI)F'");
         assert_eq!(shell.quote("it's"), "'it''s'");
         assert_eq!(shell.quote(""), "''");
+    }
+
+    #[test]
+    fn powershell_removes_the_binary_directory_by_a_quoted_path() {
+        let commands = Shell::PowerShell.remove_binary(Path::new("C:/Programs/hello/hello.exe"));
+
+        assert_eq!(
+            commands.last().map(String::as_str),
+            Some("try { [System.IO.Directory]::Delete('C:/Programs/hello') } catch {}")
+        );
     }
 
     #[test]

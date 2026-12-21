@@ -227,7 +227,8 @@ impl ServiceManager for WindowsService {
         path: &Path,
         shell: Shell,
     ) -> Vec<String> {
-        let dir = shell.quote(&path.to_string_lossy());
+        // A method's argument is an expression, where only a quoted string is a string.
+        let dir = script::literal(&path.to_string_lossy());
         vec![
             "$acl = New-Object System.Security.AccessControl.DirectorySecurity".into(),
             format!("$acl.SetSecurityDescriptorSddlForm('{DATA_DIR_SDDL}')"),
@@ -584,7 +585,7 @@ fn environment_command(daemon: &Daemon, shell: Shell) -> String {
     let values = daemon
         .env
         .iter()
-        .map(|(key, value)| shell.quote(&format!("{key}={value}")))
+        .map(|(key, value)| script::literal(&format!("{key}={value}")))
         .collect::<Vec<_>>()
         .join(",");
     format!("Set-ItemProperty -Path {key} -Name Environment -Type MultiString -Value @({values})")
