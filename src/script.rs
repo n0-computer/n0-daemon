@@ -149,15 +149,19 @@ impl Shell {
     }
 
     /// Returns the commands writing what the command line `command` prints to the file `path`.
+    ///
+    /// A failing command writes nothing, because an empty unit masks a package's.
     pub(crate) fn write_output(self, command: &str, path: &Path) -> Vec<String> {
+        let output = format!("definition=$({command}) && printf '%s\\n' \"$definition\"");
         if let Some(install) = self.install_with_dirs("0644", "/dev/stdin", path) {
-            return vec![format!("{command} | {install}")];
+            return vec![format!("{output} | {install}")];
         }
         let mut commands = self.parent_dir(path);
         let quoted = self.quote(&path.to_string_lossy());
         commands.push(match self {
-            Shell::Sh { is_sudo: true } => format!("{command} | sudo tee {quoted} > /dev/null"),
-            Shell::Sh { is_sudo: false } | Shell::PowerShell => format!("{command} > {quoted}"),
+            Shell::Sh { is_sudo: true } => format!("{output} | sudo tee {quoted} > /dev/null"),
+            Shell::Sh { is_sudo: false } => format!("{output} > {quoted}"),
+            Shell::PowerShell => format!("{command} > {quoted}"),
         });
         commands
     }
@@ -319,7 +323,10 @@ mod tests {
         if cfg!(target_os = "linux") {
             assert_eq!(
                 output,
-                ["x definition | sudo install -D -m 0644 /dev/stdin /nonexistent-n0-daemon-test/x"]
+                [
+                    "definition=$(x definition) && printf '%s\\n' \"$definition\" | sudo install -D \
+                     -m 0644 /dev/stdin /nonexistent-n0-daemon-test/x"
+                ]
             );
             assert_eq!(
                 copy,
@@ -329,7 +336,8 @@ mod tests {
             assert_eq!(output[0], "sudo mkdir -p /nonexistent-n0-daemon-test");
             assert_eq!(
                 output[1],
-                "x definition | sudo tee /nonexistent-n0-daemon-test/x > /dev/null"
+                "definition=$(x definition) && printf '%s\\n' \"$definition\" | sudo tee \
+                 /nonexistent-n0-daemon-test/x > /dev/null"
             );
             assert_eq!(copy[0], "sudo mkdir -p /nonexistent-n0-daemon-test");
         }

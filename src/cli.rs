@@ -149,6 +149,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Run this binary where it is, and do not copy it.
         #[arg(long)]
         inplace: bool,
+        /// Print the definition over a service of the same name from elsewhere.
+        #[arg(long = "override")]
+        override_foreign: bool,
     },
 }
 
@@ -271,8 +274,13 @@ impl<A: clap::Args> DaemonCommand<A> {
                 }
                 run_plan(daemon, &plan, flags, yes, elevated, hooks)
             }
-            DaemonCommand::Definition { scope, inplace, .. } => {
-                let daemon = &daemon.clone().in_place(daemon.in_place || inplace);
+            DaemonCommand::Definition {
+                scope,
+                inplace,
+                override_foreign,
+                ..
+            } => {
+                let daemon = &apply_install_flags(daemon, inplace, override_foreign);
                 print_definition(daemon, scope.resolve(daemon)?)
             }
             DaemonCommand::Start {
@@ -592,7 +600,7 @@ fn definition_command(
         rest.filter(|arg| {
             !matches!(
                 arg.as_str(),
-                "--manual" | "-y" | "--yes" | "--system" | "--user" | "--override"
+                "--manual" | "-y" | "--yes" | "--system" | "--user"
             )
         })
         .cloned(),
@@ -771,12 +779,12 @@ mod tests {
         let args = |line: &str| line.split(' ').map(OsString::from).collect::<Vec<_>>();
         let binary = Path::new("/opt/x");
 
-        let user = args("daemon install --manual --port 22 --inplace -y");
+        let user = args("daemon install --manual --port 22 --inplace --override -y");
         let system = args("--config c daemon install --manual --user");
 
         assert_eq!(
             definition_command(user, Scope::User, binary).as_deref(),
-            Some("/opt/x daemon definition --user --port 22 --inplace")
+            Some("/opt/x daemon definition --user --port 22 --inplace --override")
         );
         assert_eq!(
             definition_command(system, Scope::System, binary).as_deref(),

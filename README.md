@@ -33,7 +33,7 @@ $ ~/Downloads/hello daemon install --manual --user
 install -D -m 0755 /home/me/Downloads/hello /home/me/.local/bin/hello
 
 # 2. Write /home/me/.config/systemd/user/hello.service to run `/home/me/.local/bin/hello run`
-/home/me/.local/bin/hello daemon definition --user | install -D -m 0644 /dev/stdin /home/me/.config/systemd/user/hello.service
+definition=$(/home/me/.local/bin/hello daemon definition --user) && printf '%s\n' "$definition" | install -D -m 0644 /dev/stdin /home/me/.config/systemd/user/hello.service
 
 # 3. Enable hello.service to start at login
 systemctl --user daemon-reload
