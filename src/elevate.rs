@@ -8,16 +8,19 @@ use std::{
     fs::File,
     io::Write as _,
     mem,
-    os::windows::fs::{MetadataExt as _, OpenOptionsExt as _},
+    os::windows::{
+        fs::{MetadataExt as _, OpenOptionsExt as _},
+        io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle},
+    },
     path::Path,
 };
 
 use n0_error::e;
 #[cfg(windows)]
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, WAIT_FAILED, WAIT_OBJECT_0},
+    Foundation::{ERROR_CANCELLED, GetLastError, WAIT_TIMEOUT},
     Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT},
-    System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
+    System::Threading::{GetExitCodeProcess, WaitForSingleObject},
     UI::{
         Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
         WindowsAndMessaging::SW_HIDE,
@@ -82,7 +85,7 @@ pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Err
     if unsafe { ShellExecuteExW(&raw mut info) } == 0 {
         // SAFETY: GetLastError has no preconditions.
         let code = unsafe { GetLastError() };
-        files::remove_file(&output)?;
+        files::remove_file(&output).ok();
         if code == ERROR_CANCELLED {
             return Err(e!(Error::Cancelled));
         }
@@ -91,9 +94,8 @@ pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Err
             code,
         ));
     }
-    let process = info.hProcess;
-    if process.is_null() {
-        files::remove_file(&output)?;
+    if info.hProcess.is_null() {
+        files::remove_file(&output).ok();
         return Err(e!(Error::Os {
             action: "run the command as administrator",
             source: io::Error::other("Windows started no process")
@@ -105,27 +107,18 @@ pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Err
         io::copy(&mut reader, &mut stdout).ok();
         stdout.flush().ok();
     };
-    loop {
+    // SAFETY: ShellExecuteExW opened the handle for this process to close.
+    let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
+    // SAFETY: The handle is open.
+    while unsafe { WaitForSingleObject(process.as_raw_handle(), 200) } == WAIT_TIMEOUT {
         print();
-        // SAFETY: The process handle stays open until it is closed below.
-        match unsafe { WaitForSingleObject(process, 200) } {
-            WAIT_OBJECT_0 => break,
-            WAIT_FAILED => {
-                // SAFETY: As above.
-                unsafe { WaitForSingleObject(process, INFINITE) };
-                break;
-            }
-            _ => {}
-        }
     }
     print();
     let mut code = 1u32;
-    // SAFETY: The handle is open, and is closed once, here.
-    unsafe {
-        GetExitCodeProcess(process, &raw mut code);
-        CloseHandle(process);
-    }
-    files::remove_file(&output)?;
+    // SAFETY: The handle is open.
+    unsafe { GetExitCodeProcess(process.as_raw_handle(), &raw mut code) };
+    // The command is done, so a temporary file left behind is no error.
+    files::remove_file(&output).ok();
     Ok(Some(code.cast_signed()))
 }
 

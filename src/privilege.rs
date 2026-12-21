@@ -48,7 +48,7 @@ pub fn is_elevated() -> bool {
 #[cfg(windows)]
 #[must_use]
 pub fn is_elevated() -> bool {
-    crate::windows::token_information(TokenElevation).is_some_and(|buffer| {
+    crate::windows::token_information(TokenElevation).is_ok_and(|buffer| {
         // SAFETY: The buffer holds a TOKEN_ELEVATION.
         unsafe { (*buffer.as_ptr().cast::<TOKEN_ELEVATION>()).TokenIsElevated != 0 }
     })

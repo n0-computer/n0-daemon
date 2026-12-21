@@ -8,7 +8,7 @@ use std::{
     os::windows::{
         ffi::{OsStrExt as _, OsStringExt as _},
         fs::MetadataExt as _,
-        io::IntoRawHandle as _,
+        io::{AsRawHandle as _, FromRawHandle as _, IntoRawHandle as _, OwnedHandle},
     },
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
@@ -39,12 +39,11 @@ use windows_service::{
 use windows_sys::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT,
-            ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING,
-            ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE,
-            ERROR_SERVICE_NEVER_STARTED, ERROR_SERVICE_NOT_ACTIVE, ERROR_SUCCESS,
-            GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LocalFree,
-            SetHandleInformation,
+            ERROR_ALREADY_EXISTS, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, ERROR_FILE_NOT_FOUND,
+            ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
+            ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NEVER_STARTED, ERROR_SERVICE_NOT_ACTIVE,
+            ERROR_SUCCESS, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
+            LocalFree, SetHandleInformation,
         },
         Security::{
             ACL,
@@ -889,8 +888,7 @@ fn has_trusted_owner(path: &Path) -> Result<bool, Error> {
 
 /// Returns the security identifier of the user this process runs as.
 fn current_user_sid() -> Result<Vec<u8>, Error> {
-    let buffer =
-        token_information(TokenUser).ok_or_else(|| last_error("look up the current user"))?;
+    let buffer = token_information(TokenUser)?;
     // SAFETY: The buffer holds a TOKEN_USER, whose SID points into the buffer.
     unsafe {
         let sid = (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
@@ -899,19 +897,29 @@ fn current_user_sid() -> Result<Vec<u8>, Error> {
 }
 
 /// Returns the information of `class` about this process's token, aligned for any of its types.
-pub(crate) fn token_information(class: TOKEN_INFORMATION_CLASS) -> Option<Vec<u64>> {
-    // SAFETY: The token is closed once. The buffer is sized by the first call.
+pub(crate) fn token_information(class: TOKEN_INFORMATION_CLASS) -> Result<Vec<u64>, Error> {
+    let error = || last_error("read this process's access token");
+    // SAFETY: The token is owned once it opens. The buffer is sized by the first call.
     unsafe {
         let mut token: HANDLE = ptr::null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0 {
-            return None;
+            return Err(error());
         }
+        let token = OwnedHandle::from_raw_handle(token);
         let mut len = 0u32;
-        GetTokenInformation(token, class, ptr::null_mut(), 0, &raw mut len);
+        GetTokenInformation(
+            token.as_raw_handle(),
+            class,
+            ptr::null_mut(),
+            0,
+            &raw mut len,
+        );
         let mut buffer = vec![0u64; (len as usize).div_ceil(8)];
-        let ok = GetTokenInformation(token, class, buffer.as_mut_ptr().cast(), len, &raw mut len);
-        CloseHandle(token);
-        (ok != 0).then_some(buffer)
+        let data = buffer.as_mut_ptr().cast();
+        if GetTokenInformation(token.as_raw_handle(), class, data, len, &raw mut len) == 0 {
+            return Err(error());
+        }
+        Ok(buffer)
     }
 }
 
