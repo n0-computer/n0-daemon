@@ -6,15 +6,15 @@ Windows, and run as one.
 A user can let the binary install itself:
 
 ```sh
-$ ./pigeons daemon install --system
-This installs pigeons 0.3.0 as a system service:
+$ ./hello daemon install --system
+This installs n0-daemon-hello 0.1.0 as a system service:
 
-  1. Copy /home/me/Downloads/pigeons to /usr/local/bin/pigeons
-  2. Write the service definition /etc/systemd/system/pigeons.service to run `/usr/local/bin/pigeons roost --ssh-port 22`
-  3. Enable pigeons.service to start at boot
-  4. Start pigeons.service
+  1. Copy /home/me/hello to /usr/local/bin/n0-daemon-hello
+  2. Write /etc/systemd/system/n0-daemon-hello.service to run `/usr/local/bin/n0-daemon-hello run`
+  3. Enable n0-daemon-hello.service to start at boot
+  4. Start n0-daemon-hello.service
 
-Pass --manual to get the commands instead, and run them yourself.
+Pass --manual to print the commands instead.
 
 Continue? [y/N]
 ```
@@ -22,28 +22,42 @@ Continue? [y/N]
 Or print the same steps as commands, and run them by hand:
 
 ```sh
-$ ./pigeons daemon install --manual --system
-# This script installs pigeons 0.3.0 as a system service.
+$ ./hello daemon install --manual --system
+# This script installs n0-daemon-hello 0.1.0 as a system service.
 # Nothing has run yet. Read the commands, then run them yourself.
 
-# 1. Copy /home/me/Downloads/pigeons to /usr/local/bin/pigeons
-sudo install -m 0755 /home/me/Downloads/pigeons /usr/local/bin/pigeons
+# 1. Copy /home/me/hello to /usr/local/bin/n0-daemon-hello
+sudo install -m 0755 /home/me/hello /usr/local/bin/n0-daemon-hello
 
-# 2. Write the service definition /etc/systemd/system/pigeons.service to run `/usr/local/bin/pigeons roost --ssh-port 22`
-sudo tee /etc/systemd/system/pigeons.service > /dev/null <<'EOF'
+# 2. Write /etc/systemd/system/n0-daemon-hello.service to run `/usr/local/bin/n0-daemon-hello run`
+sudo tee /etc/systemd/system/n0-daemon-hello.service > /dev/null <<'EOF'
 [Unit]
-Description=carrier pigeons for your SSH connections
-...
+Description=n0-daemon example that logs a line every ten seconds
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/n0-daemon-hello run
+StateDirectory=n0-daemon-hello
+WorkingDirectory=/var/lib/n0-daemon-hello
+Environment="N0_DAEMON_SCOPE=system"
+Environment="RUST_LOG=info"
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
 EOF
 
-# 3. Enable pigeons.service to start at boot
+# 3. Enable n0-daemon-hello.service to start at boot
 sudo systemctl daemon-reload
-sudo systemctl enable pigeons.service
+sudo systemctl enable n0-daemon-hello.service
 
-# 4. Start pigeons.service
-sudo systemctl restart pigeons.service
+# 4. Start n0-daemon-hello.service
+sudo systemctl restart n0-daemon-hello.service
 
-# Note: The system service runs a copy of the binary, so that only root can change what it runs. Pass --binary with a path only root can change to run another binary.
+# Note: The service runs a copy only root can change. Pass --binary to run another such binary.
 ```
 
 ## Usage
@@ -52,41 +66,46 @@ Describe the daemon once, add `DaemonCommand` to the CLI (feature `clap`), and
 run the service through `Daemon::serve`:
 
 ```rust
-use n0_daemon::{Daemon, DaemonCommand, Scope};
+use n0_daemon::{Daemon, DaemonCommand, DaemonCtx, Scope};
 
 fn daemon() -> Daemon {
-    Daemon::new("pigeons")
-        .label("computer.n0.pigeons")
-        .description("carrier pigeons for your SSH connections")
+    Daemon::new("n0-daemon-hello")
+        .label("computer.n0.daemon-hello")
+        .description("n0-daemon example that logs a line every ten seconds")
         .version(env!("CARGO_PKG_VERSION"))
         .start_record(true)
-        .args(["roost", "--ssh-port", "22"])
+        .arg("run")
         .env("RUST_LOG", "info")
-        .default_scope(Scope::System)
+        .default_scope(Scope::User)
 }
 
 #[derive(clap::Subcommand)]
 enum Command {
-    /// What the service runs.
-    Roost,
-    /// `pigeons daemon install`, `pigeons daemon status` and so on.
+    /// Run the daemon in the foreground, as the service does.
+    Run,
+    /// Install and control the daemon as a service.
     #[command(subcommand)]
     Daemon(DaemonCommand),
 }
 
 match command {
-    Command::Roost => daemon().serve(run_roost).await?,
+    Command::Run => daemon().serve(run).await?,
     // Installing and controlling the service blocks, so it leaves the async runtime.
     Command::Daemon(command) => {
         let outcome = tokio::task::spawn_blocking(move || command.run(&daemon())).await??;
         std::process::exit(outcome.exit_code());
     }
 }
+
+async fn run(ctx: DaemonCtx) -> Result<()> {
+    ctx.shutdown().cancelled().await;
+    Ok(())
+}
 ```
 
-`serve` passes the main function a `DaemonCtx`. Its shutdown token is cancelled
-when the service manager stops the service, or on SIGTERM or Ctrl-C. The same
-command thus also runs in the foreground.
+`serve` passes `run` a `DaemonCtx`. Its shutdown token is cancelled when the
+service manager stops the service, or on SIGTERM or Ctrl-C. The same command
+thus also runs in the foreground.
 
 See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 
@@ -115,7 +134,7 @@ lines, and to run code after a plan runs.
 
 ## Options
 
-Beyond the ones in the example, a `Daemon` has these options:
+These `Daemon` options change what the service does:
 
 | Option | Effect |
 | --- | --- |
