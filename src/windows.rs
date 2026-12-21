@@ -316,10 +316,10 @@ impl ServiceManager for WindowsService {
                 actions: Some(actions),
             })
             .map_err(scm_error("set the service's restart policy"))?;
-        set_environment(daemon)?;
         service
             .set_failure_actions_on_non_crash_failures(true)
             .map_err(scm_error("restart the service when it fails"))?;
+        set_environment(daemon)?;
         // The service's account exists only once the service does.
         grant_modify(&target.layout.data_dir, &account_sid(&account(daemon))?)
     }

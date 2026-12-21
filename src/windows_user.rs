@@ -261,9 +261,9 @@ fn spawn_hidden(daemon: &Daemon, layout: &Layout, mut command: Command) -> Resul
 /// Starts a hidden copy of the daemon if Windows opened a console window for this process.
 ///
 /// Windows opens a console window for a console program started at sign-in.
-/// Returns whether a copy was started. If so, this process should exit.
-/// A process that `start` spawned, or that runs in a terminal, shares no new
-/// window, so it carries on.
+/// Returns whether a copy was started. If so, this process should exit. A
+/// process that `start` spawned has the scope variable set, and one in a
+/// terminal shares the terminal's console, so both carry on.
 pub(crate) fn relaunch_hidden(daemon: &Daemon, layout: &Layout) -> Result<bool, Error> {
     if std::env::var_os(SCOPE_ENV).is_some() || !owns_its_console() {
         return Ok(false);
