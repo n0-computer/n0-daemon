@@ -693,7 +693,11 @@ fn step_commands(
             manager.step_commands(ServiceStep::RemoveFirewallRules, target, shell)
         }
         Step::RemoveDefinition { path } => manager.remove_definition_commands(target, path, shell),
-        Step::RemoveBinary { path } => shell.remove_binary(path),
+        Step::RemoveBinary { path } => {
+            let mut commands = shell.remove_binary(path);
+            commands.push(shell.remove_file(&target.copy_record_file()));
+            commands
+        }
         Step::RemoveRecord { path } => vec![shell.remove_file(path)],
         Step::RemoveLog { path } => {
             let previous = platform::previous_log(path);
