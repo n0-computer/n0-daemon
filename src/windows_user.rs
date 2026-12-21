@@ -108,7 +108,7 @@ impl ServiceManager for RunKey {
                 vec![
                     format!("New-Item -ItemType File -Force -Path {stop_file} | Out-Null"),
                     format!(
-                        "Wait-Process -Id (Get-Content -Path {pid_file}) -Timeout {} \
+                        "Wait-Process -Id (Get-Content -LiteralPath {pid_file}) -Timeout {} \
                          -ErrorAction SilentlyContinue",
                         TIMEOUT.as_secs()
                     ),

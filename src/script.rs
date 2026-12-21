@@ -107,7 +107,7 @@ impl Shell {
         commands.push(match self {
             Shell::Sh { .. } => self.command("install", ["-m", "0755", &from, &to]),
             Shell::PowerShell => format!(
-                "Copy-Item -Force -Path {} -Destination {}",
+                "Copy-Item -Force -LiteralPath {} -Destination {}",
                 self.quote(&from),
                 self.quote(&to)
             ),
@@ -148,7 +148,7 @@ impl Shell {
         match self {
             Shell::Sh { .. } => self.command("rm", ["-f", &path]),
             Shell::PowerShell => format!(
-                "Remove-Item -Force -ErrorAction SilentlyContinue -Path {}",
+                "Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath {}",
                 self.quote(&path)
             ),
         }
@@ -160,7 +160,7 @@ impl Shell {
         match self {
             Shell::Sh { .. } => self.command("rm", ["-rf", &path]),
             Shell::PowerShell => format!(
-                "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -Path {}",
+                "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath {}",
                 self.quote(&path)
             ),
         }
