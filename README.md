@@ -1,7 +1,7 @@
 # n0-daemon
 
-n0-daemon lets a single binary install itself as a service on Linux, macOS and
-Windows, and run as one.
+n0-daemon lets a single binary install itself as a system or user service on
+Linux, macOS and Windows, and run as one.
 
 A user can let the binary install itself:
 
