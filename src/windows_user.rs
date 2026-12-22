@@ -155,7 +155,7 @@ impl ServiceManager for RunKey {
     }
 
     fn register(&self, target: &Target<'_>) -> Result<(), Error> {
-        // Windows gives the program a console window, and `relaunch_hidden` closes it.
+        // At sign-in the program starts again without a window, in `relaunch_hidden`.
         set_run_value(&target.daemon.name, &windows::command_line(target))
     }
 
@@ -286,13 +286,13 @@ fn spawn_hidden(daemon: &Daemon, paths: &Paths, mut command: Command) -> Result<
         ))
 }
 
-/// Starts the daemon again without a window, if Windows gave this process a console window.
+/// Starts the daemon again without a window and with its environment, if Windows started it.
 ///
 /// Returns whether it did, and so whether this process should exit. A process
 /// from `start` has the scope variable set, and a process in a terminal shares
 /// the terminal's console. Neither starts again.
 pub(crate) fn relaunch_hidden(daemon: &Daemon, paths: &Paths) -> Result<bool, Error> {
-    if std::env::var_os(SCOPE_ENV).is_some() || !owns_its_console() {
+    if !needs_relaunch(std::env::var_os(SCOPE_ENV).is_some(), console_processes()) {
         return Ok(false);
     }
     let mut command = Command::new(platform::current_exe()?);
@@ -301,17 +301,24 @@ pub(crate) fn relaunch_hidden(daemon: &Daemon, paths: &Paths) -> Result<bool, Er
     Ok(true)
 }
 
-/// Returns whether this process is the only one attached to its console.
-fn owns_its_console() -> bool {
+/// Returns whether a process must start again to get the daemon's environment.
+///
+/// At sign-in Windows gives the process a console window of its own, or no
+/// console under the `detached` console allocation policy.
+fn needs_relaunch(has_scope_env: bool, console_processes: u32) -> bool {
+    !has_scope_env && console_processes <= 1
+}
+
+/// Returns the number of processes attached to this process's console, or 0 without one.
+fn console_processes() -> u32 {
     let mut processes = [0u32; 2];
     // SAFETY: The buffer holds the number of entries passed.
-    let attached = unsafe {
+    unsafe {
         GetConsoleProcessList(
             processes.as_mut_ptr(),
             windows::saturating_u32(processes.len()),
         )
-    };
-    attached == 1
+    }
 }
 
 /// Returns whether a daemon process holds the lock file.
@@ -478,4 +485,18 @@ fn run_value(name: &str) -> Option<String> {
     let end = data.iter().position(|&unit| unit == 0);
     data.truncate(end.unwrap_or(data.len()));
     Some(String::from_utf16_lossy(&data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_process_windows_started_runs_again() {
+        assert!(needs_relaunch(false, 1));
+        assert!(needs_relaunch(false, 0));
+        assert!(!needs_relaunch(false, 2));
+        assert!(!needs_relaunch(true, 1));
+        assert!(!needs_relaunch(true, 0));
+    }
 }

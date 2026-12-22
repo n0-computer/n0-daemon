@@ -193,10 +193,8 @@ impl Daemon {
 
     /// Sets an environment variable for the service.
     ///
-    /// A Windows user daemon gets the variable only when n0-daemon starts it
-    /// without a window. At sign-in, the daemon does this itself when Windows
-    /// gives it a console window. So the variable is missing if the daemon's
-    /// manifest sets the `detached` console allocation policy.
+    /// Windows starts a user daemon at sign-in without the variable. The daemon
+    /// then starts itself again with it, in [`Daemon::serve`].
     #[must_use]
     pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.push((key.into(), value.into()));
@@ -560,7 +558,8 @@ impl Daemon {
     ///
     /// It needs a tokio runtime with IO and time enabled. A Windows service has
     /// no console, so it sends standard output and error to the log file. At
-    /// sign-in, Windows shows a user daemon in a console window. Then `serve`
+    /// sign-in, Windows starts a user daemon without its environment, and in a
+    /// console window unless the app's manifest turns that off. Then `serve`
     /// starts the daemon again without a window, and exits.
     ///
     /// # Errors

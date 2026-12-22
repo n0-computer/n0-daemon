@@ -224,10 +224,41 @@ packages them later. n0-daemon keeps the two apart:
 
 A user daemon starts at sign-in from the registry's Run key. Windows opens a
 console window for it. The daemon then starts itself again without a window,
-and the first window closes. On Windows 11 24H2 and later, the `detached`
-[console allocation policy] in the app's manifest avoids the window.
+and the first window closes.
+
+To avoid the window, set the `detached` [console allocation policy] in the
+app's manifest. Windows then starts the binary without a console, unless it
+runs in a terminal. This works on Windows 11 24H2 and later. Older versions of
+Windows ignore the setting and still show the window for a moment.
+
+```xml
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <consoleAllocationPolicy xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">detached</consoleAllocationPolicy>
+    </windowsSettings>
+  </application>
+</assembly>
+```
+
+The [embed-manifest] crate embeds this file from the app's `build.rs`. If the
+app already embeds a manifest, add the element to it.
+
+```rust
+fn main() {
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        embed_manifest::embed_manifest_file("app.exe.manifest").expect("embed the manifest");
+    }
+    println!("cargo:rerun-if-changed=app.exe.manifest");
+}
+```
+
+The setting also removes the console window of a shortcut that runs a command
+such as `daemon start`. A binary that starts from Explorer then shows no output.
 
 [console allocation policy]: https://learn.microsoft.com/en-us/windows/console/console-allocation-policy
+[embed-manifest]: https://crates.io/crates/embed-manifest
 
 ## Build options
 
