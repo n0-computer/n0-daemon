@@ -138,11 +138,11 @@ pub struct Dirs {
     pub data: PathBuf,
     /// The directory for the daemon's configuration.
     ///
-    /// It may not exist, and the app needs to create it before writing there.
+    /// It may not exist, and the app needs to create it before it writes there.
     pub config: PathBuf,
     /// The directory for the daemon's cache, if [`Daemon::cache`] is set.
     ///
-    /// It may not exist, and the app needs to create it before writing there.
+    /// It may not exist, and the app needs to create it before it writes there.
     /// systemd creates it for a system service.
     pub cache: Option<PathBuf>,
 }
@@ -228,7 +228,7 @@ impl Dirs {
         self.with_cache(daemon, cache)
     }
 
-    /// Returns directories keeping the data and the configuration in `dir`.
+    /// Returns directories with both the data and the configuration in `dir`.
     #[cfg(any(target_os = "macos", windows))]
     fn same(dir: PathBuf) -> Self {
         Self {
@@ -256,7 +256,7 @@ fn home_dir() -> Result<PathBuf, Error> {
         .ok_or_else(|| n0_error::e!(Error::NoDirectory { what: "home" }))
 }
 
-/// Returns the XDG base directory `var` names, or else `default` in the home directory.
+/// Returns the XDG base directory in the variable `var`, or else `default` in the home directory.
 ///
 /// The XDG specification ignores a relative path.
 #[cfg(target_os = "linux")]

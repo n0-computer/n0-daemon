@@ -14,7 +14,7 @@ use crate::{
     privilege,
 };
 
-/// A subcommand installing or controlling the daemon as a service.
+/// A clap subcommand to install and control the daemon as a service.
 ///
 /// `A` holds the app's own install arguments, such as a port the service
 /// should use. Read them with [`DaemonCommand::install_args`] to build the
@@ -24,8 +24,8 @@ use crate::{
 pub enum DaemonCommand<A: clap::Args = NoArgs> {
     /// Copy this binary into place and install it as a service.
     ///
-    /// Run it from a newer binary to update an installed daemon. With --manual,
-    /// print its commands instead, and change nothing.
+    /// Run this command from a newer binary to update the installed daemon.
+    /// With --manual, print the commands instead, and change nothing.
     #[non_exhaustive]
     Install {
         /// The app's install arguments.
@@ -45,7 +45,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// A system service needs a binary only root can change.
         #[arg(long)]
         inplace: bool,
-        /// Install over a service of the same name from elsewhere, such as a package.
+        /// Replace a service of the same name from elsewhere, such as a package.
         #[arg(long = "override")]
         override_foreign: bool,
         /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
@@ -87,7 +87,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
-    /// Stop the service until it is started again or the machine restarts.
+    /// Stop the service until you start it again, or until the machine restarts.
     #[non_exhaustive]
     Stop {
         /// The scope the command acts on.
@@ -148,9 +148,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Run this binary where it is, and do not copy it.
         #[arg(long)]
         inplace: bool,
-        /// Make the definition also for a service of the same name from elsewhere.
+        /// Print the definition even if a service of the same name comes from elsewhere.
         ///
-        /// With -o, the definition overwrites a file of that service at PATH.
+        /// With -o, this can overwrite that service's file at PATH.
         #[arg(long = "override")]
         override_foreign: bool,
         /// Write the definition to PATH, and print nothing.
@@ -188,7 +188,7 @@ impl<A: clap::Args> DaemonCommand<A> {
     ///
     /// # Errors
     ///
-    /// With [`Error::AmbiguousScope`] if no flag is set and the daemon is
+    /// Returns [`Error::AmbiguousScope`] if no flag is set and the daemon is
     /// installed in both scopes.
     pub fn scope(&self, daemon: &Daemon) -> Result<Scope, Error> {
         self.scope_args().resolve(daemon)
@@ -212,7 +212,7 @@ impl<A: clap::Args> DaemonCommand<A> {
     ///
     /// # Errors
     ///
-    /// As [`DaemonCommand::run_with`].
+    /// Returns the same errors as [`DaemonCommand::run_with`].
     pub fn run(self, daemon: &Daemon) -> Result<Outcome, Error> {
         self.run_with(daemon, &())
     }
@@ -221,15 +221,15 @@ impl<A: clap::Args> DaemonCommand<A> {
     ///
     /// A command that changes the system service without the rights for it
     /// asks first. Then it runs itself again with sudo or a Windows UAC prompt.
-    /// The process should exit with the outcome's code.
-    /// It blocks while it waits for the service manager, so async code calls
-    /// it through `tokio::task::spawn_blocking`.
+    /// The process should exit with the outcome's code. It blocks while it
+    /// waits for the service manager, so async code calls it through
+    /// `tokio::task::spawn_blocking`.
     ///
     /// # Errors
     ///
-    /// With [`Error::NotPrivileged`] if the process lacks the rights the scope
-    /// needs and cannot get them. Its message says how to run the command
-    /// again. With [`Error::Cancelled`] if the user declines the plan.
+    /// Returns [`Error::NotPrivileged`] if the process lacks the rights the
+    /// scope needs and cannot get them. Its message holds the command to run
+    /// again. Returns [`Error::Cancelled`] if the user declines the plan.
     pub fn run_with(self, daemon: &Daemon, hooks: &impl Hooks) -> Result<Outcome, Error> {
         match self {
             DaemonCommand::Install {
@@ -318,7 +318,7 @@ impl<A: clap::Args> DaemonCommand<A> {
     }
 }
 
-/// No install arguments beyond the scope and confirmation.
+/// Install arguments for an app without arguments of its own.
 #[derive(Debug, Clone, Copy, Default, clap::Args)]
 pub struct NoArgs {}
 
@@ -327,7 +327,7 @@ pub struct NoArgs {}
 /// Without either, a command uses the scope the daemon is installed in.
 #[derive(Debug, Clone, Copy, Default, clap::Args)]
 pub struct ScopeArgs {
-    /// Use the system-wide service, run as root or a Windows service account.
+    /// Use the system-wide service. It runs as root, or as a Windows service account.
     #[arg(long, conflicts_with = "user")]
     system: bool,
     /// Use the service of the current user.
@@ -350,7 +350,7 @@ impl ScopeArgs {
     ///
     /// # Errors
     ///
-    /// With [`Error::AmbiguousScope`] if no flag is set and the daemon is
+    /// Returns [`Error::AmbiguousScope`] if no flag is set and the daemon is
     /// installed in both scopes.
     pub fn resolve(self, daemon: &Daemon) -> Result<Scope, Error> {
         if let Some(scope) = self.scope() {
@@ -481,11 +481,12 @@ fn run_plan(
 /// Keeps the process running when its terminal goes away, and sends its output to `/dev/null`.
 ///
 /// An update over SSH through the service itself loses the terminal at the
-/// restart, and must still finish. The handler stays for the rest of the process.
+/// restart, and the update must still finish. The handler stays for the rest of
+/// the process.
 #[cfg(unix)]
 fn survive_hangup() {
-    // A plan over ssh may stop the service carrying its session. The hangup would
-    // otherwise end the plan and leave the service stopped.
+    // Over SSH, the plan may stop the service carrying the session. Without this,
+    // the hangup would end the plan and leave the service stopped.
     static WATCHED: std::sync::Once = std::sync::Once::new();
     WATCHED.call_once(|| {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -600,7 +601,7 @@ fn apply_install_flags(daemon: &Daemon, inplace: bool, override_foreign: bool) -
         .override_foreign(daemon.override_foreign || override_foreign)
 }
 
-/// Returns the words of the command making `binary` write its definition to `output`.
+/// Returns the command line for `binary` to write its definition to `output`.
 ///
 /// It keeps the arguments before `install` in `args`, such as the app's own
 /// subcommand, and the app's install arguments after it. It is `None` without
@@ -639,7 +640,7 @@ fn definition_command(
 
 /// Writes the service definition of `scope` to `output`, or to standard output without one.
 ///
-/// It prints the copy the definition needs on standard error.
+/// On standard error, it prints where to copy the binary first.
 fn write_definition(
     daemon: &Daemon,
     scope: Scope,
@@ -756,7 +757,7 @@ fn status_text(
     if let Some(pid) = status.pid {
         line("PID", &pid.to_string());
     }
-    // A path the service manager did not report is where n0-daemon puts the file, if it is there.
+    // The service manager does not report every path, so show only files that exist.
     let shown = |path: &Path| path.exists().then(|| path.display().to_string());
     if let Some(paths) = &status.paths {
         if let Some(binary) = shown(&paths.binary) {

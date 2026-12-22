@@ -52,8 +52,8 @@ pub struct Status {
     pub args: Option<Vec<String>>,
     /// Where the daemon's files are, or `None` if that is unknown.
     ///
-    /// The binary and definition are the ones the service manager reports, where
-    /// it reports them, as for a package's service.
+    /// The binary and definition come from the service manager where it
+    /// reports them, as for a package's service.
     pub paths: Option<Paths>,
 }
 

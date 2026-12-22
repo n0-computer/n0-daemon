@@ -8,9 +8,9 @@ use crate::{Error, Scope, script::Shell};
 
 /// Checks that the process may install and control services in `scope`.
 ///
-/// A system service needs root or an elevated Windows terminal. Root must not
-/// manage a user service on Linux or macOS, because the service would then go
-/// into root's home.
+/// A system service needs root, or administrator rights on Windows. Root must
+/// not manage a user service on Linux or macOS, because the service would then
+/// go into root's home.
 pub(crate) fn check(scope: Scope) -> Result<(), Error> {
     let elevated = is_elevated();
     match scope {
@@ -37,14 +37,14 @@ pub(crate) fn check(scope: Scope) -> Result<(), Error> {
     }
 }
 
-/// Returns whether the process runs as root, or elevated on Windows.
+/// Returns whether the process runs as root, or with administrator rights on Windows.
 #[cfg(unix)]
 #[must_use]
 pub fn is_elevated() -> bool {
     rustix::process::geteuid().is_root()
 }
 
-/// Returns whether the process runs as root, or elevated on Windows.
+/// Returns whether the process runs as root, or with administrator rights on Windows.
 #[cfg(windows)]
 #[must_use]
 pub fn is_elevated() -> bool {

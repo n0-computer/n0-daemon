@@ -26,7 +26,7 @@ const MANAGE_HINT: &str = "Manage it the same way.";
 /// The directory Nix keeps its packages in.
 const NIX_STORE: &str = "/nix/store";
 
-/// The Nix profiles only root changes.
+/// The Nix profiles only root can change.
 const NIX_ROOT_PROFILES: [&str; 2] = [
     "/run/current-system/sw/bin",
     "/nix/var/nix/profiles/default/bin",
@@ -38,7 +38,7 @@ const NIX_ROOT_PROFILES: [&str; 2] = [
 pub enum Step {
     /// Stops the running service.
     Stop,
-    /// Copies the binary into place, replacing an older one.
+    /// Copies the binary into place, over an older one.
     ///
     /// With the same `from` and `to`, it gives a binary already in place to root.
     CopyBinary {
@@ -112,7 +112,7 @@ pub enum Step {
 pub enum Action {
     /// Installs a daemon that was not installed.
     Install,
-    /// Installs over an installed daemon.
+    /// Updates an installed daemon.
     Update,
     /// Removes the daemon.
     Uninstall,
@@ -161,7 +161,8 @@ impl Plan {
         push_service_steps(&mut steps, &target, has_stop)?;
 
         let mut notes = manager.install_notes(&target);
-        // Without a start record, as after an older install, the service manager tells.
+        // Without a start record, as after an older install, the arguments come from
+        // the service manager.
         let installed_args = target
             .record()
             .map(|record| record.args)
@@ -213,7 +214,7 @@ impl Plan {
         Ok(plan)
     }
 
-    /// Returns the plan removing the target's daemon.
+    /// Returns the plan to remove the target's daemon.
     ///
     /// With `purge`, the plan also removes its data, config and log.
     pub(crate) fn uninstall(target: Target<'_>, purge: bool) -> Result<Self, Error> {
@@ -339,8 +340,8 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// With [`Error::NotPrivileged`] if the rights are missing. Its message says
-    /// how to run the command again with them.
+    /// Returns [`Error::NotPrivileged`] if the rights are missing. Its message
+    /// holds the command to run again with them.
     pub fn check_privileges(&self) -> Result<(), Error> {
         privilege::check(self.scope)
     }
@@ -375,7 +376,7 @@ impl Plan {
         self.script_with(None)
     }
 
-    /// Returns the script, with the command of the words `definition` writing the definition.
+    /// Returns the script, and writes the definition with the command `definition` if given.
     ///
     /// The script then holds no copy of the definition.
     pub(crate) fn script_with(&self, definition: Option<&[String]>) -> String {
@@ -388,11 +389,12 @@ impl Plan {
         if let Some(text) = shell.where_to_run(self.scope) {
             lines.push(shell.comment(text));
         }
-        // A saved PowerShell script then stops at the first failing command.
+        // A saved PowerShell script then stops at the first error.
         if shell == Shell::PowerShell {
             lines.push("$ErrorActionPreference = 'Stop'".into());
         }
-        // A step with no command has nothing to do now, such as stopping a stopped daemon.
+        // A step with no command has nothing to do now, such as a stop of a daemon
+        // that does not run.
         let steps = self
             .steps
             .iter()
@@ -416,7 +418,8 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// If the process lacks the rights the scope needs, or a step fails.
+    /// Returns an error if the process lacks the rights the scope needs, or if a
+    /// step fails.
     pub fn apply(&self) -> Result<(), Error> {
         self.apply_with(|_, _| {})
     }
@@ -427,7 +430,8 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// If the process lacks the rights the scope needs, or a step fails.
+    /// Returns an error if the process lacks the rights the scope needs, or if a
+    /// step fails.
     pub fn apply_with(&self, mut before_step: impl FnMut(usize, &str)) -> Result<(), Error> {
         self.check_privileges()?;
         let target = self.target();
@@ -497,7 +501,7 @@ impl Plan {
     }
 }
 
-/// Checks that the target's daemon may install over the service of its name, unless it overrides.
+/// Checks the service of the target's name like [`check_own`], unless the daemon overrides it.
 fn check_install(target: &Target<'_>) -> Result<(), Error> {
     if target.daemon.override_foreign {
         return Ok(());
@@ -506,7 +510,7 @@ fn check_install(target: &Target<'_>) -> Result<(), Error> {
     let hint = if IS_PACKAGED {
         MANAGE_HINT
     } else {
-        "Manage it the same way, or pass --override to install over it."
+        "Manage it the same way, or pass --override to replace it."
     };
     check_own(target, hint)
 }
@@ -528,7 +532,8 @@ fn check_own(target: &Target<'_>, hint: &'static str) -> Result<(), Error> {
 /// The service runs a copy in its installed place, unless the daemon runs in place.
 fn service_binary(target: &Target<'_>) -> Result<(PathBuf, Option<PathBuf>), Error> {
     let current = platform::current_exe()?;
-    // Garbage collection can remove the libraries a copy out of the Nix store uses.
+    // A copy out of the Nix store still uses libraries in the store, and garbage
+    // collection can remove them.
     let (current, in_place) = match nix_profile_link(&current, target.scope)? {
         Some(link) => (link, true),
         None => (current, target.daemon.in_place),
@@ -550,7 +555,8 @@ fn service_binary(target: &Target<'_>) -> Result<(PathBuf, Option<PathBuf>), Err
         return Ok((current, None));
     }
     let installed = install_path(target, &Paths::opt_binary(&target.daemon.name))?;
-    // The plan copies over an installed binary a user other than root can change.
+    // An installed binary a user other than root can change gets a copy step, and
+    // the step gives the binary to root.
     let is_same = binary::is_same(&current, &installed);
     let is_installed = is_same && (!is_system || is_protected(&current, &installed));
     let from = if is_same { installed.clone() } else { current };
@@ -605,11 +611,11 @@ fn fallback_note(target: &Target<'_>, binary: &Path) -> Option<String> {
 
 /// Returns the link a Nix profile has to `binary`, if `binary` is in the Nix store.
 ///
-/// A system service looks in the profiles only root changes first.
+/// A system service looks first in the profiles only root can change.
 ///
 /// # Errors
 ///
-/// With [`Error::NixStore`] if no profile links to `binary`.
+/// Returns [`Error::NixStore`] if no profile links to `binary`.
 fn nix_profile_link(binary: &Path, scope: Scope) -> Result<Option<PathBuf>, Error> {
     let Ok(real) = binary.canonicalize() else {
         return Ok(None);
@@ -742,7 +748,7 @@ fn step_text(step: &Step, target: &Target<'_>) -> String {
 
 /// Returns the commands of a step, for the user to run by hand.
 ///
-/// With `definition`, the command of these words writes the service definition.
+/// With `definition`, the step runs this command to write the service definition.
 fn step_commands(
     step: &Step,
     target: &Target<'_>,
@@ -845,7 +851,7 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
     }
 }
 
-/// Returns the note listing the data and config an uninstall keeps, if it keeps any.
+/// Returns the note about the data and config an uninstall keeps, if it keeps any.
 fn kept_note(data_dir: Option<&Path>, config_dir: Option<&Path>) -> Option<String> {
     let remove = "Remove the directory yourself if you do not need it.";
     let note = match (data_dir, config_dir) {
@@ -895,7 +901,7 @@ fn is_on_path(dir: &Path) -> bool {
 ///
 /// # Errors
 ///
-/// If standard input is not a terminal, so nobody can answer.
+/// Returns an error if standard input is not a terminal, so nobody can answer.
 pub fn confirm(question: &str) -> Result<bool, Error> {
     let stdin = io::stdin();
     if !stdin.is_terminal() {
