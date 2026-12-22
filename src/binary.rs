@@ -191,4 +191,16 @@ mod tests {
 
         assert_eq!(fs::read_dir(dir.path().join("bin")).unwrap().count(), 0);
     }
+
+    #[test]
+    fn is_same_follows_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        let link = dir.path().join("link");
+        fs::write(&file, b"").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+
+        assert!(is_same(&file, &link));
+        assert!(!is_same(&file, &dir.path().join("missing")));
+    }
 }
