@@ -56,7 +56,7 @@ pub(crate) fn write_file(path: &Path, contents: &str) -> Result<(), Error> {
     written
 }
 
-/// Creates a new file, readable by everyone, after removing a stale one.
+/// Creates a new file, readable by everyone, after it removes an old one.
 ///
 /// A new file never follows a link planted at `path`.
 pub(crate) fn create_new(path: &Path) -> io::Result<fs::File> {
@@ -88,7 +88,7 @@ pub(crate) fn check_path(path: &Path) -> Result<(), Error> {
 ///
 /// # Errors
 ///
-/// With [`Error::InsecureDirectory`] for the first file or directory another user can change.
+/// Returns [`Error::InsecureDirectory`] for the first file or directory another user can change.
 #[cfg(unix)]
 pub(crate) fn check_root_only(path: &Path) -> Result<(), Error> {
     let resolved = path.ancestors().find_map(|path| path.canonicalize().ok());

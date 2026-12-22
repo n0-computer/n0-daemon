@@ -40,11 +40,11 @@ pub(crate) fn add_commands(name: &str, binary: &Path) -> Vec<String> {
 
 /// Removes the rules [`add`] created, and succeeds if they do not exist.
 pub(crate) fn remove(name: &str) -> Result<(), Error> {
-    // A missing rule fails the command even with its error silenced, so the script sets the code.
+    // A missing rule fails the command even with SilentlyContinue, so the script ends with exit 0.
     powershell(&format!("{}\nexit 0", remove_command(name)))
 }
 
-/// Returns the PowerShell command removing the rules, silent when they do not exist.
+/// Returns the PowerShell command to remove the rules, silent when they do not exist.
 pub(crate) fn remove_command(name: &str) -> String {
     let rules = rule_names(name).map(|rule| literal(&rule)).join(",");
     format!("Remove-NetFirewallRule -DisplayName {rules} -ErrorAction SilentlyContinue")

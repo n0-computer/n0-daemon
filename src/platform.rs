@@ -27,8 +27,8 @@ const TAIL_CHUNK: u64 = 64 * 1024;
 ///
 /// # Errors
 ///
-/// If the command cannot run or exits unsuccessfully, with what it printed to
-/// standard error.
+/// Returns an error if the command cannot run or fails. The error holds what the
+/// command printed to standard error.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn run(command: &mut Command) -> Result<String, Error> {
     let line = command_line(command);
@@ -69,7 +69,7 @@ pub(crate) fn run_attached(command: &mut Command) -> Result<(), Error> {
     }
 }
 
-/// Returns a function turning the start failure of `command` into an error.
+/// Returns a function to turn the start failure of `command` into an error.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn spawn_error(command: impl Into<String>) -> impl FnOnce(io::Error) -> Error {
     let command = command.into();
@@ -98,11 +98,11 @@ pub(crate) fn current_exe() -> Result<PathBuf, Error> {
     Ok(exe)
 }
 
-/// Waits until `done` returns true, checking every 100 milliseconds.
+/// Waits until `done` returns true, and checks every 100 milliseconds.
 ///
 /// # Errors
 ///
-/// If `done` is still false after `timeout`.
+/// Returns an error if `done` is still false after `timeout`.
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) fn wait_until(
     name: &str,

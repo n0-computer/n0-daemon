@@ -107,7 +107,7 @@ const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
 /// The security descriptor of the system data directory, in SDDL.
 ///
 /// Administrators own it. The system and administrators have full control, and
-/// users may read. `P` stops it inheriting what `%ProgramData%` grants.
+/// users may read. `P` stops it from inheriting what `%ProgramData%` grants.
 const DATA_DIR_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)";
 /// The first sub-authority of every service's security identifier, `S-1-5-80-...`.
 const SERVICE_ID_BASE_RID: u32 = 80;
@@ -120,7 +120,7 @@ const RESTART_DELAYS: [Duration; 3] = [
 /// How long a service runs without failing before its failure count starts over.
 const FAILURE_RESET_PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The daemon's main function, waiting for the service control manager to run it.
+/// The daemon's main function, until the service control manager runs it.
 ///
 /// It returns whether the daemon succeeded.
 type Job = Box<dyn FnOnce(CancellationToken) -> bool + Send>;
@@ -140,7 +140,7 @@ struct ServiceFiles {
     log: Option<PathBuf>,
 }
 
-/// The service control manager, running the system service as a virtual account.
+/// The service control manager. It runs the system service as a virtual account.
 #[derive(Debug)]
 pub(crate) struct WindowsService;
 
@@ -227,7 +227,8 @@ impl ServiceManager for WindowsService {
         path: &Path,
         _shell: Shell,
     ) -> Vec<String> {
-        // A method's argument is an expression, where only a quoted string is a string.
+        // PowerShell reads a method's argument as an expression, so the path must be
+        // a quoted string.
         let dir = script::literal(&path.to_string_lossy());
         vec![
             "$acl = New-Object System.Security.AccessControl.DirectorySecurity".into(),
@@ -237,7 +238,8 @@ impl ServiceManager for WindowsService {
                 "$trusted = '{SYSTEM_SID}', '{ADMINISTRATORS_SID}', \
                  [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"
             ),
-            // The search ends at the first entry found, so it follows no link far.
+            // The search stops at the first link or untrusted entry, so it does not go
+            // far through a link.
             format!(
                 "$untrusted = & {{ $dir; Get-ChildItem -LiteralPath {dir} -Recurse -Force }} | \
                  Where-Object {{ $owner = $_.GetAccessControl('Owner').GetOwner(\
@@ -476,7 +478,7 @@ fn open(target: &Target<'_>, access: ServiceAccess) -> Result<Service, Error> {
         .map_err(scm_error("open the service"))
 }
 
-/// Returns the binary the service's command line starts, if the service manager tells.
+/// Returns the binary the service's command line starts, if the service manager reports it.
 fn configured_binary(target: &Target<'_>) -> Option<PathBuf> {
     let config = open(target, ServiceAccess::QUERY_CONFIG)
         .ok()?
@@ -507,7 +509,7 @@ fn is_service_installed(name: &str) -> bool {
         .is_err_and(|err| is_code(&err, ERROR_SERVICE_DOES_NOT_EXIST))
 }
 
-/// Returns the PowerShell commands doing what [`WindowsService::register`] does.
+/// Returns the PowerShell commands for what [`WindowsService::register`] does.
 fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
     let daemon = target.daemon;
     let name = &daemon.name;
@@ -572,7 +574,7 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
     commands
 }
 
-/// Returns the PowerShell command doing what [`set_environment`] does.
+/// Returns the PowerShell command for what [`set_environment`] does.
 fn environment_command(daemon: &Daemon, shell: Shell) -> String {
     let key = shell.quote(&format!(
         r"HKLM:\SYSTEM\CurrentControlSet\Services\{}",
@@ -866,7 +868,7 @@ fn access_entry(sid: &[u8], permissions: u32) -> EXPLICIT_ACCESS_W {
     access
 }
 
-/// Adds `entries` to the access control list of `path`, and stops it inheriting from its parent.
+/// Adds `entries` to the access control list of `path`, and turns off inheritance from its parent.
 fn add_to_dacl(path: &Path, entries: &[EXPLICIT_ACCESS_W]) -> Result<(), Error> {
     let path_wide = wide(path);
     // SAFETY: The entries point into SIDs that outlive the calls. The security
@@ -988,8 +990,8 @@ pub(crate) fn saturating_u32(len: usize) -> u32 {
 
 /// Returns the path of a program in the Windows system directory.
 ///
-/// Running it by name would look next to this binary first, where a download
-/// folder may hold a planted copy.
+/// A bare program name makes Windows look next to this binary first, and a
+/// download folder may hold a planted program there.
 pub(crate) fn system_program(name: &str) -> Result<PathBuf, Error> {
     let mut buffer = [0u16; 512];
     // SAFETY: The buffer holds the number of units passed.
@@ -1002,7 +1004,7 @@ pub(crate) fn system_program(name: &str) -> Result<PathBuf, Error> {
     Ok(PathBuf::from(OsString::from_wide(dir)).join(name))
 }
 
-/// Returns a command running `script` in Windows PowerShell.
+/// Returns a command to run `script` in Windows PowerShell.
 pub(crate) fn powershell(script: &str) -> Result<Command, Error> {
     let mut command = Command::new(system_program(r"WindowsPowerShell\v1.0\powershell.exe")?);
     command.args([
@@ -1127,7 +1129,8 @@ where
     let runtime = tokio::runtime::Handle::current();
     let job_daemon = daemon.clone();
     let job: Job = Box::new(move |token| {
-        // Only the job knows whether the service control manager runs it, so it makes the context.
+        // Only the job knows whether the service control manager runs it, so the job
+        // makes the context.
         let ctx = serve::DaemonCtx::new(&job_daemon, token);
         serve::write_start_record(&job_daemon, &ctx);
         // A panic must not unwind into the service control manager's thread.

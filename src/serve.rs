@@ -1,4 +1,4 @@
-//! Running the daemon's main function as a service.
+//! Runs the daemon's main function as a service.
 
 use std::{env, time::Duration};
 

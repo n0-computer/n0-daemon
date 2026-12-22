@@ -1,4 +1,4 @@
-//! Running the command again with the rights a system service needs.
+//! Runs the command again with the rights a system service needs.
 
 #[cfg(unix)]
 use std::process::Command;

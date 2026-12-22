@@ -49,8 +49,8 @@ SystemCallErrorNumber=EPERM
 ";
 /// The architectures a sandboxed unit may make system calls for, in systemd's names.
 ///
-/// The binary's own can differ from systemd's, as for a 64-bit binary on 32-bit
-/// Raspberry Pi OS.
+/// The binary's architecture can differ from systemd's, as for a 64-bit binary
+/// on 32-bit Raspberry Pi OS.
 const SYSTEM_CALL_ARCHITECTURES: &str = if cfg!(target_arch = "x86_64") {
     "native x86-64"
 } else if cfg!(target_arch = "aarch64") {
@@ -148,7 +148,7 @@ impl ServiceManager for Systemd {
         }
     }
 
-    // `disable` also removes the enable link of a package's unit this install shadowed.
+    // `disable` also removes the enable link of a package's unit, if this install replaced one.
     fn uninstall_notes(&self, target: &Target<'_>) -> Vec<String> {
         let Some(path) = package_unit(target) else {
             return Vec::new();
@@ -491,7 +491,7 @@ fn parse_show(stdout: &str) -> Observation {
         binary: property("ExecStart")
             .and_then(|exec| exec.strip_prefix("{ path=")?.split(" ;").next())
             .map(PathBuf::from),
-        // The words of argv[] lose their quotes, but still tell a change.
+        // The words of argv[] lose their quotes, but still show a change.
         args: property("ExecStart")
             .and_then(|exec| exec.split_once("argv[]=")?.1.split(" ;").next())
             .map(|argv| {

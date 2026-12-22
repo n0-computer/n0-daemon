@@ -18,7 +18,7 @@ pub(crate) enum ServiceStep {
 }
 
 impl ServiceStep {
-    /// Returns the text for the step in no particular manager's terms.
+    /// Returns the text for the step, in general terms.
     pub(crate) fn text(self) -> String {
         match self {
             ServiceStep::Stop => "Stop the service",
@@ -109,7 +109,7 @@ pub(crate) trait ServiceManager: fmt::Debug {
         files::create_dir(path)
     }
 
-    /// Returns the commands creating the data directory, for the user to run by hand.
+    /// Returns the commands to create the data directory by hand.
     fn create_data_dir_commands(
         &self,
         _target: &Target<'_>,
@@ -124,7 +124,7 @@ pub(crate) trait ServiceManager: fmt::Debug {
         files::remove_file(path)
     }
 
-    /// Returns the commands removing the service definition file, for the user to run by hand.
+    /// Returns the commands to remove the service definition file by hand.
     fn remove_definition_commands(
         &self,
         _target: &Target<'_>,
@@ -153,7 +153,7 @@ pub(crate) trait ServiceManager: fmt::Debug {
     /// Starts the service.
     fn start(&self, target: &Target<'_>) -> Result<(), Error>;
 
-    /// Stops the service and waits until it has stopped.
+    /// Stops the service, and waits until it stops.
     fn stop(&self, target: &Target<'_>) -> Result<(), Error>;
 
     /// Restarts the service, and starts it if it is stopped.

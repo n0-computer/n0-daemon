@@ -1,4 +1,4 @@
-//! Copying the binary into place and removing it.
+//! Copies the service's binary into place, and removes it.
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
@@ -30,7 +30,7 @@ pub(crate) fn is_same(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Copies the binary at `from` to `to`, replacing a binary that may be running.
+/// Copies the binary at `from` to `to`, and replaces the binary there even if it runs.
 #[cfg(unix)]
 pub(crate) fn install(from: &Path, to: &Path) -> Result<(), Error> {
     let dir = to.parent().unwrap_or(Path::new("/"));
@@ -57,7 +57,7 @@ pub(crate) fn install(from: &Path, to: &Path) -> Result<(), Error> {
     installed
 }
 
-/// Copies the binary at `from` to `to`, replacing a binary that may be running.
+/// Copies the binary at `from` to `to`, and replaces the binary there even if it runs.
 ///
 /// Windows cannot overwrite a running binary, but it can rename it. The old
 /// binary therefore moves aside first, and is removed once it no longer runs.
@@ -79,8 +79,8 @@ pub(crate) fn install(from: &Path, to: &Path) -> Result<(), Error> {
         return Err(files::io_error("copy the binary to", to)(source));
     }
     files::remove_file(&old).ok();
-    // A copied download keeps its mark of the web, and a marked program can
-    // warn when it starts. macOS drops its quarantine the same way.
+    // A copy of a download keeps the mark of the web, and Windows can warn when a
+    // marked program starts. On macOS, `unquarantine` does the same job.
     let mut mark = to.as_os_str().to_owned();
     mark.push(":Zone.Identifier");
     files::remove_file(Path::new(&mark)).ok();
@@ -100,10 +100,10 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
 
 /// Removes the installed binary and its directory.
 ///
-/// Windows cannot remove a running binary, and uninstalling usually runs the
-/// installed binary itself. Then a detached PowerShell removes it once no
+/// Windows cannot remove a running binary, and the uninstall usually runs from
+/// that binary. Then a PowerShell process in the background removes it once no
 /// process runs it. A daemon that just stopped may still hold its binary for a
-/// moment, so the removal is retried.
+/// moment, so the removal retries.
 #[cfg(windows)]
 pub(crate) fn remove(path: &Path) -> Result<(), Error> {
     files::remove_file(&old_path(path)).ok();

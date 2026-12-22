@@ -44,7 +44,7 @@ impl ServiceManager for Launchd {
         true
     }
 
-    // `brew services` runs a job of its own label next to n0-daemon's.
+    // `brew services` runs its own job, with its own label, next to n0-daemon's.
     fn install_notes(&self, target: &Target<'_>) -> Vec<String> {
         let name = &target.daemon.name;
         let homebrew = format!("homebrew.mxcl.{name}.plist");
@@ -230,7 +230,7 @@ fn property_list(daemon: &Daemon, scope: Scope, paths: &Paths) -> Result<String,
 /// Returns the launchd domain of the scope.
 ///
 /// A user agent belongs to the login session's `gui/<uid>` domain, or to
-/// `user/<uid>` when nobody is logged in at the screen, as over ssh.
+/// `user/<uid>` when nobody is logged in at the screen, as over SSH.
 fn domain(scope: Scope) -> String {
     match scope {
         Scope::System => "system".into(),
@@ -248,7 +248,7 @@ fn domain(scope: Scope) -> String {
 
 /// Returns the service targets `<domain>/<label>` the job may be loaded as.
 ///
-/// A user agent loaded over ssh stays in `user/<uid>` after the user logs in
+/// A user agent loaded over SSH stays in `user/<uid>` after the user logs in
 /// at the screen, so both of its domains are checked.
 fn services(target: &Target<'_>) -> Vec<String> {
     let label = target.daemon.launchd_label();

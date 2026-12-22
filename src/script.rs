@@ -88,7 +88,7 @@ impl Shell {
         line
     }
 
-    /// Returns the command creating the directory `path` and its parents.
+    /// Returns the command to create the directory `path` and its parents.
     pub(crate) fn make_dir(self, path: &Path) -> String {
         let path = path.to_string_lossy();
         match self {
@@ -100,7 +100,7 @@ impl Shell {
         }
     }
 
-    /// Returns the commands copying the executable `from` to `to`.
+    /// Returns the commands to copy the executable `from` to `to`.
     pub(crate) fn copy_binary(self, from: &Path, to: &Path) -> Vec<String> {
         // A binary already in place only gets root as its owner.
         if from == to && self != Shell::PowerShell {
@@ -136,7 +136,7 @@ impl Shell {
         commands
     }
 
-    /// Returns the commands removing the installed binary, and on Windows its directory too.
+    /// Returns the commands to remove the installed binary, and on Windows its directory too.
     pub(crate) fn remove_binary(self, path: &Path) -> Vec<String> {
         let Shell::PowerShell = self else {
             return vec![self.remove_file(path)];
@@ -156,7 +156,7 @@ impl Shell {
         commands
     }
 
-    /// Returns the `install` command copying `from` to `to` and making its directories, if it can.
+    /// Returns the `install` command to copy `from` to `to` and make its directories, if it can.
     ///
     /// GNU and busybox `install` can. The BSD one on macOS has no `-D`.
     fn install_with_dirs(self, from: &str, to: &Path) -> Option<String> {
@@ -165,7 +165,7 @@ impl Shell {
             .then(|| self.command("install", ["-D", "-m", "0755", from, &to]))
     }
 
-    /// Returns the commands writing `contents` to the file `path`.
+    /// Returns the commands to write `contents` to the file `path`.
     pub(crate) fn write_file(self, path: &Path, contents: &str) -> Vec<String> {
         let mut commands = self.parent_dir(path);
         let quoted = self.quote(&path.to_string_lossy());
@@ -192,7 +192,7 @@ impl Shell {
         commands
     }
 
-    /// Returns the command removing the file `path`, if it exists.
+    /// Returns the command to remove the file `path`, if it exists.
     pub(crate) fn remove_file(self, path: &Path) -> String {
         let path = path.to_string_lossy();
         match self {
@@ -204,7 +204,7 @@ impl Shell {
         }
     }
 
-    /// Returns the command removing the directory `path` and everything in it.
+    /// Returns the command to remove the directory `path` and everything in it.
     pub(crate) fn remove_dir_all(self, path: &Path) -> String {
         let path = path.to_string_lossy();
         match self {
@@ -216,7 +216,7 @@ impl Shell {
         }
     }
 
-    /// Returns the command creating the directory of `path`, if it is missing.
+    /// Returns the command to create the directory of `path`, if it is missing.
     fn parent_dir(self, path: &Path) -> Vec<String> {
         match path.parent() {
             Some(dir) if !dir.as_os_str().is_empty() && !dir.is_dir() => vec![self.make_dir(dir)],

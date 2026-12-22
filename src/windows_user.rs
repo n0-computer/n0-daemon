@@ -56,7 +56,7 @@ fn pid_path(daemon: &Daemon, paths: &Paths) -> PathBuf {
     paths.dirs.data.join(format!("{}.pid", daemon.name))
 }
 
-/// Returns the file whose creation asks the daemon to stop.
+/// Returns the file `stop` creates to ask the daemon to stop.
 fn stop_path(daemon: &Daemon, paths: &Paths) -> PathBuf {
     paths.dirs.data.join(format!("{}.stop", daemon.name))
 }
@@ -131,8 +131,8 @@ impl ServiceManager for RunKey {
                     shell.quote(&windows::command_line(target))
                 ),
             ],
-            // The process finds a console of its own and starts a hidden copy with the
-            // daemon's environment, as at sign-in.
+            // The new process gets a console of its own, so it starts itself again
+            // without a window and with the daemon's environment, as at sign-in.
             ServiceStep::Start => {
                 let arguments = if daemon.args.is_empty() {
                     String::new()
@@ -179,7 +179,7 @@ impl ServiceManager for RunKey {
                 scope: Scope::User
             })
         })?;
-        // An install in place registers a binary other than the copy's.
+        // After an install in place, the Run value names a binary other than paths.binary.
         let command = if let Some((program, args)) = windows::split_command(&registered) {
             let mut command = Command::new(program);
             command.raw_arg(args);
@@ -286,11 +286,11 @@ fn spawn_hidden(daemon: &Daemon, paths: &Paths, mut command: Command) -> Result<
         ))
 }
 
-/// Starts a hidden copy of the daemon if Windows opened a console window for this process.
+/// Starts the daemon again without a window, if Windows gave this process a console window.
 ///
-/// Returns whether it started a copy, and this process should exit. A process
-/// that `start` spawned has the scope variable set, and one in a terminal
-/// shares the terminal's console, so both carry on.
+/// Returns whether it did, and so whether this process should exit. A process
+/// from `start` has the scope variable set, and a process in a terminal shares
+/// the terminal's console. Neither starts again.
 pub(crate) fn relaunch_hidden(daemon: &Daemon, paths: &Paths) -> Result<bool, Error> {
     if std::env::var_os(SCOPE_ENV).is_some() || !owns_its_console() {
         return Ok(false);
@@ -344,7 +344,7 @@ impl Instance {
     ///
     /// # Errors
     ///
-    /// If another process of the daemon holds the lock.
+    /// Returns an error if another process of the daemon holds the lock.
     pub(crate) fn hold(
         daemon: &Daemon,
         paths: &Paths,
@@ -360,8 +360,8 @@ impl Instance {
             .write(true)
             .open(&lock_file)
             .map_err(io_error("open", &lock_file))?;
-        // Checking whether the daemon runs takes the lock for a moment, so a
-        // busy lock is retried before it counts as another running daemon.
+        // A check for a running daemon takes the lock for a moment, so a busy lock
+        // gets a few more tries before it counts as another running daemon.
         let mut attempts = 0;
         loop {
             match lock.try_lock() {
@@ -381,7 +381,7 @@ impl Instance {
             }
         }
         // Once this process holds the lock, a stop request is from before its
-        // start. A second copy failing to take the lock leaves the request alone.
+        // start. A second process failing to take the lock leaves the request alone.
         let stop_file = stop_path(daemon, paths);
         files::remove_file(&stop_file)?;
         if let Some(log) = &paths.log_file {
