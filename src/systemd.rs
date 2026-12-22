@@ -653,6 +653,7 @@ mod tests {
 
     #[test]
     fn each_option_adds_its_lines_to_the_system_unit_only() {
+        let architectures = format!("SystemCallArchitectures={SYSTEM_CALL_ARCHITECTURES}\n");
         let options = [
             (
                 Daemon::new("pigeons")
@@ -662,7 +663,7 @@ mod tests {
             ),
             (
                 Daemon::new("pigeons").sandbox(true),
-                &["ProtectSystem=strict\n", "SystemCallArchitectures=native"],
+                &["ProtectSystem=strict\n", architectures.as_str()],
             ),
             (
                 Daemon::new("pigeons").dynamic_user(true),
