@@ -458,6 +458,17 @@ impl Plan {
         })
     }
 
+    /// Returns the definition the plan writes, or the one for the binary of a package's service.
+    ///
+    /// A plan for a package's service writes no definition of its own.
+    #[cfg(feature = "clap")]
+    pub(crate) fn service_definition(&self) -> Result<Option<String>, Error> {
+        match self.definition() {
+            Some(definition) => Ok(Some(definition.to_string())),
+            None => self.daemon.definition(self.scope, &self.paths.binary),
+        }
+    }
+
     /// Returns the steps as commands for the user to run by hand.
     ///
     /// The commands are for sh on Unix, with sudo for the system scope, and for
@@ -1521,6 +1532,21 @@ mod tests {
 
         let wrote = |step: &Step| matches!(step, Step::WriteDefinition { .. });
         assert!(install.steps().iter().any(wrote), "{:?}", install.steps());
+    }
+
+    #[cfg(all(target_os = "linux", feature = "clap"))]
+    #[test]
+    fn the_definition_of_a_package_service_runs_its_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello").arg("run");
+        let binary = env::current_exe().unwrap();
+        let target = setup_package_target(&daemon, dir.path(), binary.clone());
+
+        let definition = Plan::manual_install(target).unwrap().service_definition();
+
+        let unit = definition.unwrap().unwrap();
+        let exec = format!("ExecStart={} run\n", binary.display());
+        assert!(unit.contains(&exec), "{unit}");
     }
 
     #[test]

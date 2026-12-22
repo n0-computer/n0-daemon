@@ -155,7 +155,14 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         #[arg(long)]
         inplace: bool,
         /// Run the binary at PATH, such as a package's /usr/bin/NAME, without local checks.
-        #[arg(long, value_name = "PATH", conflicts_with_all = ["inplace", "override_foreign"])]
+        ///
+        /// It needs --system or --user, and an absolute PATH.
+        #[arg(
+            long,
+            value_name = "PATH",
+            requires = "ScopeArgs",
+            conflicts_with_all = ["inplace", "override_foreign"]
+        )]
         binary: Option<PathBuf>,
         /// Print the definition even if a service of the same name comes from elsewhere.
         ///
@@ -274,7 +281,7 @@ impl<A: clap::Args> DaemonCommand<A> {
             } => {
                 let scope = flags.resolve(daemon)?;
                 let Some(mut plan) = uninstall_plan(daemon, scope, purge, if_installed)? else {
-                    return Ok(say_not_installed(daemon, scope));
+                    return Ok(nothing_to_do(daemon, scope, manual));
                 };
                 plan.add_notes(hooks.plan_notes(&plan));
                 if manual {
@@ -564,8 +571,12 @@ fn control(
     let is_second_run = elevated.is_some();
     send_output_to_first_run(elevated)?;
     let scope = flags.resolve(daemon)?;
-    if if_installed && daemon.status(scope).state == RunState::NotInstalled {
-        return Ok(say_not_installed(daemon, scope));
+    if if_installed {
+        let reachable = daemon.check_reachable(scope);
+        let state = daemon.status(scope).state;
+        if reachable.as_ref().is_err_and(is_nothing_installed) || state == RunState::NotInstalled {
+            return Ok(nothing_to_do(daemon, scope, false));
+        }
     }
     if scope == Scope::System && !privilege::is_elevated() && !is_second_run {
         daemon.check_reachable(scope)?;
@@ -697,9 +708,19 @@ fn uninstall_plan(
         daemon.uninstall_plan(scope)
     };
     match plan {
-        Err(Error::NotInstalled { .. }) if if_installed => Ok(None),
+        Err(err) if if_installed && is_nothing_installed(&err) => Ok(None),
         plan => plan.map(Some),
     }
+}
+
+/// Returns whether `err` leaves a command with `--if-installed` nothing to do.
+///
+/// Without a service manager to reach, nothing is installed to stop or remove.
+fn is_nothing_installed(err: &Error) -> bool {
+    matches!(
+        err,
+        Error::NotInstalled { .. } | Error::ManagerUnavailable { .. }
+    )
 }
 
 /// Writes the service definition of `scope` to `output`, or to standard output without one.
@@ -719,7 +740,7 @@ fn write_definition(
         };
     }
     let plan = daemon.manual_install_plan(scope)?;
-    let Some(definition) = plan.definition() else {
+    let Some(definition) = plan.service_definition()? else {
         return Err(e!(Error::NoDefinition { scope }));
     };
     for step in plan.steps() {
@@ -733,7 +754,7 @@ fn write_definition(
             );
         }
     }
-    write_text(definition, output)
+    write_text(&definition, output)
 }
 
 /// Writes `text` to `output`, or to standard output without one.
@@ -877,9 +898,12 @@ fn status_text(
 }
 
 /// Prints that the daemon is not installed in `scope`, and returns success.
-fn say_not_installed(daemon: &Daemon, scope: Scope) -> Outcome {
+///
+/// In the output of a manual command, the line is a comment of the script.
+fn nothing_to_do(daemon: &Daemon, scope: Scope, is_manual: bool) -> Outcome {
+    let comment = if is_manual { "# " } else { "" };
     say(format_args!(
-        "{} is not installed as a {scope} service.\n",
+        "{comment}{} is not installed as a {scope} service.\n",
         daemon.name()
     ));
     Outcome::SUCCESS
@@ -899,6 +923,35 @@ fn is_color_enabled() -> bool {
 mod tests {
     use super::*;
     use crate::Dirs;
+
+    #[test]
+    fn if_installed_skips_only_a_missing_service_or_service_manager() {
+        let missing = e!(Error::NotInstalled {
+            name: "hello".into(),
+            scope: Scope::User
+        });
+        let unreachable = e!(Error::ManagerUnavailable {
+            hint: "no systemd".into()
+        });
+        let invalid = e!(Error::InvalidName { name: "a/b".into() });
+
+        assert!(is_nothing_installed(&missing));
+        assert!(is_nothing_installed(&unreachable));
+        assert!(!is_nothing_installed(&invalid));
+    }
+
+    #[test]
+    fn uninstall_of_nothing_fails_without_the_flag() {
+        let daemon = Daemon::new("n0-daemon-test-never-installed");
+
+        let skipped = uninstall_plan(&daemon, Scope::User, false, true);
+        let failed = uninstall_plan(&daemon, Scope::User, false, false);
+        let invalid = uninstall_plan(&Daemon::new("a/b"), Scope::User, false, true);
+
+        assert!(matches!(skipped, Ok(None)), "{skipped:?}");
+        assert!(failed.is_err());
+        assert!(invalid.is_err());
+    }
 
     #[test]
     fn second_run_parses_without_an_output_file() {

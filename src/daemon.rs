@@ -445,15 +445,23 @@ impl Daemon {
 
     /// Returns the service definition of `scope` for a binary at `binary`, such as a package's.
     ///
-    /// It checks nothing on this machine, so `binary` need not exist yet. It is
-    /// `None` if the scope has no definition file, as on Windows.
+    /// The binary need not exist yet, and an installed service does not change
+    /// the definition. It still holds this machine's paths, such as the home
+    /// directory in the log path of a macOS user service. A sandboxed systemd
+    /// unit allows the system calls of this binary's architecture. It is `None`
+    /// if the scope has no definition file, as on Windows.
     ///
     /// # Errors
     ///
     /// Returns an error if the daemon fails [`Daemon::validate`], or if
-    /// `binary` holds a control character.
+    /// `binary` is not an absolute path or holds a control character.
     pub fn definition(&self, scope: Scope, binary: &Path) -> Result<Option<String>, Error> {
         files::check_path(binary)?;
+        if !binary.is_absolute() {
+            return Err(e!(Error::InvalidText {
+                text: binary.to_string_lossy().into_owned()
+            }));
+        }
         let mut target = self.target(scope)?;
         target.paths.binary = binary.to_path_buf();
         target.manager.definition(&target)
