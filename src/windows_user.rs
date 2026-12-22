@@ -120,10 +120,17 @@ impl ServiceManager for RunKey {
                     ),
                 ]
             }
-            ServiceStep::Register => vec![format!(
-                "Set-ItemProperty -Path {run_key} -Name {name} -Value {}",
-                shell.quote(&windows::command_line(target))
-            )],
+            // A new profile may not have the Run key yet.
+            ServiceStep::Register => vec![
+                format!(
+                    "if (-not (Test-Path -Path {run_key})) \
+                     {{ New-Item -Path {run_key} -Force | Out-Null }}"
+                ),
+                format!(
+                    "Set-ItemProperty -Path {run_key} -Name {name} -Value {}",
+                    shell.quote(&windows::command_line(target))
+                ),
+            ],
             // The process finds a console of its own and starts a hidden copy with the
             // daemon's environment, as at sign-in.
             ServiceStep::Start => {
