@@ -68,10 +68,7 @@ impl ServiceManager for Launchd {
 
     fn step_text(&self, step: ServiceStep, target: &Target<'_>) -> String {
         let label = target.daemon.launchd_label();
-        let when = match target.scope {
-            Scope::System => "boot",
-            Scope::User => "login",
-        };
+        let when = target.scope.starts_at();
         match step {
             ServiceStep::Stop => format!("Stop {label} and unload it from launchd"),
             ServiceStep::Start => {
@@ -194,9 +191,9 @@ fn property_list(daemon: &Daemon, scope: Scope, paths: &Paths) -> Result<String,
     let arguments = std::iter::once(path(&paths.binary))
         .chain(daemon.args.iter().map(|arg| arg.clone().into()))
         .collect();
-    let environment = std::iter::once((SCOPE_ENV, scope.as_env_value()))
-        .chain(daemon.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .map(|(key, value)| (key.to_string(), Value::from(value)))
+    let environment = std::iter::once((SCOPE_ENV.to_string(), scope.to_string()))
+        .chain(daemon.env.iter().cloned())
+        .map(|(key, value)| (key, Value::from(value)))
         .collect();
     // KeepAlive restarts the job only after a failed exit, at most every
     // ThrottleInterval seconds. A stop waits ExitTimeOut seconds before SIGKILL.

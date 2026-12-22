@@ -63,13 +63,12 @@ pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Err
     let output = env::temp_dir().join(format!("{name}.{}.elevated.log", std::process::id()));
     files::create_new(&output).map_err(files::io_error("create", &output))?;
     let mut reader = std::fs::File::open(&output).map_err(files::io_error("open", &output))?;
-    let parameters = env::args_os()
+    let args = env::args_os()
         .skip(1)
         .chain(extra)
-        .chain([output.clone().into_os_string()])
-        .map(|arg| shell_escape::windows::escape(arg.to_string_lossy()).into_owned())
-        .collect::<Vec<_>>()
-        .join(" ");
+        .chain([output.clone().into()]);
+    let parameters =
+        crate::script::command_line(args.map(|arg| arg.to_string_lossy().into_owned()));
     let (verb, file, parameters) = (wide("runas"), wide(&exe), wide(&parameters));
     // SAFETY: The structure is plain data, for which zero is a valid value.
     let mut info: SHELLEXECUTEINFOW = unsafe { mem::zeroed() };

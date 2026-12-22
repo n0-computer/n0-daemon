@@ -180,9 +180,11 @@ pub(crate) fn current_scope(daemon: &Daemon) -> Option<Scope> {
 
 /// Returns the scope the service definition set in the environment.
 fn scope_from_env() -> Option<Scope> {
-    env::var(SCOPE_ENV)
-        .ok()
-        .and_then(|value| Scope::from_env_value(&value))
+    env::var(SCOPE_ENV).ok().and_then(|value| {
+        Scope::ALL
+            .into_iter()
+            .find(|scope| scope.to_string() == value)
+    })
 }
 
 #[cfg(test)]

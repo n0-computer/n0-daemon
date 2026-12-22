@@ -225,6 +225,19 @@ impl Shell {
     }
 }
 
+/// Returns `words` quoted for a command line of this platform, and joined.
+pub(crate) fn command_line(words: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+    let quote = if cfg!(windows) {
+        shell_escape::windows::escape
+    } else {
+        shell_escape::unix::escape
+    };
+    let words: Vec<_> = (words.into_iter())
+        .map(|word| quote(word.as_ref().into()).into_owned())
+        .collect();
+    words.join(" ")
+}
+
 /// Quotes `text` as a PowerShell string literal.
 ///
 /// PowerShell also ends a literal at the typographic single quotes, so this

@@ -79,11 +79,8 @@ pub(crate) fn spawn_error(command: impl Into<String>) -> impl FnOnce(io::Error) 
 /// Returns a command line for messages.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn command_line(command: &Command) -> String {
-    std::iter::once(command.get_program())
-        .chain(command.get_args())
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join(" ")
+    let words = std::iter::once(command.get_program()).chain(command.get_args());
+    crate::script::command_line(words.map(std::ffi::OsStr::to_string_lossy))
 }
 
 /// Returns the path of the running binary.

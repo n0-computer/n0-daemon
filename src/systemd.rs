@@ -11,11 +11,11 @@ use tracing::debug;
 
 use crate::{
     Daemon, Error, Paths, RunState, Scope,
-    daemon::{SCOPE_ENV, Target, words_text},
+    daemon::{SCOPE_ENV, Target},
     files,
     manager::{self, PackageDefinition, ServiceManager, ServiceStep},
     platform,
-    script::Shell,
+    script::{self, Shell},
     status::Observation,
 };
 
@@ -189,10 +189,7 @@ impl ServiceManager for Systemd {
         let Some(path) = package_unit(target) else {
             return Vec::new();
         };
-        let when = match target.scope {
-            Scope::System => "boot",
-            Scope::User => "login",
-        };
+        let when = target.scope.starts_at();
         let enable = systemctl_command(
             target,
             Shell::new(target.scope),
@@ -207,10 +204,7 @@ impl ServiceManager for Systemd {
 
     fn step_text(&self, step: ServiceStep, target: &Target<'_>) -> String {
         let unit = unit_name(target);
-        let when = match target.scope {
-            Scope::System => "boot",
-            Scope::User => "login",
-        };
+        let when = target.scope.starts_at();
         match step {
             ServiceStep::Stop => format!("Stop {unit}"),
             ServiceStep::Register => format!("Enable {unit} to start at {when}"),
@@ -315,8 +309,8 @@ fn unit(daemon: &Daemon, scope: Scope, paths: &Paths) -> String {
         .chain(daemon.args.iter().map(|arg| exec_word(arg, "%$")))
         .collect::<Vec<_>>()
         .join(" ");
-    let environment = std::iter::once((SCOPE_ENV, scope.as_env_value()))
-        .chain(daemon.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+    let environment = std::iter::once((SCOPE_ENV.to_string(), scope.to_string()))
+        .chain(daemon.env.iter().cloned())
         // systemd expands `%` in an assignment, but not `$`.
         .map(|(key, value)| format!("Environment={}\n", quote(&format!("{key}={value}"), "%")))
         .collect::<Vec<_>>()
@@ -541,9 +535,7 @@ fn unreachable_hint(
     if !is_booted {
         let command = env::current_exe()
             .map_or_else(|_| name.clone(), |exe| exe.to_string_lossy().into_owned());
-        let command = words_text(
-            std::iter::once(command.as_str()).chain(target.daemon.args.iter().map(String::as_str)),
-        );
+        let command = script::command_line(std::iter::once(&command).chain(&target.daemon.args));
         return Some(format!(
             "systemd does not run on this machine, so {name} cannot install or control itself \
              as a service. Run `{command}` with the service manager you use instead."

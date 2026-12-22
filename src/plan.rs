@@ -11,12 +11,12 @@ use tracing::info;
 
 use crate::{
     Daemon, Error, Paths, RunState, Scope, binary,
-    daemon::{IS_PACKAGED, Target, words_text},
+    daemon::{IS_PACKAGED, Target},
     files,
     manager::{PackageDefinition, ServiceManager, ServiceStep},
     platform, privilege,
     record::Record,
-    script::Shell,
+    script::{self, Shell},
     status::Observation,
 };
 
@@ -1012,7 +1012,7 @@ fn args_text(args: &[String]) -> String {
     if args.is_empty() {
         return "no arguments".into();
     }
-    format!("`{}`", words_text(args.iter().map(String::as_str)))
+    format!("`{}`", script::command_line(args))
 }
 
 /// Returns whether `dir` is one of the directories in `PATH`.

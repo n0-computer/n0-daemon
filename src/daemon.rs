@@ -15,6 +15,7 @@ use crate::{
     manager::{self, ServiceManager},
     privilege,
     record::Record,
+    script,
     serve::{self, DaemonCtx},
 };
 
@@ -48,17 +49,13 @@ impl Scope {
     /// Both scopes, system first.
     pub const ALL: [Scope; 2] = [Scope::System, Scope::User];
 
-    /// Returns the value of [`SCOPE_ENV`] for this scope.
-    pub(crate) fn as_env_value(self) -> &'static str {
+    /// Returns when a service in this scope starts: at `boot` or at `login`.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn starts_at(self) -> &'static str {
         match self {
-            Scope::System => "system",
-            Scope::User => "user",
+            Scope::System => "boot",
+            Scope::User => "login",
         }
-    }
-
-    /// Parses a value of [`SCOPE_ENV`].
-    pub(crate) fn from_env_value(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|s| s.as_env_value() == value)
     }
 }
 
@@ -791,9 +788,8 @@ impl Target<'_> {
     /// Returns the command the service runs, quoted for the user to read.
     pub(crate) fn command_text(&self) -> String {
         let binary = self.paths.binary.to_string_lossy();
-        words_text(
-            std::iter::once(binary.as_ref()).chain(self.daemon.args.iter().map(String::as_str)),
-        )
+        let args = self.daemon.args.iter().map(String::as_str);
+        script::command_line(std::iter::once(binary.as_ref()).chain(args))
     }
 
     /// Returns the copy of the binary an install made, as its copy record names it.
@@ -808,15 +804,6 @@ impl Target<'_> {
     pub(crate) fn record(&self) -> Option<Record> {
         Record::read(self.daemon, &self.paths)
     }
-}
-
-/// Returns words quoted and joined for the user to read.
-pub(crate) fn words_text<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
-    words
-        .into_iter()
-        .map(|word| shell_escape::escape(word.into()).into_owned())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 #[cfg(test)]
@@ -931,13 +918,5 @@ mod tests {
             .validate()
             .unwrap();
         assert!(matches!(description, Error::InvalidText { .. }));
-    }
-
-    #[test]
-    fn scope_env_value_round_trips() {
-        for scope in Scope::ALL {
-            assert_eq!(Scope::from_env_value(scope.as_env_value()), Some(scope));
-        }
-        assert_eq!(Scope::from_env_value("root"), None);
     }
 }

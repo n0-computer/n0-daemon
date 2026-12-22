@@ -515,7 +515,7 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
     let daemon = target.daemon;
     let name = &daemon.name;
     let quoted = shell.quote(name);
-    let image_path = shell.quote(&command_line(target));
+    let image_path = shell.quote(&target.command_text());
     let description = shell.quote(daemon.description_or_name());
     let display_name = shell.quote(daemon.display_name_or_name());
     // New-Service and the WMI method take the command line as one string. PowerShell 5
@@ -596,22 +596,6 @@ fn environment_command(daemon: &Daemon, shell: Shell) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!("Set-ItemProperty -Path {key} -Name Environment -Type MultiString -Value @({values})")
-}
-
-/// Returns the target's binary and arguments as a command line.
-///
-/// Each word is quoted the way Windows programs parse it.
-pub(crate) fn command_line(target: &Target<'_>) -> String {
-    let binary = target.paths.binary.to_string_lossy();
-    join_words(iter::once(binary.as_ref()).chain(target.daemon.args.iter().map(String::as_str)))
-}
-
-/// Returns words quoted the way Windows programs parse them, and joined.
-pub(crate) fn join_words<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
-    let words = words
-        .into_iter()
-        .map(|word| shell_escape::windows::escape(word.into()));
-    words.collect::<Vec<_>>().join(" ")
 }
 
 /// Removes the dependencies of an existing service.

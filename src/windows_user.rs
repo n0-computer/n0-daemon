@@ -30,7 +30,7 @@ use crate::{
     files,
     manager::{ServiceManager, ServiceStep},
     platform, privilege,
-    script::Shell,
+    script::{self, Shell},
     status::Observation,
     windows::{self, redirect_output, wide},
 };
@@ -134,7 +134,7 @@ impl ServiceManager for RunKey {
             .chain([format!(
                 "Set-ItemProperty -Path {run_key} -Name {} -Value {}",
                 shell.quote(display_name),
-                shell.quote(&windows::command_line(target))
+                shell.quote(&target.command_text())
             )])
             .chain(run_value_names(daemon).skip(1).map(remove))
             .collect(),
@@ -144,7 +144,7 @@ impl ServiceManager for RunKey {
                 let arguments = if daemon.args.is_empty() {
                     String::new()
                 } else {
-                    let args = windows::join_words(daemon.args.iter().map(String::as_str));
+                    let args = script::command_line(&daemon.args);
                     format!(" -ArgumentList {}", shell.quote(&args))
                 };
                 let binary = shell.quote(&paths.binary.to_string_lossy());
@@ -163,10 +163,7 @@ impl ServiceManager for RunKey {
     fn register(&self, target: &Target<'_>) -> Result<(), Error> {
         let daemon = target.daemon;
         // At sign-in the program starts again without a window, in `relaunch_hidden`.
-        set_run_value(
-            daemon.display_name_or_name(),
-            &windows::command_line(target),
-        )?;
+        set_run_value(daemon.display_name_or_name(), &target.command_text())?;
         run_value_names(daemon)
             .skip(1)
             .try_for_each(delete_run_value)
@@ -289,7 +286,7 @@ fn spawn_hidden(daemon: &Daemon, paths: &Paths, mut command: Command) -> Result<
     };
     command
         .envs(daemon.env.iter().map(|(key, value)| (key, value)))
-        .env(SCOPE_ENV, Scope::User.as_env_value())
+        .env(SCOPE_ENV, Scope::User.to_string())
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
