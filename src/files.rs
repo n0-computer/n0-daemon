@@ -102,7 +102,8 @@ pub(crate) fn check_root_only(path: &Path) -> Result<(), Error> {
         if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
             return Err(e!(Error::InsecureDirectory {
                 path: dir.into(),
-                reason: "a user other than root can change it"
+                reason: "a user other than root can change it. Let only root change it, or \
+                         install a user service"
             }));
         }
     }

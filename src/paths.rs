@@ -13,7 +13,7 @@ use crate::{Daemon, Error, Scope};
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Paths {
-    /// The installed binary.
+    /// Where an install copies the binary, unless an earlier install chose another place.
     pub binary: PathBuf,
     /// The service definition, such as a systemd unit or a launchd property list.
     ///
@@ -26,6 +26,11 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// Returns where a system service's binary goes if another user can change the usual place.
+    pub(crate) fn opt_binary(name: &str) -> PathBuf {
+        PathBuf::from("/opt").join(name).join("bin").join(name)
+    }
+
     /// Returns the paths of `daemon` in `scope` on this platform.
     #[cfg(target_os = "linux")]
     pub(crate) fn new(daemon: &Daemon, scope: Scope) -> Result<Self, Error> {

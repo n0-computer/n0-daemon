@@ -680,6 +680,14 @@ impl Target<'_> {
         )
     }
 
+    /// Returns the copy of the binary an install made, as its copy record names it.
+    pub(crate) fn binary_copy(&self) -> Option<PathBuf> {
+        let text = std::fs::read_to_string(self.copy_record_file()).ok()?;
+        let path = PathBuf::from(text.strip_suffix('\n').unwrap_or(&text));
+        // A damaged record must not name another program to remove.
+        (path.file_name() == self.paths.binary.file_name()).then_some(path)
+    }
+
     /// Returns the start record, if the daemon keeps one.
     pub(crate) fn record(&self) -> Option<Record> {
         Record::read(self.daemon, &self.paths)

@@ -145,7 +145,7 @@ These `Daemon` options change what the service does:
 | | Linux | macOS | Windows |
 | --- | --- | --- | --- |
 | system account | root | root | `NT SERVICE\<name>` |
-| system binary | `/usr/local/bin/<name>` | `/usr/local/bin/<name>` | `%ProgramFiles%\<name>\<name>.exe` |
+| system binary | `/usr/local/bin/<name>` or `/opt/<name>/bin/<name>` | `/usr/local/bin/<name>` or `/opt/<name>/bin/<name>` | `%ProgramFiles%\<name>\<name>.exe` |
 | system service | systemd unit in `/etc/systemd/system` | launchd daemon in `/Library/LaunchDaemons` | Windows service |
 | system data | `/var/lib/<name>` | `/Library/Application Support/<name>` | `%ProgramData%\<name>` |
 | system config | `/etc/<name>` | `/Library/Application Support/<name>` | `%ProgramData%\<name>` |
@@ -158,9 +158,10 @@ These `Daemon` options change what the service does:
 | user cache | `$XDG_CACHE_HOME/<name>` or `~/.cache/<name>` | `~/Library/Caches/<name>` | `%LOCALAPPDATA%\<name>\cache` |
 | user log | journal | `~/Library/Logs/<name>.log` | `%LOCALAPPDATA%\<name>\<name>.log` |
 
-The data directory exists when the service starts. The config and cache
-directories may not exist, and the app needs to create them before writing
-there. Only a daemon with `cache(true)` has a cache directory.
+An update keeps the binary where the first install copied it. The data
+directory exists when the service starts. The config and cache directories may
+not exist, and the app needs to create them before writing there. Only a daemon
+with `cache(true)` has a cache directory.
 
 ## Packaging
 
@@ -191,10 +192,10 @@ packages them later. n0-daemon keeps the two apart:
 
 - Changing a system service needs root, or administrator rights on Windows.
   Root cannot manage a user service on Linux or macOS.
-- A system install refuses a binary directory another user can change, such as
-  `/usr/local/bin` with Homebrew on an Intel Mac. Root would run whatever that
-  user puts there. For the same reason, `--inplace` needs a binary only root can
-  change.
+- A system service runs as root, so only root may change its binary. If another
+  user can change `/usr/local/bin`, as with Homebrew on an Intel Mac, a system
+  install copies the binary to `/opt/<name>/bin` instead. For the same reason,
+  `--inplace` needs a binary only root can change.
 - Every local user can read the data directory, the log, and the service
   definition with its arguments and environment. Keep secrets in files only the
   service can read.
