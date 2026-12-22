@@ -134,7 +134,7 @@ pub struct Dirs {
     pub data: PathBuf,
     /// The directory for the daemon's configuration, for the app to create before it writes there.
     pub config: PathBuf,
-    /// The directory for the cache of [`Daemon::cache`], for the app to create before writing.
+    /// The directory for the cache of [`Daemon::cache`], for the app to create before it writes.
     pub cache: Option<PathBuf>,
 }
 
@@ -243,7 +243,7 @@ fn home_dir() -> Result<PathBuf, Error> {
         .ok_or_else(|| n0_error::e!(Error::NoDirectory { what: "home" }))
 }
 
-/// Returns the absolute XDG directory in the variable `var`, or else `default` in the home directory.
+/// Returns the absolute XDG directory in `var`, or else `default` in the home directory.
 #[cfg(target_os = "linux")]
 fn xdg_dir(var: &str, default: &str) -> Result<PathBuf, Error> {
     match std::env::var_os(var).map(PathBuf::from) {

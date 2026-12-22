@@ -23,7 +23,7 @@ const MAX_LOG_SIZE: u64 = 5 * 1024 * 1024;
 /// How much of a log file [`tail_start`] reads at a time.
 const TAIL_CHUNK: u64 = 64 * 1024;
 
-/// Runs a command of the service manager, and returns what it printed, or an error with its stderr.
+/// Runs a service manager command, and returns its output, or an error with its standard error.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn run(command: &mut Command) -> Result<String, Error> {
     let line = command_line(command);
@@ -112,7 +112,7 @@ pub(crate) fn wait_until(
     Ok(())
 }
 
-/// Prints a log file from its last `lines`, and with `follow` keeps printing.
+/// Prints a log file, the last `lines` lines if given, and with `follow` keeps printing.
 pub(crate) fn print_log_file(path: &Path, lines: Option<usize>, follow: bool) -> Result<(), Error> {
     let io_error = files::io_error("read", path);
     let mut file = File::open(path).map_err(&io_error)?;

@@ -1,9 +1,9 @@
 //! Installs a binary as a system or user service, and runs it as one.
 //!
-//! A [`Daemon`] installs, controls and serves itself with systemd on Linux,
-//! launchd on macOS, and the service control manager or a sign-in entry on
-//! Windows. With the `clap` feature, `DaemonCommand` adds its commands to an
-//! app's command line.
+//! A [`Daemon`] installs, controls and runs itself as a service, with
+//! systemd on Linux, launchd on macOS, and the service control manager or a
+//! sign-in entry on Windows. With the `clap` feature, `DaemonCommand` adds its
+//! commands to an app's command line.
 //!
 //! # Examples
 //!

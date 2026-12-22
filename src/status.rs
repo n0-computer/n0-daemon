@@ -17,7 +17,7 @@ pub enum RunState {
     /// The service is installed, and stopped because it failed.
     #[display("failed")]
     Failed,
-    /// The service manager does not know the service, or it is a disabled and stopped package unit.
+    /// The service is unknown to the service manager, or a disabled and stopped package unit.
     #[display("not installed")]
     NotInstalled,
     /// The service manager did not answer, or gave an answer in an unknown form.

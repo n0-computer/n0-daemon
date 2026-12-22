@@ -156,7 +156,8 @@ impl Shell {
 
     /// Returns the `install` command to copy `from` to `to` and make its directories, if it can.
     fn install_with_dirs(self, from: &str, to: &Path) -> Option<String> {
-        // GNU and busybox `install` can. The BSD one on macOS has no `-D`.
+        // GNU and busybox `install` make the directories with `-D`. The BSD one on macOS
+        // has no `-D`.
         let to = to.to_string_lossy();
         (cfg!(target_os = "linux") && self != Shell::PowerShell)
             .then(|| self.command("install", ["-D", "-m", "0755", from, &to]))

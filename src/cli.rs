@@ -46,7 +46,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Replace a service of the same name from elsewhere, such as a package.
         #[arg(long = "override")]
         override_foreign: bool,
-        /// Marks the run again with sudo or UAC, and names its output file on Windows.
+        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
@@ -68,7 +68,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Do nothing and exit with 0 if the service is not installed.
         #[arg(long)]
         if_installed: bool,
-        /// Marks the run again with sudo or UAC, and names its output file on Windows.
+        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
@@ -78,7 +78,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
-        /// Marks the run again with sudo or UAC, and names its output file on Windows.
+        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
@@ -91,7 +91,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Do nothing and exit with 0 if the service is not installed.
         #[arg(long)]
         if_installed: bool,
-        /// Marks the run again with sudo or UAC, and names its output file on Windows.
+        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
@@ -101,7 +101,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
-        /// Marks the run again with sudo or UAC, and names its output file on Windows.
+        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
@@ -212,7 +212,7 @@ impl<A: clap::Args> DaemonCommand<A> {
     ///
     /// # Errors
     ///
-    /// As [`DaemonCommand::run_with`].
+    /// Returns the same errors as [`DaemonCommand::run_with`].
     pub fn run(self, daemon: &Daemon) -> Result<Outcome, Error> {
         self.run_with(daemon, &())
     }
@@ -413,8 +413,8 @@ impl Outcome {
     /// Returns the code the process should exit with.
     ///
     /// As with `systemctl status`, `status` exits with 3 for a service that
-    /// does not run, and 4 for none installed. A run again with sudo or UAC
-    /// gives its own code.
+    /// does not run, and 4 for none installed. If the command ran itself again
+    /// with sudo or UAC, the code comes from that second run.
     #[must_use]
     pub fn exit_code(&self) -> i32 {
         self.exit_code
@@ -609,7 +609,7 @@ fn print_manual_install(
     Ok(Outcome::SUCCESS)
 }
 
-/// Returns the command line for `binary` to write its definition to `output`, from `install`'s.
+/// Returns the `definition` command for `binary` to write to `output`, with `install`'s arguments.
 fn definition_command(
     args: impl IntoIterator<Item = OsString>,
     scope: Scope,

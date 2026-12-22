@@ -31,7 +31,7 @@ use crate::Error;
 #[cfg(windows)]
 use crate::{files, windows::wide};
 
-/// Runs this process's command again with sudo, and returns its exit code, or `None` without it.
+/// Runs this process's command again with sudo, and returns its exit code, or `None` without sudo.
 #[cfg(unix)]
 pub(crate) fn rerun(_name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Error> {
     let mut command = Command::new("sudo");

@@ -591,7 +591,7 @@ fn environment_command(daemon: &Daemon, shell: Shell) -> String {
     format!("Set-ItemProperty -Path {key} -Name Environment -Type MultiString -Value @({values})")
 }
 
-/// Removes the dependencies of a service, since an empty list in [`ServiceInfo`] keeps them.
+/// Removes the dependencies of a service, because an empty list in [`ServiceInfo`] keeps them.
 fn clear_dependencies(service: &Service) -> Result<(), Error> {
     let none = [0u16; 2];
     // SAFETY: The handle is open for the lifetime of `service`, and the

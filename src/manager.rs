@@ -195,7 +195,7 @@ pub(crate) trait ServiceManager: fmt::Debug {
         self.observe(target).state
     }
 
-    /// Prints the service's log from its last `lines`, and with `follow` keeps printing.
+    /// Prints the service's log, the last `lines` lines if given, and with `follow` keeps printing.
     fn print_logs(
         &self,
         target: &Target<'_>,

@@ -60,8 +60,8 @@ impl Scope {
 /// A program that installs itself as a service, and runs as one.
 ///
 /// A system service runs as root on Linux and macOS, and as the account
-/// `NT SERVICE\<name>` on Windows. The methods installing and controlling the
-/// service block, so async code runs them in `spawn_blocking`.
+/// `NT SERVICE\<name>` on Windows. The install and control methods block, so
+/// async code runs them in `spawn_blocking`.
 #[derive(Debug, Clone)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -257,7 +257,7 @@ impl Daemon {
 
     /// Treats a service as n0-daemon's if its definition contains `marker`.
     ///
-    /// `install` then replaces such a service, such as an older release's, and
+    /// `install` then replaces such a service, for example an older release's, and
     /// `uninstall` removes it.
     #[must_use]
     pub fn legacy_marker(mut self, marker: impl Into<String>) -> Self {
@@ -370,7 +370,7 @@ impl Daemon {
         target.manager.definition(&target)
     }
 
-    /// Returns the plan to remove the service and its binary from `scope`, and to keep its data.
+    /// Returns the plan to remove the service and its binary from `scope`, but not its data.
     ///
     /// # Errors
     ///
@@ -450,7 +450,7 @@ impl Daemon {
         }
     }
 
-    /// Prints the service's log from its last `lines`, and with `follow` keeps printing.
+    /// Prints the service's log, the last `lines` lines if given, and with `follow` keeps printing.
     ///
     /// # Errors
     ///

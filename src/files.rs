@@ -30,7 +30,7 @@ pub(crate) fn remove_file(path: &Path) -> Result<(), Error> {
     }
 }
 
-/// Removes a directory and its contents without following links, and succeeds if it is gone.
+/// Removes a directory and its contents without following links, and succeeds if it is missing.
 pub(crate) fn remove_dir_all(path: &Path) -> Result<(), Error> {
     match fs::remove_dir_all(path) {
         Err(err) if err.kind() != io::ErrorKind::NotFound => Err(io_error("remove", path)(err)),
