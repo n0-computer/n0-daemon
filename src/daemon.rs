@@ -47,6 +47,13 @@ impl Scope {
     /// Both scopes, system first.
     pub const ALL: [Scope; 2] = [Scope::System, Scope::User];
 
+    /// Parses a value of [`SCOPE_ENV`], as `Display` writes it.
+    pub(crate) fn from_env_value(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|scope| scope.to_string() == value)
+    }
+
     /// Returns when a service in this scope starts: at `boot` or at `login`.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn starts_at(self) -> &'static str {
@@ -740,6 +747,14 @@ mod tests {
             cache: Some(home.join(cache)),
         };
         assert_eq!(dirs, expected);
+    }
+
+    #[test]
+    fn scope_round_trips_through_its_variable_value() {
+        for scope in Scope::ALL {
+            assert_eq!(Scope::from_env_value(&scope.to_string()), Some(scope));
+        }
+        assert_eq!(Scope::from_env_value("root"), None);
     }
 
     #[test]
