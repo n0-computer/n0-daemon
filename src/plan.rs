@@ -17,7 +17,6 @@ use crate::{
     platform, privilege,
     record::Record,
     script::Shell,
-    status,
 };
 
 /// The hint for a service from elsewhere.
@@ -700,7 +699,11 @@ fn push_service_steps(
 
 /// Returns the action of an install over a daemon in `state`.
 fn install_action(state: RunState, target: &Target<'_>) -> Action {
-    if status::is_installed(state, Some(&target.paths)) {
+    // Without an answer from the service manager, an earlier install shows in its definition
+    // or its copy record. A binary in place may be the user's or a package's.
+    let definition = target.paths.definition.as_deref();
+    let has_install = definition.is_some_and(Path::exists) || target.binary_copy().is_some();
+    if state.is_known_installed() || (state == RunState::Unknown && has_install) {
         Action::Update
     } else {
         Action::Install
@@ -1380,6 +1383,33 @@ mod tests {
         let notes = plan.unwrap().notes().join("\n");
         assert!(notes.contains("Without root rights"), "{notes}");
         assert!(!notes.contains("stays"), "{notes}");
+    }
+
+    #[test]
+    fn install_counts_only_a_definition_or_copy_record_as_an_earlier_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let target = setup_target(&daemon, dir.path(), RunState::Unknown);
+        let binary = target.paths.binary.clone();
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::create_dir(&target.paths.dirs.data).unwrap();
+        fs::write(&binary, "").unwrap();
+
+        let in_place = install_action(RunState::Unknown, &target);
+        fs::write(target.copy_record_file(), format!("{}\n", binary.display())).unwrap();
+        let copied = install_action(RunState::Unknown, &target);
+        fs::remove_file(target.copy_record_file()).unwrap();
+        fs::write(target.paths.definition.as_ref().unwrap(), "").unwrap();
+        let defined = install_action(RunState::Unknown, &target);
+
+        assert_eq!(in_place, Action::Install);
+        assert_eq!(copied, Action::Update);
+        assert_eq!(defined, Action::Update);
+        assert_eq!(install_action(RunState::Running, &target), Action::Update);
+        assert_eq!(
+            install_action(RunState::NotInstalled, &target),
+            Action::Install
+        );
     }
 
     #[test]
