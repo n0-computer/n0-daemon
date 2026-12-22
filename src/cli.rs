@@ -52,7 +52,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         ///
         /// On Windows it holds the file for the copy's output.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
-        elevated: Option<PathBuf>,
+        elevated: Option<OsString>,
     },
     /// Stop and remove the service, and the binary an install copied. Data and config stay.
     #[non_exhaustive]
@@ -73,7 +73,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         ///
         /// On Windows it holds the file for the copy's output.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
-        elevated: Option<PathBuf>,
+        elevated: Option<OsString>,
     },
     /// Start the service.
     #[non_exhaustive]
@@ -85,7 +85,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         ///
         /// On Windows it holds the file for the copy's output.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
-        elevated: Option<PathBuf>,
+        elevated: Option<OsString>,
     },
     /// Stop the service until it is started again or the machine restarts.
     #[non_exhaustive]
@@ -97,7 +97,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         ///
         /// On Windows it holds the file for the copy's output.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
-        elevated: Option<PathBuf>,
+        elevated: Option<OsString>,
     },
     /// Restart the service.
     #[non_exhaustive]
@@ -109,7 +109,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         ///
         /// On Windows it holds the file for the copy's output.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
-        elevated: Option<PathBuf>,
+        elevated: Option<OsString>,
     },
     /// Show whether the service is installed and running.
     ///
@@ -429,7 +429,7 @@ fn run_plan(
     plan: &Plan,
     flags: ScopeArgs,
     yes: bool,
-    elevated: Option<PathBuf>,
+    elevated: Option<OsString>,
     hooks: &impl Hooks,
 ) -> Result<Outcome, Error> {
     let is_copy = start_copy(elevated)?;
@@ -517,7 +517,7 @@ fn say(text: fmt::Arguments<'_>) {
 fn control(
     daemon: &Daemon,
     flags: ScopeArgs,
-    elevated: Option<PathBuf>,
+    elevated: Option<OsString>,
     hooks: &impl Hooks,
     change: fn(&Daemon, Scope) -> Result<(), Error>,
 ) -> Result<Outcome, Error> {
@@ -542,13 +542,13 @@ fn control(
         reason = "sending the output of a Windows copy can fail"
     )
 )]
-fn start_copy(elevated: Option<PathBuf>) -> Result<bool, Error> {
+fn start_copy(elevated: Option<OsString>) -> Result<bool, Error> {
     let Some(output) = elevated else {
         return Ok(false);
     };
     #[cfg(windows)]
     if !output.as_os_str().is_empty() {
-        elevate::send_output_to(&output)?;
+        elevate::send_output_to(Path::new(&output))?;
     }
     #[cfg(not(windows))]
     drop(output);
@@ -803,6 +803,23 @@ fn is_color_enabled() -> bool {
 mod tests {
     use super::*;
     use crate::Dirs;
+
+    #[test]
+    fn elevated_copy_parses_without_an_output_file() {
+        #[derive(Debug, clap::Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            command: DaemonCommand,
+        }
+
+        let line = ["x", "restart", "--system", "--elevated"];
+        let cli = <Cli as clap::Parser>::try_parse_from(line).unwrap();
+
+        assert!(matches!(
+            cli.command,
+            DaemonCommand::Restart { elevated: Some(output), .. } if output.is_empty()
+        ));
+    }
 
     #[test]
     fn definition_command_keeps_the_app_arguments() {
