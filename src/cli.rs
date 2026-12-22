@@ -48,9 +48,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Install over a service of the same name from elsewhere, such as a package.
         #[arg(long = "override")]
         override_foreign: bool,
-        /// Marks the elevated copy of the command.
+        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
         ///
-        /// On Windows it holds the file for the copy's output.
+        /// On Windows the flag names the file for the output of the second run.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
@@ -69,9 +69,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Print the removal commands to run yourself, and change nothing.
         #[arg(long)]
         manual: bool,
-        /// Marks the elevated copy of the command.
+        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
         ///
-        /// On Windows it holds the file for the copy's output.
+        /// On Windows the flag names the file for the output of the second run.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
@@ -81,9 +81,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
-        /// Marks the elevated copy of the command.
+        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
         ///
-        /// On Windows it holds the file for the copy's output.
+        /// On Windows the flag names the file for the output of the second run.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
@@ -93,9 +93,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
-        /// Marks the elevated copy of the command.
+        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
         ///
-        /// On Windows it holds the file for the copy's output.
+        /// On Windows the flag names the file for the output of the second run.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
@@ -105,9 +105,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
-        /// Marks the elevated copy of the command.
+        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
         ///
-        /// On Windows it holds the file for the copy's output.
+        /// On Windows the flag names the file for the output of the second run.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
@@ -220,8 +220,8 @@ impl<A: clap::Args> DaemonCommand<A> {
     /// Runs the command, and prints plans, questions and results to the terminal.
     ///
     /// A command that changes the system service without the rights for it
-    /// asks first. Then it runs again through sudo, or elevated after a
-    /// Windows UAC prompt. The process should exit with the outcome's code.
+    /// asks first. Then it runs itself again with sudo or a Windows UAC prompt.
+    /// The process should exit with the outcome's code.
     /// It blocks while it waits for the service manager, so async code calls
     /// it through `tokio::task::spawn_blocking`.
     ///
@@ -261,7 +261,7 @@ impl<A: clap::Args> DaemonCommand<A> {
                 let daemon = &apply_install_flags(daemon, inplace, override_foreign);
                 let mut plan = daemon.install_plan(flags.resolve(daemon)?)?;
                 plan.add_notes(hooks.plan_notes(&plan));
-                run_plan(daemon, &plan, flags, yes, elevated, hooks)
+                run_plan(daemon, &plan, flags, yes, elevated.as_ref(), hooks)
             }
             DaemonCommand::Uninstall {
                 scope: flags,
@@ -281,7 +281,7 @@ impl<A: clap::Args> DaemonCommand<A> {
                     print!("{}", plan.script());
                     return Ok(Outcome::SUCCESS);
                 }
-                run_plan(daemon, &plan, flags, yes, elevated, hooks)
+                run_plan(daemon, &plan, flags, yes, elevated.as_ref(), hooks)
             }
             DaemonCommand::Definition {
                 scope,
@@ -296,15 +296,15 @@ impl<A: clap::Args> DaemonCommand<A> {
             DaemonCommand::Start {
                 scope: flags,
                 elevated,
-            } => control(daemon, flags, elevated, hooks, Daemon::start),
+            } => control(daemon, flags, elevated.as_ref(), hooks, Daemon::start),
             DaemonCommand::Stop {
                 scope: flags,
                 elevated,
-            } => control(daemon, flags, elevated, hooks, Daemon::stop),
+            } => control(daemon, flags, elevated.as_ref(), hooks, Daemon::stop),
             DaemonCommand::Restart {
                 scope: flags,
                 elevated,
-            } => control(daemon, flags, elevated, hooks, Daemon::restart),
+            } => control(daemon, flags, elevated.as_ref(), hooks, Daemon::restart),
             DaemonCommand::Status { scope } => Ok(print_statuses(daemon, scope, hooks)),
             DaemonCommand::Logs {
                 scope,
@@ -423,39 +423,41 @@ impl Outcome {
     /// Returns the code the process should exit with.
     ///
     /// As with `systemctl status`, the code is 3 when `status` finds a service
-    /// that does not run, and 4 when it finds none installed. The code of an
-    /// elevated copy that failed passes through. Otherwise the code is 0.
+    /// that does not run, and 4 when it finds none installed. If the command
+    /// ran itself again with sudo or UAC, the code comes from that second run.
+    /// Otherwise the code is 0.
     #[must_use]
     pub fn exit_code(&self) -> i32 {
         self.exit_code
     }
 }
 
-/// Shows a plan, asks for confirmation, and applies it, in an elevated copy if it needs one.
+/// Shows a plan, asks for confirmation, and applies it, with sudo or UAC if the plan needs it.
 ///
-/// The elevated copy of a command neither shows the plan nor asks again.
+/// The second run does not show the plan or ask again.
 fn run_plan(
     daemon: &Daemon,
     plan: &Plan,
     flags: ScopeArgs,
     yes: bool,
-    elevated: Option<OsString>,
+    elevated: Option<&OsString>,
     hooks: &impl Hooks,
 ) -> Result<Outcome, Error> {
-    let is_copy = start_copy(elevated)?;
-    if !is_copy {
+    let is_second_run = elevated.is_some();
+    send_output_to_first_run(elevated)?;
+    if !is_second_run {
         println!("{plan}");
         if !yes {
             println!("Pass --manual to print the commands instead.\n");
         }
     }
     let scope = plan.scope();
-    if scope == Scope::System && !privilege::is_elevated() && !is_copy {
+    if scope == Scope::System && !privilege::is_elevated() && !is_second_run {
         ask(yes)?;
         return rerun_elevated(daemon, flags);
     }
     plan.check_privileges()?;
-    if !is_copy {
+    if !is_second_run {
         ask(yes)?;
     }
     #[cfg(unix)]
@@ -523,17 +525,18 @@ fn say(text: fmt::Arguments<'_>) {
     io::stdout().write_fmt(text).ok();
 }
 
-/// Starts, stops or restarts the service, in an elevated copy if it needs one.
+/// Starts, stops or restarts the service, with sudo or UAC if the process lacks the rights.
 fn control(
     daemon: &Daemon,
     flags: ScopeArgs,
-    elevated: Option<OsString>,
+    elevated: Option<&OsString>,
     hooks: &impl Hooks,
     change: fn(&Daemon, Scope) -> Result<(), Error>,
 ) -> Result<Outcome, Error> {
-    let is_copy = start_copy(elevated)?;
+    let is_second_run = elevated.is_some();
+    send_output_to_first_run(elevated)?;
     let scope = flags.resolve(daemon)?;
-    if scope == Scope::System && !privilege::is_elevated() && !is_copy {
+    if scope == Scope::System && !privilege::is_elevated() && !is_second_run {
         daemon.check_reachable(scope)?;
         return rerun_elevated(daemon, flags);
     }
@@ -542,27 +545,22 @@ fn control(
     Ok(Outcome::SUCCESS)
 }
 
-/// Returns whether this process is the elevated copy of a command.
-///
-/// A Windows copy also sends its output to the original.
+/// Sends the output of the second run to the first run, on Windows.
 #[cfg_attr(
     not(windows),
     allow(
         clippy::unnecessary_wraps,
-        reason = "sending the output of a Windows copy can fail"
+        reason = "only Windows sends the output to the first run"
     )
 )]
-fn start_copy(elevated: Option<OsString>) -> Result<bool, Error> {
-    let Some(output) = elevated else {
-        return Ok(false);
-    };
+fn send_output_to_first_run(elevated: Option<&OsString>) -> Result<(), Error> {
     #[cfg(windows)]
-    if !output.as_os_str().is_empty() {
-        elevate::send_output_to(Path::new(&output))?;
+    if let Some(output) = elevated.filter(|output| !output.is_empty()) {
+        elevate::send_output_to(Path::new(output))?;
     }
     #[cfg(not(windows))]
-    drop(output);
-    Ok(true)
+    let _ = elevated;
+    Ok(())
 }
 
 /// Runs this command again with the rights of the system scope, and returns its outcome.
@@ -574,7 +572,7 @@ fn rerun_elevated(daemon: &Daemon, flags: ScopeArgs) -> Result<Outcome, Error> {
     extra.push("--elevated".into());
     match elevate::rerun(daemon.name(), extra)? {
         Some(exit_code) => Ok(Outcome { exit_code }),
-        // Without a way to elevate, this fails with how to run the command again.
+        // If sudo is not installed, the error gives the command to run as root.
         None => privilege::check(Scope::System).map(|()| Outcome::SUCCESS),
     }
 }
@@ -815,7 +813,7 @@ mod tests {
     use crate::Dirs;
 
     #[test]
-    fn elevated_copy_parses_without_an_output_file() {
+    fn second_run_parses_without_an_output_file() {
         #[derive(Debug, clap::Parser)]
         struct Cli {
             #[command(subcommand)]

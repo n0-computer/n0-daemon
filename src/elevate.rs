@@ -33,7 +33,7 @@ use crate::{files, windows::wide};
 
 /// Runs this process's command again as root through sudo, with `extra` arguments appended.
 ///
-/// Returns the copy's exit code, or `None` if sudo is not installed.
+/// Returns the exit code of the second run, or `None` if sudo is not installed.
 #[cfg(unix)]
 pub(crate) fn rerun(_name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Error> {
     let mut command = Command::new("sudo");
@@ -52,11 +52,11 @@ pub(crate) fn rerun(_name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Er
     }
 }
 
-/// Runs this process's command again elevated, after a UAC prompt.
+/// Runs this process's command again with admin rights, after a UAC prompt.
 ///
-/// The copy gets `extra` arguments, and then the path of a file for its
+/// The second run gets `extra` arguments, and then the path of a file for its
 /// output. It runs without a window and writes to that file, and this process
-/// prints what it writes. Returns the copy's exit code.
+/// prints the file. Returns the exit code of the second run.
 #[cfg(windows)]
 pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Error> {
     let exe = crate::platform::current_exe()?;
@@ -74,8 +74,8 @@ pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Err
     // SAFETY: The structure is plain data, for which zero is a valid value.
     let mut info: SHELLEXECUTEINFOW = unsafe { mem::zeroed() };
     info.cbSize = crate::windows::saturating_u32(mem::size_of::<SHELLEXECUTEINFOW>());
-    // The process handle gives the copy's exit code. With NOASYNC the call returns
-    // once the copy starts, as a thread without a message loop needs.
+    // The process handle gives the second run's exit code. With NOASYNC the call returns
+    // once the second run starts, as a thread without a message loop needs.
     info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
     info.lpVerb = verb.as_ptr();
     info.lpFile = file.as_ptr();
@@ -122,7 +122,7 @@ pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Err
     Ok(Some(code.cast_signed()))
 }
 
-/// Sends standard output and error to the file the command's unelevated original prints.
+/// Sends standard output and error to `path`, for the first run to print.
 #[cfg(windows)]
 pub(crate) fn send_output_to(path: &Path) -> Result<(), Error> {
     let file = File::options()

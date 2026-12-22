@@ -131,7 +131,7 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
             let rmdir = dir
                 .map(|dir| format!("; Remove-Item -LiteralPath {}", quote(dir)))
                 .unwrap_or_default();
-            // The unelevated command may run the binary too.
+            // The first run of the command may run the binary too.
             let script = format!(
                 "Get-Process | Where-Object Path -eq {binary} | Wait-Process -Timeout 60 \
                  -ErrorAction SilentlyContinue; Remove-Item -Force -LiteralPath {binary}{rmdir}",
