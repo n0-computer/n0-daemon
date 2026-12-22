@@ -105,7 +105,7 @@ See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 | `start`, `stop`, `restart` | Controls the installed service. |
 | `status` | Shows each installed scope like `systemctl status`. Exits with 3 when the service does not run, and 4 when it is not installed. |
 | `logs` | Prints the service's log. `-n N` prints the last lines, and `-f` keeps printing new ones. |
-| `definition` | Prints the service definition, such as a systemd unit, or writes it with `-o PATH`. |
+| `definition` | Prints the service definition, such as a systemd unit, or writes it with `-o PATH`. `--binary PATH` makes it for the binary at PATH, such as a package's. |
 
 `install` and `uninstall` show their plan and ask first, unless you pass `-y`.
 With `--manual`, they print the commands instead, and change nothing.
@@ -177,7 +177,7 @@ packages them later. n0-daemon keeps the two apart:
 - A package builds the app with `N0_DAEMON_PACKAGED=1`. Its `install` then runs
   the packaged binary where it is, so package updates reach the service.
 - A package can ship its own unit of the app's name, such as the output of
-  `definition --system --inplace` with the package's paths.
+  `definition --system --binary /usr/bin/<name>`.
 - A user who installed by hand before the package came runs `uninstall` to hand
   the service over. The data and config directories stay.
 - A binary in the Nix store runs from its profile's link, such as

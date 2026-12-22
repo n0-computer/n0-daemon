@@ -443,6 +443,22 @@ impl Daemon {
         Plan::manual_install(self.target(scope)?)
     }
 
+    /// Returns the service definition of `scope` for a binary at `binary`, such as a package's.
+    ///
+    /// It checks nothing on this machine, so `binary` need not exist yet. It is
+    /// `None` if the scope has no definition file, as on Windows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the daemon fails [`Daemon::validate`], or if
+    /// `binary` holds a control character.
+    pub fn definition(&self, scope: Scope, binary: &Path) -> Result<Option<String>, Error> {
+        files::check_path(binary)?;
+        let mut target = self.target(scope)?;
+        target.paths.binary = binary.to_path_buf();
+        target.manager.definition(&target)
+    }
+
     /// Returns the plan to remove the service and its binary from `scope`.
     ///
     /// The data directory stays.
@@ -784,6 +800,21 @@ pub(crate) fn words_text<'a>(words: impl IntoIterator<Item = &'a str>) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn definition_runs_the_given_binary() {
+        let daemon = Daemon::new("hello").arg("run");
+
+        let unit = daemon
+            .definition(Scope::System, Path::new("/usr/bin/hello"))
+            .unwrap()
+            .unwrap();
+
+        assert!(unit.contains("ExecStart=/usr/bin/hello run\n"), "{unit}");
+        let newline = daemon.definition(Scope::System, Path::new("/usr/bin/a\nb"));
+        assert!(matches!(newline, Err(Error::InvalidText { .. })));
+    }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]

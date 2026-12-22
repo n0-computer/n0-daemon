@@ -148,6 +148,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Run this binary where it is, and do not copy it.
         #[arg(long)]
         inplace: bool,
+        /// Run the binary at PATH, such as a package's /usr/bin/NAME, and check nothing here.
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["inplace", "override_foreign"])]
+        binary: Option<PathBuf>,
         /// Print the definition even if a service of the same name comes from elsewhere.
         ///
         /// With -o, this can overwrite that service's file at PATH.
@@ -282,6 +285,18 @@ impl<A: clap::Args> DaemonCommand<A> {
                     return Ok(Outcome::SUCCESS);
                 }
                 run_plan(daemon, &plan, flags, yes, elevated.as_ref(), hooks)
+            }
+            DaemonCommand::Definition {
+                scope,
+                binary: Some(binary),
+                output,
+                ..
+            } => {
+                let scope = scope.resolve(daemon)?;
+                let Some(definition) = daemon.definition(scope, &binary)? else {
+                    return Err(e!(Error::NoDefinition { scope }));
+                };
+                write_text(&definition, output.as_deref())
             }
             DaemonCommand::Definition {
                 scope,
@@ -661,9 +676,14 @@ fn write_definition(
             );
         }
     }
+    write_text(definition, output)
+}
+
+/// Writes `text` to `output`, or to standard output without one.
+fn write_text(text: &str, output: Option<&Path>) -> Result<Outcome, Error> {
     match output {
-        Some(path) => files::write_file(path, definition)?,
-        None => print!("{definition}"),
+        Some(path) => files::write_file(path, text)?,
+        None => print!("{text}"),
     }
     Ok(Outcome::SUCCESS)
 }
