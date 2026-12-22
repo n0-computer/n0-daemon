@@ -33,7 +33,7 @@ $ ~/Downloads/hello daemon install --manual --user
 install -D -m 0755 /home/me/Downloads/hello /home/me/.local/bin/hello
 
 # 2. Write /home/me/.config/systemd/user/hello.service to run `/home/me/.local/bin/hello run`
-/home/me/.local/bin/hello daemon definition --user | install -D -m 0644 /dev/stdin /home/me/.config/systemd/user/hello.service
+/home/me/.local/bin/hello daemon definition --user -o /home/me/.config/systemd/user/hello.service
 
 # 3. Enable hello.service to start at login
 systemctl --user daemon-reload
@@ -101,24 +101,24 @@ See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 | Command | What it does |
 | --- | --- |
 | `install` | Copies the binary into place, then installs and starts the service. From a newer binary, it updates the service. |
-| `uninstall` | Removes the service, its binary and its cache. `--purge` also removes its data, config and log. |
+| `uninstall` | Removes the service, its cache, and the binary if an install copied it. `--purge` also removes its data, config and log. |
 | `start`, `stop`, `restart` | Controls the installed service. |
 | `status` | Shows each installed scope like `systemctl status`. Exits with 3 when the service does not run, and 4 when it is not installed. |
 | `logs` | Prints the service's log. `-n N` prints the last lines, and `-f` keeps printing new ones. |
-| `definition` | Prints the service definition, such as a systemd unit. |
+| `definition` | Prints the service definition, such as a systemd unit, or writes it with `-o PATH`. |
 
 `install` and `uninstall` show their plan and ask first, unless you pass `-y`.
 With `--manual`, they print the commands instead, and change nothing.
 `install --inplace` runs the binary where it is, and copies nothing.
 
 Each command takes `--system` or `--user`. Without either, it uses the scope the
-daemon is installed in, or else the default scope. A command that lacks the
-rights for a system service runs again through sudo, or after a UAC prompt on
-Windows.
+daemon is installed in, or else the default scope. Root on Linux and macOS
+defaults to the system scope. A command that lacks the rights for a system
+service runs again through sudo, or after a UAC prompt on Windows.
 
 An app with its own install arguments, such as a port, uses
 `DaemonCommand<MyArgs>`. `DaemonCommand::run_with` takes `Hooks` to add status
-lines, and to run code after a plan runs.
+lines, and to run code before and after a plan runs.
 
 ## Options
 
@@ -127,7 +127,7 @@ These `Daemon` options change what the service does:
 | Option | Effect |
 | --- | --- |
 | `start_record(true)` | The service records its version and arguments when it starts. `status` shows them, and an update plan names what it changes. |
-| `after("sshd")` | The system service starts after sshd. launchd and user services ignore it. |
+| `after("sshd")` | The Linux system service starts after sshd. Other platforms and user services ignore it. |
 | `sandbox(true)` | The Linux system service runs in a systemd sandbox. It can write only its data and cache directories, and sees no home directories. |
 | `cache(true)` | The daemon gets a cache directory, in `Dirs::cache`. Every uninstall removes it. |
 | `in_place(true)` | The service runs the binary where it is, as with `--inplace`. |
@@ -149,8 +149,8 @@ These `Daemon` options change what the service does:
 | system service | systemd unit in `/etc/systemd/system` | launchd daemon in `/Library/LaunchDaemons` | Windows service |
 | system data | `/var/lib/<name>` | `/Library/Application Support/<name>` | `%ProgramData%\<name>` |
 | system config | `/etc/<name>` | `/Library/Application Support/<name>` | `%ProgramData%\<name>` |
-| system cache | `/var/cache/<name>` | `/Library/Caches/<name>` | `%ProgramData%\<name>\cache` |
-| system log | journal | `/Library/Logs/<name>.log` | `%ProgramData%\<name>\<name>.log` |
+| system cache | `/var/cache/<name>` | `/Library/Application Support/<name>/Caches` | `%ProgramData%\<name>\cache` |
+| system log | journal | `/var/log/<name>.log` | `%ProgramData%\<name>\<name>.log` |
 | user binary | `$XDG_BIN_HOME/<name>` or `~/.local/bin/<name>` | `~/.local/bin/<name>` | `%LOCALAPPDATA%\Programs\<name>\<name>.exe` |
 | user service | systemd user unit | launchd agent in `~/Library/LaunchAgents` | registry Run key, started at sign-in |
 | user data | `$XDG_STATE_HOME/<name>` or `~/.local/state/<name>` | `~/Library/Application Support/<name>` | `%LOCALAPPDATA%\<name>` |
@@ -158,9 +158,9 @@ These `Daemon` options change what the service does:
 | user cache | `$XDG_CACHE_HOME/<name>` or `~/.cache/<name>` | `~/Library/Caches/<name>` | `%LOCALAPPDATA%\<name>\cache` |
 | user log | journal | `~/Library/Logs/<name>.log` | `%LOCALAPPDATA%\<name>\<name>.log` |
 
-The data directory exists when the service starts. The app creates its config
-and cache directories when it writes to them. Only a daemon with `cache(true)`
-has a cache directory.
+The data directory exists when the service starts. The config and cache
+directories may not exist, and the app needs to create them before writing
+there. Only a daemon with `cache(true)` has a cache directory.
 
 ## Packaging
 
@@ -201,8 +201,8 @@ packages them later. n0-daemon keeps the two apart:
 
 ### Installing by hand
 
-- The script writes the service definition with the `definition` command. Run
-  that command alone to read the definition first.
+- The script writes the service definition with `definition -o`. Run the
+  command without `-o` to read the definition first.
 - On Windows the script is for PowerShell.
 
 ### Linux

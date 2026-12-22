@@ -39,6 +39,11 @@ impl ServiceManager for Launchd {
         false
     }
 
+    // launchd keeps the old definition of a loaded job, even a stopped one.
+    fn has_stop_before_start(&self) -> bool {
+        true
+    }
+
     // `brew services` runs a job of its own label next to n0-daemon's.
     fn install_notes(&self, target: &Target<'_>) -> Vec<String> {
         let name = &target.daemon.name;
@@ -81,18 +86,25 @@ impl ServiceManager for Launchd {
 
     fn step_commands(&self, step: ServiceStep, target: &Target<'_>, shell: Shell) -> Vec<String> {
         match step {
-            ServiceStep::Stop if is_loaded(target) => {
-                vec![shell.command("launchctl", ["bootout", &service(target)])]
-            }
+            ServiceStep::Stop => loaded_services(target)
+                .iter()
+                .map(|service| shell.command("launchctl", ["bootout", service]))
+                .collect(),
             ServiceStep::Start => match &target.paths.definition {
-                Some(plist) => vec![shell.command(
-                    "launchctl",
-                    ["bootstrap", &domain(target.scope), &plist.to_string_lossy()],
-                )],
+                Some(plist) => {
+                    let domain = domain(target.scope);
+                    let service = format!("{domain}/{}", target.daemon.launchd_label());
+                    vec![
+                        shell.command("launchctl", ["enable", &service]),
+                        shell.command(
+                            "launchctl",
+                            ["bootstrap", &domain, &plist.to_string_lossy()],
+                        ),
+                    ]
+                }
                 None => Vec::new(),
             },
-            ServiceStep::Stop
-            | ServiceStep::Register
+            ServiceStep::Register
             | ServiceStep::Unregister
             | ServiceStep::AddFirewallRules
             | ServiceStep::RemoveFirewallRules => Vec::new(),
@@ -129,32 +141,35 @@ impl ServiceManager for Launchd {
 
     /// Loads the service so it starts, or starts it again if it is loaded, and waits until it runs.
     fn start(&self, target: &Target<'_>) -> Result<(), Error> {
-        if is_loaded(target) {
-            platform::run(launchctl().args(["kickstart", &service(target)]))?;
+        if let Some((service, _)) = print(target) {
+            platform::run(launchctl().args(["kickstart", &service]))?;
         } else if let Some(plist) = &target.paths.definition {
-            platform::run(
-                launchctl()
-                    .args(["bootstrap", &domain(target.scope)])
-                    .arg(plist),
-            )?;
+            let domain = domain(target.scope);
+            // A job disabled with `launchctl disable` refuses to load.
+            let service = format!("{domain}/{}", target.daemon.launchd_label());
+            platform::run(launchctl().args(["enable", &service]))?;
+            platform::run(launchctl().args(["bootstrap", &domain]).arg(plist))?;
         }
         wait_until_running(target)
     }
 
     /// Unloads the service, so it stays stopped until the next boot or login.
     fn stop(&self, target: &Target<'_>) -> Result<(), Error> {
-        if !is_loaded(target) {
+        let loaded = loaded_services(target);
+        if loaded.is_empty() {
             return Ok(());
         }
-        platform::run(launchctl().args(["bootout", &service(target)]))?;
+        for service in &loaded {
+            platform::run(launchctl().args(["bootout", service]))?;
+        }
         platform::wait_until(&target.daemon.name, "stop", STOP_TIMEOUT, || {
-            !is_loaded(target)
+            print(target).is_none()
         })
     }
 
     fn restart(&self, target: &Target<'_>) -> Result<(), Error> {
-        if is_loaded(target) {
-            platform::run(launchctl().args(["kickstart", "-k", &service(target)]))?;
+        if let Some((service, _)) = print(target) {
+            platform::run(launchctl().args(["kickstart", "-k", &service]))?;
             wait_until_running(target)
         } else {
             self.start(target)
@@ -162,10 +177,10 @@ impl ServiceManager for Launchd {
     }
 
     fn observe(&self, target: &Target<'_>) -> Observation {
-        match platform::run(launchctl().args(["print", &service(target)])) {
-            Ok(stdout) => parse_print(&stdout),
+        match print(target) {
+            Some((_, stdout)) => parse_print(&stdout),
             // launchctl knows only loaded jobs, and a stop unloads the job.
-            Err(_) => match &target.paths.definition {
+            None => match &target.paths.definition {
                 Some(plist) if plist.exists() => RunState::Stopped.into(),
                 _ => RunState::NotInstalled.into(),
             },
@@ -231,9 +246,35 @@ fn domain(scope: Scope) -> String {
     }
 }
 
-/// Returns the service target `<domain>/<label>` that launchctl takes.
-fn service(target: &Target<'_>) -> String {
-    format!("{}/{}", domain(target.scope), target.daemon.launchd_label())
+/// Returns the service targets `<domain>/<label>` the job may be loaded as.
+///
+/// A user agent loaded over ssh stays in `user/<uid>` after the user logs in
+/// at the screen, so both of its domains are checked.
+fn services(target: &Target<'_>) -> Vec<String> {
+    let label = target.daemon.launchd_label();
+    match target.scope {
+        Scope::System => vec![format!("system/{label}")],
+        Scope::User => {
+            let uid = rustix::process::getuid().as_raw();
+            vec![format!("gui/{uid}/{label}"), format!("user/{uid}/{label}")]
+        }
+    }
+}
+
+/// Returns the service target of the loaded job, and the job's `launchctl print` output.
+fn print(target: &Target<'_>) -> Option<(String, String)> {
+    services(target).into_iter().find_map(|service| {
+        let stdout = platform::run(launchctl().args(["print", &service])).ok()?;
+        Some((service, stdout))
+    })
+}
+
+/// Returns the service targets the job is loaded as.
+fn loaded_services(target: &Target<'_>) -> Vec<String> {
+    let services = services(target).into_iter();
+    services
+        .filter(|service| platform::run(launchctl().args(["print", service])).is_ok())
+        .collect()
 }
 
 /// Returns a `launchctl` command.
@@ -241,16 +282,25 @@ fn launchctl() -> Command {
     Command::new("/bin/launchctl")
 }
 
-/// Returns whether launchd has loaded the service.
-fn is_loaded(target: &Target<'_>) -> bool {
-    platform::run(launchctl().args(["print", &service(target)])).is_ok()
-}
-
 /// Waits until launchd reports the service as running.
 fn wait_until_running(target: &Target<'_>) -> Result<(), Error> {
     platform::wait_until(&target.daemon.name, "start", START_TIMEOUT, || {
         Launchd.state(target) == RunState::Running
     })
+}
+
+/// Reads the arguments after the program from the output of `launchctl print`.
+///
+/// They are the lines two tabs deep in the job's `arguments` block.
+fn arguments(stdout: &str) -> Option<Vec<String>> {
+    let mut lines = stdout.lines().skip_while(|line| *line != "\targuments = {");
+    lines.next()?;
+    let words = lines
+        .take_while(|line| line.starts_with("\t\t"))
+        .map(|line| line.trim().to_string())
+        .skip(1)
+        .collect();
+    Some(words)
 }
 
 /// Reads the state from the output of `launchctl print`.
@@ -269,17 +319,21 @@ fn parse_print(stdout: &str) -> Observation {
     let exit_code = value("last exit code")
         .and_then(|code| code.split(':').next())
         .and_then(|code| code.trim().parse::<i32>().ok());
+    let pid = value("pid").and_then(|pid| pid.parse().ok());
+    // A job has a pid only while its process runs, whatever its state is called.
     let state = match (value("state"), exit_code) {
         (Some("running"), _) => RunState::Running,
+        _ if pid.is_some() => RunState::Running,
         (_, Some(code)) if code != 0 => RunState::Failed,
         _ if value("last terminating signal").is_some() => RunState::Failed,
         _ => RunState::Stopped,
     };
     Observation {
         state,
-        pid: value("pid").and_then(|pid| pid.parse().ok()),
+        pid,
         since: None,
         binary: value("program").map(PathBuf::from),
+        args: arguments(stdout),
         definition: value("path").map(PathBuf::from),
     }
 }
@@ -356,6 +410,9 @@ mod tests {
         let named = "gui/501/computer.n0.pigeons = {\n\tlast exit code = 78: EX_CONFIG\n}";
         let killed = "gui/501/computer.n0.pigeons = {\n\tlast terminating signal = Killed: 9\n}";
         let tricked = "gui/501/x = {\n\targuments = {\n\t\tpid = 1\n\t}\n\tstate = not running\n}";
+        let renamed = "gui/501/computer.n0.pigeons = {\n\tstate = spawned\n\tpid = 812\n}";
+        let arguments = "system/x = {\n\targuments = {\n\t\t/usr/local/bin/x\n\t\troost\n\t\t\
+                         --ssh-port\n\t\t2222\n\t}\n\tstate = running\n}";
 
         assert_eq!(parse_print(running).state, RunState::Running);
         assert_eq!(parse_print(running).pid, Some(812));
@@ -370,5 +427,12 @@ mod tests {
         assert_eq!(parse_print(named).state, RunState::Failed);
         assert_eq!(parse_print(killed).state, RunState::Failed);
         assert_eq!(parse_print(tricked).pid, None);
+        assert_eq!(parse_print(tricked).state, RunState::Stopped);
+        assert_eq!(parse_print(renamed).state, RunState::Running);
+        assert_eq!(parse_print(running).args, None);
+        assert_eq!(
+            parse_print(arguments).args,
+            Some(vec!["roost".into(), "--ssh-port".into(), "2222".into()])
+        );
     }
 }

@@ -1,6 +1,11 @@
 //! The description of a daemon and the scope it is installed in.
 
-use std::{future::Future, path::PathBuf};
+use std::{
+    future::Future,
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
 
 use n0_error::e;
 use tracing::debug;
@@ -15,6 +20,12 @@ use crate::{
 
 /// The environment variable that tells an installed daemon its scope.
 pub(crate) const SCOPE_ENV: &str = "N0_DAEMON_SCOPE";
+
+/// How long a service must keep running after a start for the start to count.
+const START_CHECK_TIME: Duration = Duration::from_secs(2);
+
+/// How often the start check asks the service manager for the state.
+const START_CHECK_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Whether a distribution package built this binary, as `N0_DAEMON_PACKAGED` says.
 pub(crate) const IS_PACKAGED: bool =
@@ -176,6 +187,8 @@ impl Daemon {
     }
 
     /// Sets the scope a command uses when none is given. Defaults to [`Scope::User`].
+    ///
+    /// Root on Linux and macOS always defaults to [`Scope::System`].
     #[must_use]
     pub fn default_scope(mut self, scope: Scope) -> Self {
         self.default_scope = scope;
@@ -185,9 +198,9 @@ impl Daemon {
     /// Starts the system service after the service `name`, such as `sshd`.
     ///
     /// systemd starts the unit after `<name>.service`, or after `name` if it
-    /// has a suffix such as `.target`. On Windows the service depends on
-    /// `name` if `name` is installed. launchd has no order, and user services
-    /// ignore the setting.
+    /// has a suffix such as `.target`. launchd and Windows have no order, and
+    /// user services ignore the setting. A Windows service starts after the
+    /// other automatic services.
     #[must_use]
     pub fn after(mut self, name: impl Into<String>) -> Self {
         self.after.push(name.into());
@@ -225,9 +238,9 @@ impl Daemon {
 
     /// Gives the daemon a cache directory, in [`Dirs::cache`].
     ///
-    /// The cache holds files the daemon can create again. systemd creates it
-    /// for the Linux system service, and keeps it writable in the
-    /// [sandbox](Daemon::sandbox). Every uninstall removes it.
+    /// Every uninstall deletes the cache, so keep only files there the daemon can
+    /// rebuild. systemd creates it for the Linux system service, and keeps it
+    /// writable in the [sandbox](Daemon::sandbox).
     #[must_use]
     pub fn cache(mut self, enabled: bool) -> Self {
         self.has_cache = enabled;
@@ -292,7 +305,13 @@ impl Daemon {
     /// Returns the scope a command uses when none is given.
     #[must_use]
     pub fn scope_or_default(&self, scope: Option<Scope>) -> Scope {
-        scope.unwrap_or(self.default_scope)
+        // Root cannot manage a user service, so a root login gets the system scope.
+        let default = if cfg!(unix) && privilege::is_elevated() {
+            Scope::System
+        } else {
+            self.default_scope
+        };
+        scope.unwrap_or(default)
     }
 
     /// Returns the directories for the daemon's data and configuration in `scope`.
@@ -389,11 +408,13 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// With [`Error::NotInstalled`] if the service is not installed, and with
-    /// [`Error::NotPrivileged`] if this process lacks the rights for `scope`.
+    /// With [`Error::NotInstalled`] if the service is not installed, with
+    /// [`Error::NotPrivileged`] if this process lacks the rights for `scope`,
+    /// and with [`Error::EarlyExit`] if the service stops right after it starts.
     pub fn start(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
-        target.manager.start(&target)
+        target.manager.start(&target)?;
+        target.check_start()
     }
 
     /// Stops the installed service until it is started again or the machine restarts.
@@ -411,11 +432,13 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// With [`Error::NotInstalled`] if the service is not installed, and with
-    /// [`Error::NotPrivileged`] if this process lacks the rights for `scope`.
+    /// With [`Error::NotInstalled`] if the service is not installed, with
+    /// [`Error::NotPrivileged`] if this process lacks the rights for `scope`,
+    /// and with [`Error::EarlyExit`] if the service stops right after it starts.
     pub fn restart(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
-        target.manager.restart(&target)
+        target.manager.restart(&target)?;
+        target.check_start()
     }
 
     /// Asks the service manager about the service in `scope`.
@@ -614,9 +637,39 @@ pub(crate) struct Target<'a> {
 }
 
 impl Target<'_> {
+    /// Checks that the service keeps running for a moment after a start.
+    ///
+    /// A service manager counts a start once the process runs, so a crash at
+    /// startup would pass for a start.
+    pub(crate) fn check_start(&self) -> Result<(), Error> {
+        let started = Instant::now();
+        loop {
+            if let RunState::Failed | RunState::Stopped = self.manager.state(self) {
+                return Err(e!(Error::EarlyExit {
+                    name: self.daemon.name.clone()
+                }));
+            }
+            if started.elapsed() >= START_CHECK_TIME {
+                return Ok(());
+            }
+            thread::sleep(START_CHECK_INTERVAL);
+        }
+    }
+
     /// Returns the file holding the start record.
     pub(crate) fn record_file(&self) -> PathBuf {
         Record::path(self.daemon, &self.paths)
+    }
+
+    /// Returns the file an install writes when it copies the binary into place.
+    ///
+    /// An uninstall removes only a binary an install copied, and keeps one that
+    /// an install script or package put there.
+    pub(crate) fn copy_record_file(&self) -> PathBuf {
+        self.paths
+            .dirs
+            .data
+            .join(format!("{}.copied", self.daemon.name))
     }
 
     /// Returns the command the service runs, quoted for the user to read.

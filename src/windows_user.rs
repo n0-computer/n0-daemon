@@ -172,13 +172,17 @@ impl ServiceManager for RunKey {
                 scope: Scope::User
             })
         })?;
-        let binary = windows::join_words([paths.binary.to_string_lossy().as_ref()]);
-        let mut command = Command::new(&paths.binary);
-        match registered.strip_prefix(&binary) {
-            Some(args) => command.raw_arg(args.trim_start()),
-            None => command.args(&daemon.args),
+        // An install in place registers a binary other than the copy's.
+        let command = if let Some((program, args)) = windows::split_command(&registered) {
+            let mut command = Command::new(program);
+            command.raw_arg(args);
+            command
+        } else {
+            let mut command = Command::new(&paths.binary);
+            command.args(&daemon.args);
+            command
         };
-        spawn_hidden(daemon, command)?;
+        spawn_hidden(daemon, paths, command)?;
         platform::wait_until(&daemon.name, "start", TIMEOUT, || is_running(daemon, paths))
     }
 
@@ -227,6 +231,7 @@ impl ServiceManager for RunKey {
                     .and_then(|pid| pid.trim().parse().ok()),
                 since: None,
                 binary,
+                args: None,
                 definition: None,
             }
         } else if command.is_some() {
@@ -241,15 +246,33 @@ impl ServiceManager for RunKey {
 }
 
 /// Runs `command` with the daemon's environment, without a console window.
-fn spawn_hidden(daemon: &Daemon, mut command: Command) -> Result<(), Error> {
+///
+/// The output goes to the log, so errors before the daemon opens the log itself
+/// are kept.
+fn spawn_hidden(daemon: &Daemon, paths: &Paths, mut command: Command) -> Result<(), Error> {
+    let (stdout, stderr) = match &paths.log_file {
+        Some(log) => {
+            if let Some(dir) = log.parent() {
+                files::create_dir(dir)?;
+            }
+            let open = files::io_error("open", log);
+            let file = File::options()
+                .create(true)
+                .append(true)
+                .open(log)
+                .map_err(&open)?;
+            let copy = file.try_clone().map_err(open)?;
+            (Stdio::from(file), Stdio::from(copy))
+        }
+        None => (Stdio::null(), Stdio::null()),
+    };
     command
         .envs(daemon.env.iter().map(|(key, value)| (key, value)))
         .env(SCOPE_ENV, Scope::User.as_env_value())
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
-    windows::spawn_detached(&mut command)
+        .stdout(stdout)
+        .stderr(stderr);
+    windows::spawn_outside_job(&mut command, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .map(drop)
         .map_err(platform::spawn_error(
             command.get_program().to_string_lossy(),
@@ -261,13 +284,13 @@ fn spawn_hidden(daemon: &Daemon, mut command: Command) -> Result<(), Error> {
 /// Returns whether it started a copy, and this process should exit. A process
 /// that `start` spawned has the scope variable set, and one in a terminal
 /// shares the terminal's console, so both carry on.
-pub(crate) fn relaunch_hidden(daemon: &Daemon) -> Result<bool, Error> {
+pub(crate) fn relaunch_hidden(daemon: &Daemon, paths: &Paths) -> Result<bool, Error> {
     if std::env::var_os(SCOPE_ENV).is_some() || !owns_its_console() {
         return Ok(false);
     }
     let mut command = Command::new(platform::current_exe()?);
     command.args(std::env::args_os().skip(1));
-    spawn_hidden(daemon, command)?;
+    spawn_hidden(daemon, paths, command)?;
     Ok(true)
 }
 
@@ -411,6 +434,11 @@ fn delete_run_value(name: &str) -> Result<(), Error> {
         return Err(windows::os_error("write the registry's Run key", status));
     }
     Ok(())
+}
+
+/// Returns the binary the Run key starts as `name` at sign-in.
+pub(crate) fn registered_binary(name: &str) -> Option<PathBuf> {
+    run_value(name).as_deref().and_then(windows::command_binary)
 }
 
 /// Returns the command line of the Run value `name`, if it exists as a string.

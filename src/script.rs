@@ -102,7 +102,15 @@ impl Shell {
 
     /// Returns the commands copying the executable `from` to `to`.
     pub(crate) fn copy_binary(self, from: &Path, to: &Path) -> Vec<String> {
-        if let Some(install) = self.install_with_dirs("0755", &from.to_string_lossy(), to) {
+        // A binary already in place only gets root as its owner.
+        if from == to && self != Shell::PowerShell {
+            let path = to.to_string_lossy();
+            return vec![
+                self.command("chown", ["root", &path]),
+                self.command("chmod", ["0755", &path]),
+            ];
+        }
+        if let Some(install) = self.install_with_dirs(&from.to_string_lossy(), to) {
             return vec![install];
         }
         let mut commands = self.parent_dir(to);
@@ -142,34 +150,19 @@ impl Shell {
         ];
         // Directory.Delete fails on a directory that holds files.
         commands.extend(path.parent().map(|dir| {
-            let dir = self.quote(&dir.to_string_lossy());
+            let dir = literal(&dir.to_string_lossy());
             format!("try {{ [System.IO.Directory]::Delete({dir}) }} catch {{}}")
         }));
         commands
     }
 
-    /// Returns the commands writing what the command line `command` prints to the file `path`.
-    pub(crate) fn write_output(self, command: &str, path: &Path) -> Vec<String> {
-        if let Some(install) = self.install_with_dirs("0644", "/dev/stdin", path) {
-            return vec![format!("{command} | {install}")];
-        }
-        let mut commands = self.parent_dir(path);
-        let quoted = self.quote(&path.to_string_lossy());
-        commands.push(match self {
-            Shell::Sh { is_sudo: true } => format!("{command} | sudo tee {quoted} > /dev/null"),
-            Shell::Sh { is_sudo: false } | Shell::PowerShell => format!("{command} > {quoted}"),
-        });
-        commands
-    }
-
-    /// Returns the `install` command creating `to` and its missing directories, if it can.
+    /// Returns the `install` command copying `from` to `to` and making its directories, if it can.
     ///
-    /// GNU and busybox `install` can. The BSD one on macOS has no `-D`, and
-    /// refuses to read a pipe.
-    fn install_with_dirs(self, mode: &str, from: &str, to: &Path) -> Option<String> {
+    /// GNU and busybox `install` can. The BSD one on macOS has no `-D`.
+    fn install_with_dirs(self, from: &str, to: &Path) -> Option<String> {
         let to = to.to_string_lossy();
         (cfg!(target_os = "linux") && self != Shell::PowerShell)
-            .then(|| self.command("install", ["-D", "-m", mode, from, &to]))
+            .then(|| self.command("install", ["-D", "-m", "0755", from, &to]))
     }
 
     /// Returns the commands writing `contents` to the file `path`.
@@ -309,30 +302,34 @@ mod tests {
     }
 
     #[test]
-    fn sh_writes_output_and_copies_into_a_new_directory() {
+    fn sh_copies_into_a_new_directory() {
         let path = Path::new("/nonexistent-n0-daemon-test/x");
-        let shell = Shell::Sh { is_sudo: true };
 
-        let output = shell.write_output("x definition", path);
-        let copy = shell.copy_binary(Path::new("/tmp/x"), path);
+        let copy = Shell::Sh { is_sudo: true }.copy_binary(Path::new("/tmp/x"), path);
 
         if cfg!(target_os = "linux") {
-            assert_eq!(
-                output,
-                ["x definition | sudo install -D -m 0644 /dev/stdin /nonexistent-n0-daemon-test/x"]
-            );
             assert_eq!(
                 copy,
                 ["sudo install -D -m 0755 /tmp/x /nonexistent-n0-daemon-test/x"]
             );
         } else {
-            assert_eq!(output[0], "sudo mkdir -p /nonexistent-n0-daemon-test");
-            assert_eq!(
-                output[1],
-                "x definition | sudo tee /nonexistent-n0-daemon-test/x > /dev/null"
-            );
             assert_eq!(copy[0], "sudo mkdir -p /nonexistent-n0-daemon-test");
         }
+    }
+
+    #[test]
+    fn sh_gives_a_binary_in_place_to_root() {
+        let path = Path::new("/usr/local/bin/x");
+
+        let commands = Shell::Sh { is_sudo: true }.copy_binary(path, path);
+
+        assert_eq!(
+            commands,
+            [
+                "sudo chown root /usr/local/bin/x",
+                "sudo chmod 0755 /usr/local/bin/x"
+            ]
+        );
     }
 
     #[test]
@@ -353,6 +350,16 @@ mod tests {
         assert_eq!(shell.quote("*S-1-5-18:(OI)(CI)F"), "'*S-1-5-18:(OI)(CI)F'");
         assert_eq!(shell.quote("it's"), "'it''s'");
         assert_eq!(shell.quote(""), "''");
+    }
+
+    #[test]
+    fn powershell_removes_the_binary_directory_by_a_quoted_path() {
+        let commands = Shell::PowerShell.remove_binary(Path::new("C:/Programs/hello/hello.exe"));
+
+        assert_eq!(
+            commands.last().map(String::as_str),
+            Some("try { [System.IO.Directory]::Delete('C:/Programs/hello') } catch {}")
+        );
     }
 
     #[test]

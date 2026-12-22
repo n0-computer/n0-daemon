@@ -2,15 +2,16 @@
 
 use std::{
     ffi::OsString,
-    io::IsTerminal as _,
+    fmt,
+    io::{self, IsTerminal as _, Write as _},
     path::{Path, PathBuf},
 };
 
 use n0_error::e;
 
 use crate::{
-    Daemon, Error, Plan, RunState, Scope, Status, Step, confirm, elevate, plan::Action, privilege,
-    script::Shell,
+    Daemon, Error, Plan, RunState, Scope, Status, Step, confirm, elevate, files, plan::Action,
+    privilege,
 };
 
 /// A subcommand installing or controlling the daemon as a service.
@@ -53,7 +54,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<PathBuf>,
     },
-    /// Stop and remove the service and its binary. Its data and config stay unless --purge is set.
+    /// Stop and remove the service, and the binary an install copied. Data and config stay.
     #[non_exhaustive]
     Uninstall {
         /// The scope the command acts on.
@@ -133,10 +134,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         #[arg(short, long)]
         follow: bool,
     },
-    /// Print the service definition, such as a systemd unit, and change nothing.
+    /// Print the service definition, such as a systemd unit, or write it to a file.
     ///
-    /// Write it where the service manager reads it, or into your own
-    /// configuration. install --manual prints every command an install needs.
+    /// install --manual prints every command an install needs.
     #[non_exhaustive]
     Definition {
         /// The app's install arguments.
@@ -148,6 +148,14 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Run this binary where it is, and do not copy it.
         #[arg(long)]
         inplace: bool,
+        /// Make the definition also for a service of the same name from elsewhere.
+        ///
+        /// With -o, the definition overwrites a file of that service at PATH.
+        #[arg(long = "override")]
+        override_foreign: bool,
+        /// Write the definition to PATH, and print nothing.
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<PathBuf>,
     },
 }
 
@@ -162,13 +170,13 @@ impl<A: clap::Args> DaemonCommand<A> {
         }
     }
 
-    /// Returns whether the command changes nothing, as status, logs, definition and --manual do.
+    /// Returns whether the command changes nothing, as status, logs and --manual do.
     pub fn is_read_only(&self) -> bool {
         matches!(
             self,
             DaemonCommand::Status { .. }
                 | DaemonCommand::Logs { .. }
-                | DaemonCommand::Definition { .. }
+                | DaemonCommand::Definition { output: None, .. }
                 | DaemonCommand::Install { manual: true, .. }
                 | DaemonCommand::Uninstall { manual: true, .. }
         )
@@ -235,7 +243,9 @@ impl<A: clap::Args> DaemonCommand<A> {
                 let scope = flags.resolve(daemon)?;
                 let plan = daemon.manual_install_plan(scope)?;
                 let args = std::env::args_os().skip(1);
-                let definition = definition_command(args, scope, &plan.paths().binary);
+                let paths = plan.paths();
+                let definition = (paths.definition.as_deref())
+                    .and_then(|output| definition_command(args, scope, &paths.binary, output));
                 print!("{}", plan.script_with(definition.as_deref()));
                 Ok(Outcome::SUCCESS)
             }
@@ -270,9 +280,15 @@ impl<A: clap::Args> DaemonCommand<A> {
                 }
                 run_plan(daemon, &plan, flags, yes, elevated, hooks)
             }
-            DaemonCommand::Definition { scope, inplace, .. } => {
-                let daemon = &daemon.clone().in_place(daemon.in_place || inplace);
-                print_definition(daemon, scope.resolve(daemon)?)
+            DaemonCommand::Definition {
+                scope,
+                inplace,
+                override_foreign,
+                output,
+                ..
+            } => {
+                let daemon = &apply_install_flags(daemon, inplace, override_foreign);
+                write_definition(daemon, scope.resolve(daemon)?, output.as_deref())
             }
             DaemonCommand::Start {
                 scope: flags,
@@ -372,6 +388,12 @@ pub trait Hooks {
         Vec::new()
     }
 
+    /// Runs before this process applies a plan, after the user confirms the plan.
+    ///
+    /// The service still runs the old version, so the hook can prepare the files
+    /// the new one reads at start.
+    fn before_apply(&self, _plan: &Plan) {}
+
     /// Runs after this process applies a plan.
     fn after_apply(&self, _plan: &Plan) {}
 }
@@ -426,17 +448,69 @@ fn run_plan(
     if !is_copy {
         ask(yes)?;
     }
+    #[cfg(unix)]
+    survive_hangup();
+    hooks.before_apply(plan);
     let total = plan.steps().len();
-    plan.apply_with(|index, text| println!("[{}/{total}] {text}", index + 1))?;
+    plan.apply_with(|index, text| say(format_args!("[{}/{total}] {text}\n", index + 1)))?;
     hooks.after_apply(plan);
     let name = daemon.name();
     if plan.action() == Action::Uninstall {
-        println!("{name} is no longer installed as a {scope} service.");
+        say(format_args!(
+            "{name} is no longer installed as a {scope} service.\n"
+        ));
     } else {
-        println!("{name} is installed as a {scope} service.");
+        say(format_args!("{name} is installed as a {scope} service.\n"));
         print_status(daemon, &daemon.status(scope), hooks);
     }
     Ok(Outcome::SUCCESS)
+}
+
+/// Keeps the process running when its terminal goes away, and sends its output to `/dev/null`.
+///
+/// An update over SSH through the service itself loses the terminal at the
+/// restart, and must still finish. The handler stays for the rest of the process.
+#[cfg(unix)]
+fn survive_hangup() {
+    // A plan over ssh may stop the service carrying its session. The hangup would
+    // otherwise end the plan and leave the service stopped.
+    static WATCHED: std::sync::Once = std::sync::Once::new();
+    WATCHED.call_once(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build();
+        let watched = runtime.and_then(|runtime| {
+            let hangup = {
+                let _context = runtime.enter();
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?
+            };
+            Ok((runtime, hangup))
+        });
+        let (runtime, mut hangup) = match watched {
+            Ok(watched) => watched,
+            Err(err) => {
+                tracing::warn!(%err, "cannot watch for the terminal going away");
+                return;
+            }
+        };
+        std::thread::spawn(move || {
+            runtime.block_on(hangup.recv());
+            if let Ok(null) = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .open("/dev/null")
+            {
+                rustix::stdio::dup2_stdin(&null).ok();
+                rustix::stdio::dup2_stdout(&null).ok();
+                rustix::stdio::dup2_stderr(&null).ok();
+            }
+        });
+    });
+}
+
+/// Prints `text`, and ignores the error of a closed terminal.
+fn say(text: fmt::Arguments<'_>) {
+    io::stdout().write_fmt(text).ok();
 }
 
 /// Starts, stops or restarts the service, in an elevated copy if it needs one.
@@ -518,16 +592,17 @@ fn apply_install_flags(daemon: &Daemon, inplace: bool, override_foreign: bool) -
         .override_foreign(daemon.override_foreign || override_foreign)
 }
 
-/// Returns the command line making `binary` print its definition, from the arguments of an install.
+/// Returns the words of the command making `binary` write its definition to `output`.
 ///
-/// It keeps the arguments before `install`, such as the app's own subcommand,
-/// and the app's install arguments after it. It is `None` without an `install`
-/// argument, as when the app built the command itself.
+/// It keeps the arguments before `install` in `args`, such as the app's own
+/// subcommand, and the app's install arguments after it. It is `None` without
+/// an `install` argument, as when the app built the command itself.
 fn definition_command(
     args: impl IntoIterator<Item = OsString>,
     scope: Scope,
     binary: &Path,
-) -> Option<String> {
+    output: &Path,
+) -> Option<Vec<String>> {
     let args: Vec<String> = args
         .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -535,30 +610,41 @@ fn definition_command(
     let install = args.iter().position(|arg| arg == "install")?;
     let mut line = vec![binary.to_string_lossy().into_owned()];
     line.extend(args.iter().take(install).cloned());
-    line.extend(["definition".to_string(), format!("--{scope}")]);
+    line.extend([
+        "definition".to_string(),
+        format!("--{scope}"),
+        "-o".to_string(),
+    ]);
+    line.push(output.to_string_lossy().into_owned());
     let rest = args.iter().skip(install + 1);
     line.extend(
         rest.filter(|arg| {
             !matches!(
                 arg.as_str(),
-                "--manual" | "-y" | "--yes" | "--system" | "--user" | "--override"
+                "--manual" | "-y" | "--yes" | "--system" | "--user"
             )
         })
         .cloned(),
     );
-    let shell = Shell::new(Scope::User);
-    let words: Vec<String> = line.iter().map(|word| shell.quote(word)).collect();
-    Some(words.join(" "))
+    Some(line)
 }
 
-/// Prints the service definition of `scope`, and on standard error the copy it needs.
-fn print_definition(daemon: &Daemon, scope: Scope) -> Result<Outcome, Error> {
+/// Writes the service definition of `scope` to `output`, or to standard output without one.
+///
+/// It prints the copy the definition needs on standard error.
+fn write_definition(
+    daemon: &Daemon,
+    scope: Scope,
+    output: Option<&Path>,
+) -> Result<Outcome, Error> {
     let plan = daemon.manual_install_plan(scope)?;
     let Some(definition) = plan.definition() else {
         return Err(e!(Error::NoDefinition { scope }));
     };
     for step in plan.steps() {
-        if let Step::CopyBinary { from, to } = step {
+        if let Step::CopyBinary { from, to } = step
+            && from != to
+        {
             eprintln!(
                 "Note: the service runs {}, so copy {} there first.",
                 to.display(),
@@ -566,7 +652,10 @@ fn print_definition(daemon: &Daemon, scope: Scope) -> Result<Outcome, Error> {
             );
         }
     }
-    print!("{definition}");
+    match output {
+        Some(path) => files::write_file(path, definition)?,
+        None => print!("{definition}"),
+    }
     Ok(Outcome::SUCCESS)
 }
 
@@ -611,10 +700,10 @@ fn print_statuses(daemon: &Daemon, flags: ScopeArgs, hooks: &impl Hooks) -> Outc
 /// Prints a status block, with the lines `hooks` add.
 fn print_status(daemon: &Daemon, status: &Status, hooks: &impl Hooks) {
     let lines = hooks.status_lines(status);
-    print!(
+    say(format_args!(
         "{}",
         status_text(daemon, status, is_color_enabled(), &lines)
-    );
+    ));
 }
 
 /// Returns a status block in the style of `systemctl status`.
@@ -718,23 +807,23 @@ mod tests {
     #[test]
     fn definition_command_keeps_the_app_arguments() {
         let args = |line: &str| line.split(' ').map(OsString::from).collect::<Vec<_>>();
-        let binary = Path::new("/opt/x");
+        let line = |args, scope| {
+            definition_command(args, scope, Path::new("/opt/x"), Path::new("/u/x.service"))
+                .map(|words| words.join(" "))
+        };
 
-        let user = args("daemon install --manual --port 22 --inplace -y");
+        let user = args("daemon install --manual --port 22 --inplace --override -y");
         let system = args("--config c daemon install --manual --user");
 
         assert_eq!(
-            definition_command(user, Scope::User, binary).as_deref(),
-            Some("/opt/x daemon definition --user --port 22 --inplace")
+            line(user, Scope::User).as_deref(),
+            Some("/opt/x daemon definition --user -o /u/x.service --port 22 --inplace --override")
         );
         assert_eq!(
-            definition_command(system, Scope::System, binary).as_deref(),
-            Some("/opt/x --config c daemon definition --system")
+            line(system, Scope::System).as_deref(),
+            Some("/opt/x --config c daemon definition --system -o /u/x.service")
         );
-        assert_eq!(
-            definition_command(args("daemon run"), Scope::User, binary),
-            None
-        );
+        assert_eq!(line(args("daemon run"), Scope::User), None);
     }
     use crate::Paths;
 

@@ -8,10 +8,11 @@ use std::{
         ffi::{OsStrExt as _, OsStringExt as _},
         fs::MetadataExt as _,
         io::{AsRawHandle as _, FromRawHandle as _, IntoRawHandle as _, OwnedHandle},
+        process::CommandExt as _,
     },
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
     ptr,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
@@ -27,9 +28,9 @@ use windows_service::{
     Error as ServiceError, define_windows_service,
     service::{
         Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceControl,
-        ServiceControlAccept, ServiceDependency, ServiceErrorControl, ServiceExitCode,
-        ServiceFailureActions, ServiceFailureResetPeriod, ServiceInfo, ServiceSidType,
-        ServiceStartType, ServiceState, ServiceStatus, ServiceType,
+        ServiceControlAccept, ServiceErrorControl, ServiceExitCode, ServiceFailureActions,
+        ServiceFailureResetPeriod, ServiceInfo, ServiceSidType, ServiceStartType, ServiceState,
+        ServiceStatus, ServiceType,
     },
     service_control_handler::{self, ServiceControlHandlerResult, ServiceStatusHandle},
     service_dispatcher,
@@ -38,11 +39,12 @@ use windows_service::{
 use windows_sys::{
     Win32::{
         Foundation::{
-            ERROR_ALREADY_EXISTS, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, ERROR_FILE_NOT_FOUND,
-            ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
-            ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NEVER_STARTED, ERROR_SERVICE_NOT_ACTIVE,
-            ERROR_SUCCESS, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
-            LocalFree, SetHandleInformation,
+            ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT,
+            ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING,
+            ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE,
+            ERROR_SERVICE_NEVER_STARTED, ERROR_SERVICE_NOT_ACTIVE, ERROR_SUCCESS,
+            GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LocalFree,
+            SetHandleInformation,
         },
         Security::{
             ACL,
@@ -71,7 +73,9 @@ use windows_sys::{
             Registry::{HKEY_LOCAL_MACHINE, REG_MULTI_SZ, RegDeleteKeyValueW, RegSetKeyValueW},
             Services::{ChangeServiceConfigW, SERVICE_NO_CHANGE},
             SystemInformation::GetSystemDirectoryW,
-            Threading::{GetCurrentProcess, OpenProcessToken},
+            Threading::{
+                CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken,
+            },
         },
         UI::Shell::SHGetKnownFolderPath,
     },
@@ -84,7 +88,7 @@ use crate::{
     files, firewall,
     manager::{ServiceManager, ServiceStep},
     platform,
-    script::Shell,
+    script::{self, Shell},
     serve,
     status::Observation,
     windows_user,
@@ -92,6 +96,8 @@ use crate::{
 
 /// How long a stop may take before it counts as failed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a start may take before it counts as failed.
+const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the service control manager may take to remove a service.
 const UNREGISTER_TIMEOUT: Duration = Duration::from_secs(10);
 /// The SID of the local system account.
@@ -162,21 +168,6 @@ impl ServiceManager for WindowsService {
         (!is_own).then(|| line.into_owned())
     }
 
-    fn install_notes(&self, target: &Target<'_>) -> Vec<String> {
-        target
-            .daemon
-            .after
-            .iter()
-            .filter(|name| !is_service_installed(name))
-            .map(|name| {
-                format!(
-                    "The Windows service {name} is not installed, so {} does not wait for it.",
-                    target.daemon.name
-                )
-            })
-            .collect()
-    }
-
     fn step_text(&self, step: ServiceStep, target: &Target<'_>) -> String {
         let name = &target.daemon.name;
         match step {
@@ -234,9 +225,10 @@ impl ServiceManager for WindowsService {
         &self,
         _target: &Target<'_>,
         path: &Path,
-        shell: Shell,
+        _shell: Shell,
     ) -> Vec<String> {
-        let dir = shell.quote(&path.to_string_lossy());
+        // A method's argument is an expression, where only a quoted string is a string.
+        let dir = script::literal(&path.to_string_lossy());
         vec![
             "$acl = New-Object System.Security.AccessControl.DirectorySecurity".into(),
             format!("$acl.SetSecurityDescriptorSddlForm('{DATA_DIR_SDDL}')"),
@@ -266,7 +258,6 @@ impl ServiceManager for WindowsService {
     fn register(&self, target: &Target<'_>) -> Result<(), Error> {
         let daemon = target.daemon;
         let manager = connect(ServiceManagerAccess::CREATE_SERVICE)?;
-        let after = installed_after(daemon);
         // A restart action in the failure actions needs the right to start the service.
         let access =
             ServiceAccess::CHANGE_CONFIG | ServiceAccess::QUERY_CONFIG | ServiceAccess::START;
@@ -278,10 +269,8 @@ impl ServiceManager for WindowsService {
             error_control: ServiceErrorControl::Normal,
             executable_path: target.paths.binary.clone(),
             launch_arguments: daemon.args.iter().map(OsString::from).collect(),
-            dependencies: after
-                .iter()
-                .map(|name| ServiceDependency::Service(OsString::from(name)))
-                .collect(),
+            // A dependency would also start the other service, and fail when it is gone.
+            dependencies: Vec::new(),
             account_name: Some(OsString::from(account(daemon))),
             account_password: None,
         };
@@ -290,9 +279,8 @@ impl ServiceManager for WindowsService {
                 service
                     .change_config(&info)
                     .map_err(scm_error("update the service configuration"))?;
-                if after.is_empty() {
-                    clear_dependencies(&service)?;
-                }
+                // Older installs, such as those of pigeons 0.2, depended on sshd.
+                clear_dependencies(&service)?;
                 service
             }
             Err(err) if is_code(&err, ERROR_SERVICE_DOES_NOT_EXIST) => manager
@@ -389,9 +377,34 @@ impl ServiceManager for WindowsService {
         })
     }
 
+    // An SSH session ends every process in its job when it closes, and the service may
+    // carry the session. PowerShell restarts the service from outside the job.
     fn restart(&self, target: &Target<'_>) -> Result<(), Error> {
-        self.stop(target)?;
-        self.start(target)
+        let name = &target.daemon.name;
+        let script = format!(
+            "Restart-Service -Name {} -ErrorAction Stop",
+            script::literal(name)
+        );
+        let mut command = powershell(&script)?;
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = spawn_outside_job(&mut command, CREATE_NO_WINDOW).map_err(
+            platform::spawn_error(format!("powershell.exe -Command {script}")),
+        )?;
+        let mut exit = None;
+        platform::wait_until(name, "restart", STOP_TIMEOUT + START_TIMEOUT, || {
+            exit = child.try_wait().ok().flatten();
+            exit.is_some()
+        })?;
+        match exit {
+            Some(status) if status.success() => Ok(()),
+            status => Err(e!(Error::Command {
+                command: format!("Restart-Service -Name {name}"),
+                output: status.map_or_else(String::new, |status| status.to_string()),
+            })),
+        }
     }
 
     fn observe(&self, target: &Target<'_>) -> Observation {
@@ -423,6 +436,7 @@ impl ServiceManager for WindowsService {
                     pid: status.process_id,
                     since: None,
                     binary: configured_binary(target),
+                    args: None,
                     definition: None,
                 }
             }
@@ -473,14 +487,17 @@ fn configured_binary(target: &Target<'_>) -> Option<PathBuf> {
 
 /// Returns the program a Windows command line starts, quoted or not.
 pub(crate) fn command_binary(line: &str) -> Option<PathBuf> {
+    split_command(line).map(|(program, _)| program)
+}
+
+/// Splits a Windows command line into the program it starts and the arguments after it.
+pub(crate) fn split_command(line: &str) -> Option<(PathBuf, &str)> {
     let line = line.trim_start();
-    let program = match line.strip_prefix('"') {
-        Some(quoted) => quoted.split('"').next(),
-        None => line.split_whitespace().next(),
+    let (program, args) = match line.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
+        None => line.split_once(char::is_whitespace).unwrap_or((line, "")),
     };
-    program
-        .filter(|program| !program.is_empty())
-        .map(PathBuf::from)
+    (!program.is_empty()).then(|| (PathBuf::from(program), args.trim_start()))
 }
 
 /// Returns whether a Windows service called `name` is installed, or may be.
@@ -488,14 +505,6 @@ fn is_service_installed(name: &str) -> bool {
     !Scm::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .and_then(|manager| manager.open_service(name, ServiceAccess::QUERY_STATUS))
         .is_err_and(|err| is_code(&err, ERROR_SERVICE_DOES_NOT_EXIST))
-}
-
-/// Returns the installed services of [`Daemon::after`].
-///
-/// A dependency on a missing service would keep this one from starting.
-fn installed_after(daemon: &Daemon) -> Vec<&str> {
-    let after = daemon.after.iter().map(String::as_str);
-    after.filter(|name| is_service_installed(name)).collect()
 }
 
 /// Returns the PowerShell commands doing what [`WindowsService::register`] does.
@@ -527,13 +536,6 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
              -BinaryPathName {image_path} -StartupType Disabled | Out-Null"
         )]
     };
-    let after = installed_after(daemon);
-    // sc.exe clears the dependencies when given a lone `/`.
-    let depend = if after.is_empty() {
-        "/".to_string()
-    } else {
-        after.join("/")
-    };
     let account = account(daemon);
     let actions = RESTART_DELAYS
         .iter()
@@ -553,8 +555,9 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
                 "delayed-auto",
                 "obj=",
                 &account,
+                // A lone `/` clears the dependencies.
                 "depend=",
-                &depend,
+                "/",
             ],
         ),
         shell.command("sc.exe", ["sidtype", name, "unrestricted"]),
@@ -583,7 +586,7 @@ fn environment_command(daemon: &Daemon, shell: Shell) -> String {
     let values = daemon
         .env
         .iter()
-        .map(|(key, value)| shell.quote(&format!("{key}={value}")))
+        .map(|(key, value)| script::literal(&format!("{key}={value}")))
         .collect::<Vec<_>>()
         .join(",");
     format!("Set-ItemProperty -Path {key} -Name Environment -Type MultiString -Value @({values})")
@@ -1013,6 +1016,21 @@ pub(crate) fn powershell(script: &str) -> Result<Command, Error> {
     Ok(command)
 }
 
+/// Spawns `command` with creation `flags`, outside this process's job if the job allows it.
+///
+/// An SSH session ends every process in its job when it closes.
+pub(crate) fn spawn_outside_job(command: &mut Command, flags: u32) -> io::Result<Child> {
+    command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
+    match spawn_detached(command) {
+        // A job that does not allow breaking away refuses the flag.
+        Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED.cast_signed()) => {
+            command.creation_flags(flags);
+            spawn_detached(command)
+        }
+        spawned => spawned,
+    }
+}
+
 /// Spawns `command` without passing it this process's standard handles.
 ///
 /// Windows hands every inheritable handle to a child, so a long-lived child
@@ -1167,7 +1185,7 @@ async fn run_outside_service_manager(daemon: &Daemon, job: Job) -> Result<(), Er
     let _instance = match serve::current_scope(daemon) {
         Some(Scope::User) => {
             let paths = daemon.paths(Scope::User)?;
-            if windows_user::relaunch_hidden(daemon)? {
+            if windows_user::relaunch_hidden(daemon, &paths)? {
                 std::process::exit(0);
             }
             Some(windows_user::Instance::hold(daemon, &paths, token.clone())?)
@@ -1222,9 +1240,11 @@ fn run_service(name: &str, job: Job) -> windows_service::Result<()> {
         ServiceState::Running,
         ServiceExitCode::Win32(0),
     ))?;
+    let requested = token.clone();
     let succeeded = job(token);
     // A service-specific exit code counts as a failure, so the restart policy applies.
-    let exit_code = if succeeded {
+    // After a stop request, an error while shutting down must not restart the service.
+    let exit_code = if succeeded || requested.is_cancelled() {
         ServiceExitCode::Win32(0)
     } else {
         ServiceExitCode::ServiceSpecific(1)
@@ -1271,5 +1291,17 @@ mod tests {
             Some(PathBuf::from(r"C:\Windows\System32\svchost.exe"))
         );
         assert_eq!(command_binary("  "), None);
+    }
+
+    #[test]
+    fn split_command_keeps_the_arguments_as_written() {
+        let quoted = split_command(r#""C:\Program Files\x\x.exe" run "a b""#);
+        let bare = split_command(r"C:\x\x.exe");
+
+        assert_eq!(
+            quoted,
+            Some((PathBuf::from(r"C:\Program Files\x\x.exe"), r#"run "a b""#))
+        );
+        assert_eq!(bare, Some((PathBuf::from(r"C:\x\x.exe"), "")));
     }
 }

@@ -39,6 +39,8 @@ pub enum Step {
     /// Stops the running service.
     Stop,
     /// Copies the binary into place, replacing an older one.
+    ///
+    /// With the same `from` and `to`, it gives a binary already in place to root.
     CopyBinary {
         /// The binary that runs now.
         from: PathBuf,
@@ -139,12 +141,9 @@ impl Plan {
         check_install(&target)?;
         let (binary, source) = service_binary(&target)?;
         target.paths.binary.clone_from(&binary);
-        let state = manager.state(&target);
+        let observation = manager.observe(&target);
+        let state = observation.state;
         let mut steps = Vec::new();
-        // launchd keeps the old definition of a loaded job, even a stopped one.
-        if state.is_known_installed() {
-            steps.push(Step::Stop);
-        }
         if let Some(from) = source {
             steps.push(Step::CopyBinary { from, to: binary });
         }
@@ -155,15 +154,22 @@ impl Plan {
                 path: target.paths.dirs.data.clone(),
             });
         }
-        push_service_steps(&mut steps, &target)?;
+        // The service keeps running until the restart, since it may carry the plan's session.
+        let has_stop = manager.has_stop_before_start() && state.is_known_installed();
+        push_service_steps(&mut steps, &target, has_stop)?;
 
         let mut notes = manager.install_notes(&target);
-        if let Some(installed) = target.record()
-            && installed.args != daemon.args
+        // Without a start record, as after an older install, the service manager tells.
+        let installed_args = target
+            .record()
+            .map(|record| record.args)
+            .or(observation.args);
+        if let Some(installed) = installed_args
+            && installed != daemon.args
         {
             notes.push(format!(
                 "The service's arguments change from {} to {}.",
-                args_text(&installed.args),
+                args_text(&installed),
                 args_text(&daemon.args)
             ));
         }
@@ -193,7 +199,7 @@ impl Plan {
                 path: target.paths.dirs.data.clone(),
             });
         }
-        push_service_steps(&mut steps, &target)?;
+        push_service_steps(&mut steps, &target, false)?;
         let mut notes = manager.install_notes(&target);
         notes.extend(path_note(&target));
         let action = install_action(state, &target);
@@ -208,7 +214,8 @@ impl Plan {
         check_own(&target, MANAGE_HINT)?;
         let state = manager.state(&target);
         let definition = target.paths.definition.clone().filter(|p| p.exists());
-        let binary = Some(target.paths.binary.clone()).filter(|p| p.exists());
+        let is_copied = target.copy_record_file().exists();
+        let binary = Some(target.paths.binary.clone()).filter(|p| p.exists() && is_copied);
         let dirs = &target.paths.dirs;
         let data_dir = Some(dirs.data.clone()).filter(|p| p.exists());
         let config_dir = Some(dirs.config.clone()).filter(|p| *p != dirs.data && p.exists());
@@ -228,6 +235,12 @@ impl Plan {
         }
         let mut steps = Vec::new();
         let mut notes = Vec::new();
+        if !is_copied && target.paths.binary.exists() {
+            notes.push(format!(
+                "{} stays, because no install copied it there.",
+                target.paths.binary.display()
+            ));
+        }
         if state.is_known_installed() {
             steps.push(Step::Stop);
             if manager.has_register_step() {
@@ -337,11 +350,10 @@ impl Plan {
         self.script_with(None)
     }
 
-    /// Returns the script, with `definition` writing the service definition.
+    /// Returns the script, with the command of the words `definition` writing the definition.
     ///
-    /// `definition` is a command line printing the definition. The script then
-    /// runs it, and holds no copy of the definition.
-    pub(crate) fn script_with(&self, definition: Option<&str>) -> String {
+    /// The script then holds no copy of the definition.
+    pub(crate) fn script_with(&self, definition: Option<&[String]>) -> String {
         let shell = Shell::new(self.scope);
         let target = self.target();
         let mut lines = vec![
@@ -518,9 +530,10 @@ fn service_binary(target: &Target<'_>) -> Result<(PathBuf, Option<PathBuf>), Err
         files::check_root_only(dir)?;
     }
     // The plan copies over an installed binary a user other than root can change.
-    let is_installed =
-        binary::is_same(&current, installed) && (!is_system || is_protected(&current, installed));
-    Ok((installed.clone(), (!is_installed).then_some(current)))
+    let is_same = binary::is_same(&current, installed);
+    let is_installed = is_same && (!is_system || is_protected(&current, installed));
+    let from = if is_same { installed.clone() } else { current };
+    Ok((installed.clone(), (!is_installed).then_some(from)))
 }
 
 /// Returns the link a Nix profile has to `binary`, if `binary` is in the Nix store.
@@ -571,7 +584,13 @@ fn path_note(target: &Target<'_>) -> Option<String> {
 }
 
 /// Adds the steps to write the definition, register the service and start it.
-fn push_service_steps(steps: &mut Vec<Step>, target: &Target<'_>) -> Result<(), Error> {
+///
+/// With `has_stop`, the service stops right before the start.
+fn push_service_steps(
+    steps: &mut Vec<Step>,
+    target: &Target<'_>,
+    has_stop: bool,
+) -> Result<(), Error> {
     let manager = target.manager;
     if let (Some(path), Some(contents)) = (&target.paths.definition, manager.definition(target)?) {
         let path = path.clone();
@@ -582,6 +601,9 @@ fn push_service_steps(steps: &mut Vec<Step>, target: &Target<'_>) -> Result<(), 
     }
     if manager.has_firewall_rules(target) {
         steps.push(Step::AddFirewallRules);
+    }
+    if has_stop {
+        steps.push(Step::Stop);
     }
     steps.push(Step::Start);
     Ok(())
@@ -601,6 +623,12 @@ fn step_text(step: &Step, target: &Target<'_>) -> String {
     let manager = target.manager;
     match step {
         Step::Stop => manager.step_text(ServiceStep::Stop, target),
+        Step::CopyBinary { from, to } if from == to => {
+            format!(
+                "Make root the owner of {}, so only root can change it",
+                to.display()
+            )
+        }
         Step::CopyBinary { from, to } => format!("Copy {} to {}", from.display(), to.display()),
         Step::CreateDataDir { path } if manager.has_data_dir_permissions(target) => format!(
             "Create the data directory {} and let only administrators change it",
@@ -647,12 +675,12 @@ fn step_text(step: &Step, target: &Target<'_>) -> String {
 
 /// Returns the commands of a step, for the user to run by hand.
 ///
-/// With `definition`, a command line printing the service definition writes it.
+/// With `definition`, the command of these words writes the service definition.
 fn step_commands(
     step: &Step,
     target: &Target<'_>,
     shell: Shell,
-    definition: Option<&str>,
+    definition: Option<&[String]>,
 ) -> Vec<String> {
     let manager = target.manager;
     match step {
@@ -660,8 +688,10 @@ fn step_commands(
         Step::CopyBinary { from, to } => shell.copy_binary(from, to),
         Step::CreateDataDir { path } => manager.create_data_dir_commands(target, path, shell),
         Step::WriteDefinition { path, contents } => match definition {
-            Some(command) => shell.write_output(command, path),
-            None => shell.write_file(path, contents),
+            Some([program, args @ ..]) => {
+                vec![shell.command(&shell.quote(program), args.iter().map(String::as_str))]
+            }
+            _ => shell.write_file(path, contents),
         },
         Step::Register => manager.step_commands(ServiceStep::Register, target, shell),
         Step::AddFirewallRules => {
@@ -673,7 +703,11 @@ fn step_commands(
             manager.step_commands(ServiceStep::RemoveFirewallRules, target, shell)
         }
         Step::RemoveDefinition { path } => manager.remove_definition_commands(target, path, shell),
-        Step::RemoveBinary { path } => shell.remove_binary(path),
+        Step::RemoveBinary { path } => {
+            let mut commands = shell.remove_binary(path);
+            commands.push(shell.remove_file(&target.copy_record_file()));
+            commands
+        }
         Step::RemoveRecord { path } => vec![shell.remove_file(path)],
         Step::RemoveLog { path } => {
             let previous = platform::previous_log(path);
@@ -693,23 +727,40 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
     let manager = target.manager;
     match step {
         Step::Stop => manager.stop(target),
-        // The plan copies the running binary. /proc/self/exe is that binary,
-        // even if another file took its place at `from` since it started.
-        Step::CopyBinary { to, .. } if cfg!(target_os = "linux") => {
-            binary::install(Path::new("/proc/self/exe"), to)
+        Step::CopyBinary { from, to } => {
+            let is_in_place = from == to;
+            // The plan copies the running binary. /proc/self/exe is that binary,
+            // even if another file took its place at `from` since it started.
+            let from = if cfg!(target_os = "linux") {
+                Path::new("/proc/self/exe")
+            } else {
+                from
+            };
+            binary::install(from, to)?;
+            // An uninstall keeps a binary the user put in place.
+            if is_in_place {
+                Ok(())
+            } else {
+                files::write_file(&target.copy_record_file(), &format!("{}\n", to.display()))
+            }
         }
-        Step::CopyBinary { from, to } => binary::install(from, to),
         Step::CreateDataDir { path } => manager.create_data_dir(target, path),
         Step::WriteDefinition { path, contents } => files::write_file(path, contents),
         Step::Register => manager.register(target),
         Step::AddFirewallRules => manager.add_firewall_rules(target),
         // A restart also replaces an old process that the plan could not stop,
         // because the manager did not report it.
-        Step::Start => manager.restart(target),
+        Step::Start => {
+            manager.restart(target)?;
+            target.check_start()
+        }
         Step::Unregister => manager.unregister(target),
         Step::RemoveFirewallRules => manager.remove_firewall_rules(target),
         Step::RemoveDefinition { path } => manager.remove_definition(target, path),
-        Step::RemoveBinary { path } => binary::remove(path),
+        Step::RemoveBinary { path } => {
+            binary::remove(path)?;
+            files::remove_file(&target.copy_record_file())
+        }
         Step::RemoveRecord { path } => files::remove_file(path),
         Step::RemoveLog { path } => {
             files::remove_file(path)?;
@@ -862,7 +913,7 @@ mod tests {
     }
 
     #[test]
-    fn install_over_a_running_service_stops_it_first() {
+    fn install_over_a_running_service_restarts_it_last() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello").version("1.2.0");
         let target = setup_target(&daemon, dir.path(), RunState::Running);
@@ -873,7 +924,6 @@ mod tests {
         assert_eq!(
             plan.steps(),
             [
-                Step::Stop,
                 Step::CopyBinary {
                     from: env::current_exe().unwrap(),
                     to: paths.binary,
@@ -1206,5 +1256,74 @@ mod tests {
         );
 
         assert!(matches!(result, Err(Error::NotInstalled { .. })));
+    }
+
+    #[test]
+    fn uninstall_keeps_a_binary_from_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let target = setup_target(&daemon, dir.path(), RunState::Stopped);
+        let binary = target.paths.binary.clone();
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::write(&binary, "binary").unwrap();
+
+        let plan = Plan::uninstall(target, false).unwrap();
+
+        assert_eq!(plan.steps(), [Step::Stop, Step::Unregister]);
+        assert!(plan.notes()[0].contains("stays, because no install copied it there"));
+    }
+
+    #[test]
+    fn uninstall_removes_a_copied_binary_and_its_copy_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
+        let (binary, record) = (target.paths.binary.clone(), target.copy_record_file());
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::write(&binary, "binary").unwrap();
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(&record, "copied").unwrap();
+
+        let plan = Plan::uninstall(target, false).unwrap();
+        plan.apply_with(|_, _| {}).unwrap();
+
+        assert_eq!(
+            plan.steps(),
+            [Step::RemoveBinary {
+                path: binary.clone()
+            }]
+        );
+        assert!(!binary.exists());
+        assert!(!record.exists());
+    }
+
+    #[test]
+    fn copy_over_a_binary_in_place_writes_no_copy_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
+        let binary = target.paths.binary.clone();
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::write(&binary, "binary").unwrap();
+
+        let step = Step::CopyBinary {
+            from: binary.clone(),
+            to: binary.clone(),
+        };
+        run_step(&step, &target).unwrap();
+
+        assert!(binary.exists());
+        assert!(!target.copy_record_file().exists());
+    }
+
+    #[test]
+    fn start_step_fails_when_the_service_exits_right_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let target = setup_target(&daemon, dir.path(), RunState::Failed);
+
+        let result = run_step(&Step::Start, &target);
+
+        assert!(matches!(result, Err(Error::EarlyExit { .. })));
     }
 }

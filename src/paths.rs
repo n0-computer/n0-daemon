@@ -25,22 +25,6 @@ pub struct Paths {
     pub log_file: Option<PathBuf>,
 }
 
-/// The directories of a daemon in one scope.
-///
-/// On macOS, and for a Windows system service, the data and config directories
-/// are the same. The app creates the config and cache directories when it
-/// writes to them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Dirs {
-    /// The directory for the daemon's data, such as keys and databases.
-    pub data: PathBuf,
-    /// The directory for the daemon's configuration.
-    pub config: PathBuf,
-    /// The directory for files the daemon can create again, with [`Daemon::cache`] set.
-    pub cache: Option<PathBuf>,
-}
-
 impl Paths {
     /// Returns the paths of `daemon` in `scope` on this platform.
     #[cfg(target_os = "linux")]
@@ -88,13 +72,17 @@ impl Paths {
         let plist = format!("{}.plist", daemon.launchd_label());
         let log = format!("{name}.log");
         let paths = match scope {
-            Scope::System => Self {
-                binary: PathBuf::from("/usr/local/bin").join(name),
-                definition: Some(PathBuf::from("/Library/LaunchDaemons").join(plist)),
-                dirs: Dirs::same(PathBuf::from("/Library/Application Support").join(name))
-                    .with_cache(daemon, PathBuf::from("/Library/Caches").join(name)),
-                log_file: Some(PathBuf::from("/Library/Logs").join(log)),
-            },
+            // Users of the admin group can write /Library/Caches and /Library/Logs, and
+            // replace a file root writes there with a link.
+            Scope::System => {
+                let data = PathBuf::from("/Library/Application Support").join(name);
+                Self {
+                    binary: PathBuf::from("/usr/local/bin").join(name),
+                    definition: Some(PathBuf::from("/Library/LaunchDaemons").join(plist)),
+                    dirs: Dirs::same(data.clone()).with_cache(daemon, data.join("Caches")),
+                    log_file: Some(PathBuf::from("/var/log").join(log)),
+                }
+            }
             Scope::User => {
                 let home = home_dir()?;
                 Self {
@@ -146,6 +134,28 @@ impl Paths {
     pub(crate) fn new(_daemon: &Daemon, scope: Scope) -> Result<Self, Error> {
         Err(n0_error::e!(Error::Unsupported { scope }))
     }
+}
+
+/// The directories of a daemon in one scope.
+///
+/// On macOS, and for a Windows system service, the data and config directories
+/// are the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Dirs {
+    /// The directory for the daemon's data, such as keys and databases.
+    ///
+    /// It exists when the service starts.
+    pub data: PathBuf,
+    /// The directory for the daemon's configuration.
+    ///
+    /// It may not exist, and the app needs to create it before writing there.
+    pub config: PathBuf,
+    /// The directory for the daemon's cache, if [`Daemon::cache`] is set.
+    ///
+    /// It may not exist, and the app needs to create it before writing there.
+    /// systemd creates it for a system service.
+    pub cache: Option<PathBuf>,
 }
 
 impl Dirs {

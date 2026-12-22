@@ -44,10 +44,26 @@ RestrictNamespaces=yes
 LockPersonality=yes
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 ";
+/// The architectures a sandboxed unit may make system calls for, in systemd's names.
+///
+/// The binary's own can differ from systemd's, as for a 64-bit binary on 32-bit
+/// Raspberry Pi OS.
+const SYSTEM_CALL_ARCHITECTURES: &str = if cfg!(target_arch = "x86_64") {
+    "native x86-64"
+} else if cfg!(target_arch = "aarch64") {
+    "native arm64"
+} else if cfg!(target_arch = "x86") {
+    "native x86"
+} else if cfg!(target_arch = "arm") {
+    "native arm"
+} else if cfg!(target_arch = "riscv64") {
+    "native riscv64"
+} else {
+    "native"
+};
 
 /// The systemd service manager, of the system or of the user.
 #[derive(Debug)]
@@ -242,7 +258,7 @@ impl ServiceManager for Systemd {
         lines: Option<usize>,
         follow: bool,
     ) -> Result<(), Error> {
-        let mut command = Command::new("journalctl");
+        let mut command = Command::new(program("journalctl"));
         match target.scope {
             Scope::System => command.args(["-u", &unit_name(target)]),
             Scope::User => command.args(["--user-unit", &unit_name(target)]),
@@ -288,11 +304,20 @@ fn unit(daemon: &Daemon, scope: Scope, paths: &Paths) -> String {
             (
                 format!("After=network-online.target\nWants=network-online.target\n{after}"),
                 format!("StateDirectory={}\n{cache}", daemon.name),
-                if daemon.sandbox { SANDBOX } else { "" },
+                if daemon.sandbox {
+                    format!("{SANDBOX}SystemCallArchitectures={SYSTEM_CALL_ARCHITECTURES}\n")
+                } else {
+                    String::new()
+                },
                 "multi-user.target",
             )
         }
-        Scope::User => (String::new(), String::new(), "", "default.target"),
+        Scope::User => (
+            String::new(),
+            String::new(),
+            String::new(),
+            "default.target",
+        ),
     };
     format!(
         "[Unit]\n\
@@ -354,27 +379,41 @@ fn unit_name(target: &Target<'_>) -> String {
 
 /// Returns a `systemctl` command for the scope's service manager.
 fn systemctl(scope: Scope) -> Command {
-    // The command searches the path for systemctl, because NixOS keeps it outside /usr/bin.
-    let mut command = Command::new("systemctl");
+    let mut command = Command::new(program("systemctl"));
     if scope == Scope::User {
         command.arg("--user");
     }
     command
 }
 
+/// Returns the path of the systemd program `name`, or else `name` for a search of the path.
+///
+/// Root under sudo may keep a search path its user can change. NixOS keeps the
+/// programs outside /usr/bin.
+fn program(name: &str) -> PathBuf {
+    ["/usr/bin", "/bin", "/run/current-system/sw/bin"]
+        .into_iter()
+        .map(|dir| Path::new(dir).join(name))
+        .find(|path| path.exists())
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
 /// Returns the unit of the target's name in a package's directory, if one is there.
+///
+/// systemd looks in the directories after the install's own, as its search path orders them.
 fn package_unit(target: &Target<'_>) -> Option<PathBuf> {
-    let dirs: &[&str] = match target.scope {
-        Scope::System => &[
-            "/usr/local/lib/systemd/system",
-            "/usr/lib/systemd/system",
-            "/lib/systemd/system",
-        ],
-        Scope::User => &["/usr/local/lib/systemd/user", "/usr/lib/systemd/user"],
-    };
+    let own_dir = target.paths.definition.as_deref()?.parent()?;
+    let mut command = Command::new(program("systemd-analyze"));
+    if target.scope == Scope::User {
+        command.arg("--user");
+    }
+    let dirs = platform::run(command.arg("unit-paths")).ok()?;
     let unit = unit_name(target);
-    dirs.iter()
-        .map(|dir| Path::new(dir).join(&unit))
+    dirs.lines()
+        .map(Path::new)
+        .skip_while(|dir| *dir != own_dir)
+        .skip(1)
+        .map(|dir| dir.join(&unit))
         .find(|path| path.exists())
 }
 
@@ -452,6 +491,15 @@ fn parse_show(stdout: &str) -> Observation {
         binary: property("ExecStart")
             .and_then(|exec| exec.strip_prefix("{ path=")?.split(" ;").next())
             .map(PathBuf::from),
+        // The words of argv[] lose their quotes, but still tell a change.
+        args: property("ExecStart")
+            .and_then(|exec| exec.split_once("argv[]=")?.1.split(" ;").next())
+            .map(|argv| {
+                argv.split_whitespace()
+                    .skip(1)
+                    .map(str::to_string)
+                    .collect()
+            }),
         definition: property("FragmentPath").map(PathBuf::from),
     }
 }
@@ -527,6 +575,11 @@ mod tests {
 
         assert!(system.contains("ProtectSystem=strict\n"), "{system}");
         assert!(system.contains("StateDirectory=pigeons\n"), "{system}");
+        assert!(
+            system.contains("SystemCallArchitectures=native x86-64\n")
+                || !cfg!(target_arch = "x86_64"),
+            "{system}"
+        );
         assert!(!user.contains("ProtectSystem"), "{user}");
     }
 
@@ -694,6 +747,7 @@ mod tests {
                 pid: Some(1234),
                 since: Some("Fri 2026-12-18 10:00:00 CET".into()),
                 binary: Some(PathBuf::from("/usr/bin/x")),
+                args: Some(vec!["run".into()]),
                 definition: Some(PathBuf::from("/usr/lib/systemd/system/x.service")),
             }
         );
