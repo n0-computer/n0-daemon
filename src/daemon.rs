@@ -59,9 +59,10 @@ impl Scope {
 
 /// A program that installs itself as a service, and runs as one.
 ///
-/// A system service runs as root on Linux and macOS, and as the account
-/// `NT SERVICE\<name>` on Windows. The install and control methods block, so
-/// async code runs them in `spawn_blocking`.
+/// Its name is also used for the installed binary, the service, the data
+/// directory and the log file. A system service runs as root on Linux and
+/// macOS, and as the account `NT SERVICE\<name>` on Windows. The install and
+/// control methods block, so async code runs them in `spawn_blocking`.
 #[derive(Debug, Clone)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -166,6 +167,9 @@ impl Daemon {
     }
 
     /// Sets an environment variable for the service.
+    ///
+    /// Windows starts a user daemon at sign-in without the variable, and
+    /// [`Daemon::serve`] then starts the daemon again with the variable set.
     #[must_use]
     pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.push((key.into(), value.into()));
@@ -200,8 +204,9 @@ impl Daemon {
     /// Runs the Linux system service in a systemd sandbox.
     ///
     /// The service can then write only its data and cache directories, and sees
-    /// no home directories. A daemon reading files such as SSH keys must not use
-    /// it.
+    /// no home directories. A daemon reading files such as SSH keys must not
+    /// use it. The service still runs as root unless [`Daemon::dynamic_user`]
+    /// is set, with no capability but to bind low ports.
     #[must_use]
     pub fn sandbox(mut self, enabled: bool) -> Self {
         self.sandbox = enabled;
@@ -228,6 +233,8 @@ impl Daemon {
     }
 
     /// Lets the service record its version and arguments when it starts, for `status` to show.
+    ///
+    /// [`Daemon::serve`] writes the record.
     #[must_use]
     pub fn start_record(mut self, enabled: bool) -> Self {
         self.start_record = enabled;
@@ -257,8 +264,8 @@ impl Daemon {
 
     /// Treats a service as n0-daemon's if its definition contains `marker`.
     ///
-    /// `install` then replaces such a service, for example an older release's, and
-    /// `uninstall` removes it.
+    /// `install` then replaces such a service, for example an older release's,
+    /// and `uninstall` removes it.
     #[must_use]
     pub fn legacy_marker(mut self, marker: impl Into<String>) -> Self {
         self.legacy_marker = Some(marker.into());
@@ -312,7 +319,8 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// If the daemon fails [`Daemon::validate`] or a user directory is unknown.
+    /// If the daemon fails [`Daemon::validate`], a user directory is unknown,
+    /// or a path holds a control character.
     pub fn paths(&self, scope: Scope) -> Result<Paths, Error> {
         self.validate()?;
         let paths = Paths::new(self, scope)?;
@@ -329,7 +337,10 @@ impl Daemon {
 
     /// Returns the plan to install this binary as a service in `scope`, or to update it.
     ///
-    /// This needs no rights, and the plan changes nothing until [`Plan::apply`].
+    /// The service runs a copy in [`Paths::binary`] unless it runs
+    /// [in place](Daemon::in_place), and an install over an existing one
+    /// replaces the binary and definition and restarts the service. This needs
+    /// no rights, and the plan changes nothing until [`Plan::apply`].
     ///
     /// # Errors
     ///
@@ -357,7 +368,8 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// If `binary` is not an absolute path.
+    /// If the daemon fails [`Daemon::validate`], or `binary` is not an absolute
+    /// path or holds a control character.
     pub fn definition(&self, scope: Scope, binary: &Path) -> Result<Option<String>, Error> {
         files::check_path(binary)?;
         if !binary.is_absolute() {
@@ -393,7 +405,8 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::EarlyExit`] if the service stops right after it starts.
+    /// Returns [`Error::NotInstalled`], [`Error::NotPrivileged`], or
+    /// [`Error::EarlyExit`] if the service stops right after it starts.
     pub fn start(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
         target.manager.start(&target)?;
@@ -404,7 +417,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotPrivileged`] without the rights for `scope`.
+    /// Returns [`Error::NotInstalled`] or [`Error::NotPrivileged`].
     pub fn stop(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
         target.manager.stop(&target)
@@ -414,7 +427,8 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::EarlyExit`] if the service stops right after it starts.
+    /// Returns [`Error::NotInstalled`], [`Error::NotPrivileged`], or
+    /// [`Error::EarlyExit`] if the service stops right after it starts.
     pub fn restart(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
         target.manager.restart(&target)?;
@@ -478,10 +492,11 @@ impl Daemon {
 
     /// Runs `main` as the daemon, and returns its result.
     ///
-    /// It needs a tokio runtime with IO and time. The shutdown token of the
-    /// [`DaemonCtx`] is cancelled when the service stops, or on SIGTERM or
-    /// Ctrl-C. A Windows user daemon started at sign-in starts itself again
-    /// without a window, and this process exits.
+    /// The service's command runs this in a tokio runtime with IO and time. The
+    /// shutdown token of the [`DaemonCtx`] is cancelled when the service stops,
+    /// or on SIGTERM or Ctrl-C. A Windows service writes its standard output and
+    /// error to the log file. A Windows user daemon started at sign-in starts
+    /// itself again without a window, and this process exits.
     ///
     /// # Errors
     ///

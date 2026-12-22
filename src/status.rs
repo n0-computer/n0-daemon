@@ -47,6 +47,8 @@ pub struct Status {
     /// The version the service last started with, if it keeps a start record.
     pub version: Option<String>,
     /// The arguments the service last started with, if it keeps a start record.
+    ///
+    /// An update can keep the options the user did not pass again.
     pub args: Option<Vec<String>>,
     /// Where the daemon's files are, as the service manager reports them, or `None` if unknown.
     pub paths: Option<Paths>,

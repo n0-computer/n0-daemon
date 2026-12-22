@@ -225,7 +225,9 @@ impl<A: clap::Args> DaemonCommand<A> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Cancelled`] if the user declines the plan.
+    /// Returns [`Error::NotPrivileged`], with the command to run again, if the
+    /// process cannot get the rights, and [`Error::Cancelled`] if the user
+    /// declines the plan.
     pub fn run_with(self, daemon: &Daemon, hooks: &impl Hooks) -> Result<Outcome, Error> {
         match self {
             DaemonCommand::Install {
