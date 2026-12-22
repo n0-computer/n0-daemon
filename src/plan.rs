@@ -132,6 +132,7 @@ pub struct Plan {
     manager: &'static dyn ServiceManager,
     steps: Vec<Step>,
     notes: Vec<String>,
+    is_manual_install: bool,
 }
 
 impl Plan {
@@ -207,7 +208,9 @@ impl Plan {
         // With the fallback, the user still runs their own binary from the PATH.
         notes.extend(moved.or_else(|| path_note(&target)));
         let action = install_action(state, &target);
-        Ok(Self::new(target, action, steps, notes))
+        let mut plan = Self::new(target, action, steps, notes);
+        plan.is_manual_install = true;
+        Ok(plan)
     }
 
     /// Returns the plan removing the target's daemon.
@@ -298,7 +301,14 @@ impl Plan {
             manager: target.manager,
             steps,
             notes,
+            is_manual_install: false,
         }
+    }
+
+    /// Adds `notes` after the plan's own notes.
+    #[cfg(feature = "clap")]
+    pub(crate) fn add_notes(&mut self, notes: Vec<String>) {
+        self.notes.extend(notes);
     }
 
     /// Returns the steps in the order they run.
@@ -339,6 +349,12 @@ impl Plan {
     #[must_use]
     pub fn action(&self) -> Action {
         self.action
+    }
+
+    /// Returns whether [`Daemon::manual_install_plan`] made the plan.
+    #[must_use]
+    pub fn is_manual_install(&self) -> bool {
+        self.is_manual_install
     }
 
     /// Returns the service definition the plan writes, such as a systemd unit.
@@ -1055,6 +1071,7 @@ mod tests {
             Some(Step::CopyBinary { .. })
         ));
         assert!(!plan.steps().contains(&Step::Stop));
+        assert!(!plan.is_manual_install());
     }
 
     #[test]
@@ -1086,6 +1103,7 @@ mod tests {
         assert_eq!(plan.paths().binary, binary);
         assert_eq!(plan.definition(), Some("definition"));
         assert_eq!(plan.action(), Action::Install);
+        assert!(plan.is_manual_install());
     }
 
     #[test]

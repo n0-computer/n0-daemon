@@ -241,7 +241,8 @@ impl<A: clap::Args> DaemonCommand<A> {
             } => {
                 let daemon = &apply_install_flags(daemon, inplace, override_foreign);
                 let scope = flags.resolve(daemon)?;
-                let plan = daemon.manual_install_plan(scope)?;
+                let mut plan = daemon.manual_install_plan(scope)?;
+                plan.add_notes(hooks.plan_notes(&plan));
                 let args = std::env::args_os().skip(1);
                 let paths = plan.paths();
                 let definition = (paths.definition.as_deref())
@@ -258,7 +259,8 @@ impl<A: clap::Args> DaemonCommand<A> {
                 ..
             } => {
                 let daemon = &apply_install_flags(daemon, inplace, override_foreign);
-                let plan = daemon.install_plan(flags.resolve(daemon)?)?;
+                let mut plan = daemon.install_plan(flags.resolve(daemon)?)?;
+                plan.add_notes(hooks.plan_notes(&plan));
                 run_plan(daemon, &plan, flags, yes, elevated, hooks)
             }
             DaemonCommand::Uninstall {
@@ -269,11 +271,12 @@ impl<A: clap::Args> DaemonCommand<A> {
                 elevated,
             } => {
                 let scope = flags.resolve(daemon)?;
-                let plan = if purge {
+                let mut plan = if purge {
                     daemon.purge_plan(scope)?
                 } else {
                     daemon.uninstall_plan(scope)?
                 };
+                plan.add_notes(hooks.plan_notes(&plan));
                 if manual {
                     print!("{}", plan.script());
                     return Ok(Outcome::SUCCESS);
@@ -385,6 +388,13 @@ impl ScopeArgs {
 pub trait Hooks {
     /// Returns extra `(label, value)` lines for the status of an installed daemon.
     fn status_lines(&self, _status: &Status) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    /// Returns extra notes for a plan, shown after the plan's own notes.
+    ///
+    /// The script of `install --manual` shows them too.
+    fn plan_notes(&self, _plan: &Plan) -> Vec<String> {
         Vec::new()
     }
 
