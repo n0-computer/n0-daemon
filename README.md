@@ -89,10 +89,10 @@ async fn run(ctx: DaemonCtx) -> Result<()> {
 ```
 
 `serve` passes `run` a `DaemonCtx`. Its shutdown token is cancelled when the
-service manager stops the service, or on SIGTERM or Ctrl-C. The same command
-thus also runs in the foreground. In the service, `ctx.dirs()` gives the data,
-config and cache directories. Elsewhere, such as in the CLI, `daemon.dirs(scope)`
-gives them.
+service manager stops the service, or on SIGTERM or Ctrl-C. So the same command
+also runs in the foreground. In the service, `ctx.dirs()` gives the data, config
+and cache directories. Elsewhere, such as in the CLI, `daemon.dirs(scope)` gives
+them.
 
 See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 
@@ -113,8 +113,8 @@ With `--manual`, they print the commands instead, and change nothing.
 
 Each command takes `--system` or `--user`. Without either, it uses the scope the
 daemon is installed in, or else the default scope. Root on Linux and macOS
-defaults to the system scope. A command that lacks the rights for a system
-service runs again through sudo, or after a UAC prompt on Windows.
+defaults to the system scope. A command without the rights for a system service
+runs itself again with sudo, or after a UAC prompt on Windows.
 
 An app with its own install arguments, such as a port, uses
 `DaemonCommand<MyArgs>`. `DaemonCommand::run_with` takes `Hooks` to add status
@@ -131,7 +131,7 @@ These `Daemon` options change what the service does:
 | `sandbox(true)` | The Linux system service runs in a systemd sandbox. It can write only its data and cache directories, and sees no home directories. |
 | `cache(true)` | The daemon gets a cache directory, in `Dirs::cache`. Every uninstall removes it. |
 | `in_place(true)` | The service runs the binary where it is, as with `--inplace`. |
-| `legacy_marker("--port")` | `install` and `uninstall` take over a service whose definition holds the text, such as one an older release installed with its own code. |
+| `legacy_marker("--port")` | `install` and `uninstall` take over a service if its definition contains the text, such as a service an older release installed with its own code. |
 | `windows_firewall(true)` | The Windows system service gets firewall rules for UDP and outbound HTTPS, as iroh connections and relays need. |
 
 ## Without clap
@@ -160,8 +160,8 @@ These `Daemon` options change what the service does:
 
 An update keeps the binary where the first install copied it. The data
 directory exists when the service starts. The config and cache directories may
-not exist, and the app needs to create them before writing there. Only a daemon
-with `cache(true)` has a cache directory.
+not exist, and the app needs to create them before it writes there. Only a
+daemon with `cache(true)` has a cache directory.
 
 ## Packaging
 
@@ -178,13 +178,14 @@ packages them later. n0-daemon keeps the two apart:
 - A user who installed by hand before the package came runs `uninstall` to hand
   the service over. The data and config directories stay.
 - A binary in the Nix store runs from its profile's link, such as
-  `~/.nix-profile/bin/<name>`, and is not copied. A copy would keep using store
-  libraries garbage collection can remove. A Nix package needs no
-  `N0_DAEMON_PACKAGED`. A system service needs the binary in a profile only root
-  changes, such as `/nix/var/nix/profiles/default`.
+  `~/.nix-profile/bin/<name>`, and is not copied. A copy would still use
+  libraries in the store, and garbage collection can remove them. A Nix package
+  needs no `N0_DAEMON_PACKAGED`. A system service needs the binary in a profile
+  only root can change, such as `/nix/var/nix/profiles/default`.
 - For a newer version than the package's, run the newer binary's `install
-  --override`. On systemd its unit in `/etc` shadows the package's unit. The
-  `uninstall` plan prints the command to start the package's unit again.
+  --override`. On systemd, its unit in `/etc` then takes precedence over the
+  package's unit. The `uninstall` plan prints the command to start the package's
+  unit again.
 
 ## Notes
 
@@ -220,9 +221,9 @@ packages them later. n0-daemon keeps the two apart:
 ### Windows
 
 A user daemon starts at sign-in from the registry's Run key. Windows opens a
-console window for it, and the daemon closes it by starting a hidden copy. On
-Windows 11 24H2 and later, the `detached` [console allocation policy] in the
-app's manifest avoids the window.
+console window for it. The daemon then starts itself again without a window,
+and the first window closes. On Windows 11 24H2 and later, the `detached`
+[console allocation policy] in the app's manifest avoids the window.
 
 [console allocation policy]: https://learn.microsoft.com/en-us/windows/console/console-allocation-policy
 
