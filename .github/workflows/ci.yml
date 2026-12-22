@@ -43,7 +43,7 @@ jobs:
           toolchain: stable
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: nextest@${{ env.NEXTEST_VERSION }}
 
@@ -54,6 +54,14 @@ jobs:
 
       - name: doctests
         run: cargo test --locked --workspace --all-features --doc
+
+  min-crates:
+    name: Min Crates
+    uses: "n0-computer/workflows/.github/workflows/minimal-crates.yaml@v2"
+
+  cargo_deny:
+    name: cargo deny
+    uses: "n0-computer/workflows/.github/workflows/cargo-deny.yaml@v2"
 
   check_fmt:
     timeout-minutes: 30
@@ -67,7 +75,7 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt
-      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-make
       - run: cargo make format-check
@@ -144,6 +152,11 @@ jobs:
         with:
           toolchain: stable
       - run: cargo build --locked --example hello --features clap
+      # The Ubuntu image lets every user change /opt and /usr/local/bin. A
+      # system install needs a directory only root can change.
+      - name: let only root change /opt
+        if: matrix.scope == 'system' && runner.os == 'Linux'
+        run: sudo chmod 755 /opt
       - name: install
         run: $SUDO target/debug/examples/hello daemon install --$SCOPE --yes
       - name: runs after install
@@ -223,6 +236,11 @@ jobs:
         with:
           toolchain: stable
       - run: cargo build --locked --example hello --features clap
+      # The Ubuntu image lets every user change /opt and /usr/local/bin. A
+      # system install needs a directory only root can change.
+      - name: let only root change /opt
+        if: matrix.scope == 'system' && runner.os == 'Linux'
+        run: sudo chmod 755 /opt
       # Windows PowerShell 5 is what users have, and it runs only .ps1 files.
       - name: install by hand
         run: |
