@@ -213,7 +213,7 @@ impl Daemon {
     /// The service can then write only its data and cache directories, and sees
     /// no home directories. A daemon reading files such as SSH keys must not
     /// use it. The service still runs as root unless [`Daemon::dynamic_user`]
-    /// is set, with no capability but to bind low ports.
+    /// is set. Its only capability is to bind ports below 1024.
     #[must_use]
     pub fn sandbox(mut self, enabled: bool) -> Self {
         self.sandbox = enabled;
