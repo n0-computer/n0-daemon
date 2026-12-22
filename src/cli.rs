@@ -722,10 +722,9 @@ fn uninstall_plan(
 
 /// Returns whether `err` from an uninstall plan leaves `--if-installed` nothing to remove.
 ///
-/// That is so if the service is not installed. It is also so if no service
-/// manager runs on this machine and no install left its files. A service
-/// manager that this process cannot reach, as after `su`, may still run the
-/// service.
+/// It does if the service is not installed, or if no service manager runs on
+/// this machine and no install left its files. A service manager this process
+/// cannot reach, as after `su`, may still run the service.
 fn is_nothing_installed(
     err: &Error,
     has_service_manager: bool,

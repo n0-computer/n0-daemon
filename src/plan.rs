@@ -30,7 +30,8 @@ const PACKAGE_UNINSTALL_HINT: &str = "Remove it with the package manager.";
 /// The hint for an install with other arguments or environment than the package's service.
 const PACKAGE_CHANGE_HINT: &str = "The package's unit has other arguments or environment \
      variables than this install. Pass --override to write a unit to /etc that takes precedence \
-     over it. Or set them in a drop-in with `systemctl edit`, and run install without them.";
+     over it. Or set the arguments and variables in a drop-in with `systemctl edit`, and run \
+     install without them.";
 
 /// The directory Nix keeps its packages in.
 const NIX_STORE: &str = "/nix/store";

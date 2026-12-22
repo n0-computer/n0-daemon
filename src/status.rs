@@ -18,6 +18,8 @@ pub enum RunState {
     #[display("failed")]
     Failed,
     /// The service manager does not know the service.
+    ///
+    /// A package's unit also counts as not installed while it is disabled and stopped.
     #[display("not installed")]
     NotInstalled,
     /// The service manager did not answer, or gave an answer in an unknown form.
@@ -26,7 +28,7 @@ pub enum RunState {
 }
 
 impl RunState {
-    /// Returns whether the service manager knows the service.
+    /// Returns whether the service counts as installed.
     pub(crate) fn is_known_installed(self) -> bool {
         matches!(self, Self::Running | Self::Stopped | Self::Failed)
     }
@@ -38,7 +40,7 @@ impl RunState {
 pub struct Status {
     /// The scope asked about.
     pub scope: Scope,
-    /// What the service manager reports.
+    /// What the service manager reports, with a disabled and stopped package unit as not installed.
     pub state: RunState,
     /// The process id of the running service, where the service manager reports it.
     pub pid: Option<u32>,
@@ -96,7 +98,7 @@ pub(crate) struct Observation {
 impl Observation {
     /// Returns the state for status and installs, where an unused package's unit is not installed.
     ///
-    /// A start or stop still acts on such a unit.
+    /// A start, stop or restart still acts on such a unit.
     pub(crate) fn install_state(&self) -> RunState {
         if self.is_unused_package_unit {
             RunState::NotInstalled

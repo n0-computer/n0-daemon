@@ -492,9 +492,10 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotInstalled`] if the service is not installed,
-    /// [`Error::NotPrivileged`] if this process lacks the rights for `scope`,
-    /// and [`Error::EarlyExit`] if the service stops right after it starts.
+    /// Returns [`Error::NotInstalled`] if the service manager does not know the
+    /// service, [`Error::NotPrivileged`] if this process lacks the rights for
+    /// `scope`, and [`Error::EarlyExit`] if the service stops right after it
+    /// starts.
     pub fn start(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
         target.manager.start(&target)?;
@@ -505,8 +506,9 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotInstalled`] if the service is not installed, and
-    /// [`Error::NotPrivileged`] if this process lacks the rights for `scope`.
+    /// Returns [`Error::NotInstalled`] if the service manager does not know the
+    /// service, and [`Error::NotPrivileged`] if this process lacks the rights
+    /// for `scope`.
     pub fn stop(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
         target.manager.stop(&target)
@@ -516,9 +518,10 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotInstalled`] if the service is not installed,
-    /// [`Error::NotPrivileged`] if this process lacks the rights for `scope`,
-    /// and [`Error::EarlyExit`] if the service stops right after it starts.
+    /// Returns [`Error::NotInstalled`] if the service manager does not know the
+    /// service, [`Error::NotPrivileged`] if this process lacks the rights for
+    /// `scope`, and [`Error::EarlyExit`] if the service stops right after it
+    /// starts.
     pub fn restart(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
         target.manager.restart(&target)?;

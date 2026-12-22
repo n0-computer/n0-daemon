@@ -175,8 +175,8 @@ packages them later. n0-daemon keeps the two apart:
   did not write, such as a package's unit in `/usr/lib/systemd/system`. The
   error points to the package manager.
 - A unit in `/usr/lib/systemd` that n0-daemon wrote, such as the output of
-  `definition --binary`, counts as the app's own. If it is neither enabled nor
-  running, it counts as not installed. `status`, `start`, `stop` and `restart`
+  `definition --binary`, counts as the app's own. While it stays disabled and
+  stopped, it counts as not installed. `status`, `start`, `stop` and `restart`
   work on it.
 - From the package's binary, `install` enables the package's unit and
   `uninstall` disables it, and the file stays. If the install asks for other
