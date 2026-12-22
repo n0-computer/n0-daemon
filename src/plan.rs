@@ -979,10 +979,10 @@ mod tests {
 
         let plan = Plan::install(target).unwrap();
 
+        let quoted = if cfg!(windows) { r#""2 2""# } else { "'2 2'" };
+        let change = format!("change from `run --port {quoted}` to `run`");
         assert!(
-            plan.notes()
-                .iter()
-                .any(|note| note.contains("change from `run --port '2 2'` to `run`")),
+            plan.notes().iter().any(|note| note.contains(&change)),
             "{:?}",
             plan.notes()
         );
@@ -1298,6 +1298,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn copy_over_a_binary_in_place_writes_no_copy_record() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");
