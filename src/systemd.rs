@@ -23,7 +23,7 @@ use crate::{
 const BOOTED_DIR: &str = "/run/systemd/system";
 /// The file present on NixOS, where the system's units are read-only.
 const NIXOS_MARKER: &str = "/etc/NIXOS";
-/// The directories packages install their units into, before `system` or `user`.
+/// The directories packages install units into, with `system` and `user` inside.
 const PACKAGE_UNIT_DIRS: [&str; 2] = ["/usr/lib/systemd", "/lib/systemd"];
 /// Characters an `ExecStart=` word may hold without quotes.
 const PLAIN: &str = "/._:,@+=-";

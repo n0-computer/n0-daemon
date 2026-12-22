@@ -105,7 +105,7 @@ See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 | `start`, `stop`, `restart` | Controls the installed service. `stop --if-installed` succeeds if there is nothing to stop, as `uninstall --if-installed` does. |
 | `status` | Shows each installed scope like `systemctl status`. Exits with 3 when the service does not run, and 4 when it is not installed. |
 | `logs` | Prints the service's log. `-n N` prints the last lines, and `-f` keeps printing new ones. |
-| `definition` | Prints the service definition, such as a systemd unit, or writes it with `-o PATH`. `--binary PATH` makes it for the binary at PATH, such as a package's. |
+| `definition` | Prints the service definition, such as a systemd unit, or writes it with `-o PATH`. With `--binary PATH`, the definition runs the binary at PATH, such as a package's. |
 
 `install` and `uninstall` show their plan and ask first, unless you pass `-y`.
 With `--manual`, they print the commands instead, and change nothing.
@@ -172,16 +172,18 @@ Most apps start with users who install them by hand, and a distribution
 packages them later. n0-daemon keeps the two apart:
 
 - `install` and `uninstall` refuse a service of the app's name that n0-daemon
-  did not write, such as a package's own unit in `/usr/lib/systemd/system`.
-  The error points to the package manager.
-- A unit in `/usr/lib/systemd` that n0-daemon wrote, as `definition --binary`
-  does, counts as the app's own. `status`, `start`, `stop` and `restart` work
-  on it. From the package's binary, `install` enables it and `uninstall`
-  disables it, and the file stays. Another binary gets an error that points to
-  the package manager, and `install --override` puts its own unit in front.
+  did not write, such as a package's unit in `/usr/lib/systemd/system`. The
+  error points to the package manager.
+- A unit in `/usr/lib/systemd` that n0-daemon wrote, such as the output of
+  `definition --binary`, counts as the app's own. `status`, `start`, `stop` and
+  `restart` work on it. From the package's binary, `install` enables it and
+  `uninstall` disables it, and the file stays. From another binary, both fail
+  with an error that points to the package manager. With `install --override`,
+  another binary writes a unit to `/etc`, and that unit takes precedence over
+  the package's.
 - A package builds the app with `N0_DAEMON_PACKAGED=1`. Its `install` then runs
   the packaged binary where it is, so package updates reach the service.
-- A package can ship its own unit of the app's name, such as the output of
+- A package can ship a unit of the app's name, such as the output of
   `definition --system --binary /usr/bin/<name>`.
 - A user who installed by hand before the package came runs `uninstall` to hand
   the service over. The data and config directories stay.

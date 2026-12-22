@@ -365,7 +365,7 @@ impl Plan {
         }
         steps.push(Step::Start);
         let notes = vec![format!(
-            "The service uses {}, which the package installed.",
+            "The service uses {} from the package.",
             path.display()
         )];
         let action = install_action(observation.state, target);
@@ -595,8 +595,7 @@ fn check_own(target: &Target<'_>, hint: &'static str) -> Result<(), Error> {
     }
 }
 
-/// Returns the definition a package installed for the target's daemon, unless an install
-/// of n0-daemon's own is there.
+/// Returns the package's definition for the target's daemon, unless n0-daemon installed its own.
 fn package_definition(target: &Target<'_>) -> Option<PathBuf> {
     let own = target.paths.definition.as_deref();
     if own.is_some_and(Path::exists) {

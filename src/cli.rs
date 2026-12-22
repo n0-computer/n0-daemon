@@ -154,7 +154,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Run this binary where it is, and do not copy it.
         #[arg(long)]
         inplace: bool,
-        /// Run the binary at PATH, such as a package's /usr/bin/NAME, and check nothing here.
+        /// Run the binary at PATH, such as a package's /usr/bin/NAME, without local checks.
         #[arg(long, value_name = "PATH", conflicts_with_all = ["inplace", "override_foreign"])]
         binary: Option<PathBuf>,
         /// Print the definition even if a service of the same name comes from elsewhere.

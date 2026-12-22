@@ -92,7 +92,7 @@ pub enum Error {
         hint: &'static str,
     },
     /// A package installed the daemon's service, and this command would change the package's files.
-    #[error("{name} is installed by a package, from {}. {hint}", path.display())]
+    #[error("{name} is installed as a service from {}, by a package. {hint}", path.display())]
     PackageService {
         /// The daemon's name.
         name: String,
