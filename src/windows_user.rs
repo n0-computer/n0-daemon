@@ -100,13 +100,7 @@ impl ServiceManager for RunKey {
     fn step_commands(&self, step: ServiceStep, target: &Target<'_>, shell: Shell) -> Vec<String> {
         let (daemon, paths) = (target.daemon, &target.paths);
         let run_key = shell.quote(&format!(r"HKCU:\{RUN_KEY}"));
-        let remove = |name: &str| {
-            format!(
-                "Remove-ItemProperty -Path {run_key} -Name {} -ErrorAction SilentlyContinue",
-                shell.quote(name)
-            )
-        };
-        let display_name = daemon.display_name_or_name();
+        let display_name = shell.quote(daemon.display_name_or_name());
         match step {
             ServiceStep::Stop if is_running(daemon, paths) => {
                 let stop_file = shell.quote(&stop_path(daemon, paths).to_string_lossy());
@@ -127,17 +121,16 @@ impl ServiceManager for RunKey {
                 ]
             }
             // A new profile may not have the Run key yet.
-            ServiceStep::Register => std::iter::once(format!(
-                "if (-not (Test-Path -Path {run_key})) \
-                 {{ New-Item -Path {run_key} -Force | Out-Null }}"
-            ))
-            .chain([format!(
-                "Set-ItemProperty -Path {run_key} -Name {} -Value {}",
-                shell.quote(display_name),
-                shell.quote(&target.command_text())
-            )])
-            .chain(run_value_names(daemon).skip(1).map(remove))
-            .collect(),
+            ServiceStep::Register => vec![
+                format!(
+                    "if (-not (Test-Path -Path {run_key})) \
+                     {{ New-Item -Path {run_key} -Force | Out-Null }}"
+                ),
+                format!(
+                    "Set-ItemProperty -Path {run_key} -Name {display_name} -Value {}",
+                    shell.quote(&target.command_text())
+                ),
+            ],
             // The new process gets a console of its own, so it starts itself again
             // without a window and with the daemon's environment, as at sign-in.
             ServiceStep::Start => {
@@ -152,25 +145,23 @@ impl ServiceManager for RunKey {
                     "Start-Process -WindowStyle Hidden -FilePath {binary}{arguments}"
                 )]
             }
-            ServiceStep::Unregister => run_value_names(daemon).map(remove).collect(),
+            ServiceStep::Unregister => vec![format!(
+                "Remove-ItemProperty -Path {run_key} -Name {display_name} \
+                 -ErrorAction SilentlyContinue"
+            )],
             ServiceStep::Stop
             | ServiceStep::AddFirewallRules
             | ServiceStep::RemoveFirewallRules => Vec::new(),
         }
     }
 
-    // An install before the display name used the plain name, so that value goes.
+    // At sign-in the program starts again without a window, in `relaunch_hidden`.
     fn register(&self, target: &Target<'_>) -> Result<(), Error> {
-        let daemon = target.daemon;
-        // At sign-in the program starts again without a window, in `relaunch_hidden`.
-        set_run_value(daemon.display_name_or_name(), &target.command_text())?;
-        run_value_names(daemon)
-            .skip(1)
-            .try_for_each(delete_run_value)
+        set_run_value(target.daemon.display_name_or_name(), &target.command_text())
     }
 
     fn unregister(&self, target: &Target<'_>) -> Result<(), Error> {
-        run_value_names(target.daemon).try_for_each(delete_run_value)
+        delete_run_value(target.daemon.display_name_or_name())
     }
 
     /// Starts the daemon in the background, and waits until it holds its lock.
@@ -461,15 +452,9 @@ fn delete_run_value(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Returns the names the daemon's Run value may have: its display name, then its name.
-fn run_value_names(daemon: &Daemon) -> impl Iterator<Item = &str> {
-    let display_name = daemon.display_name_or_name();
-    std::iter::once(display_name).chain((display_name != daemon.name).then_some(&*daemon.name))
-}
-
 /// Returns the command line the Run key starts for the daemon at sign-in.
 fn registered_command(daemon: &Daemon) -> Option<String> {
-    run_value_names(daemon).find_map(run_value)
+    run_value(daemon.display_name_or_name())
 }
 
 /// Returns the binary the Run key starts for the daemon at sign-in.
@@ -516,7 +501,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn run_value_has_the_display_name_and_replaces_the_plain_name() {
+    fn run_value_has_the_display_name() {
         let daemon = Daemon::new("iroh-share").display_name("Iroh Share");
         let target = Target {
             daemon: &daemon,
@@ -540,14 +525,11 @@ mod tests {
 
         assert!(register[1].starts_with("Set-ItemProperty"), "{register:?}");
         assert!(register[1].contains(" -Name 'Iroh Share' "), "{register:?}");
-        assert!(register[2].contains(" -Name iroh-share "), "{register:?}");
-        assert_eq!(unregister.len(), 2, "{unregister:?}");
+        assert_eq!(unregister.len(), 1, "{unregister:?}");
         assert!(
             unregister[0].contains(" -Name 'Iroh Share' "),
             "{unregister:?}"
         );
-        let plain = Daemon::new("x");
-        assert_eq!(run_value_names(&plain).collect::<Vec<_>>(), ["x"]);
     }
 
     #[test]
