@@ -158,9 +158,9 @@ These `Daemon` options change what the service does:
 | user cache | `$XDG_CACHE_HOME/<name>` or `~/.cache/<name>` | `~/Library/Caches/<name>` | `%LOCALAPPDATA%\<name>\cache` |
 | user log | journal | `~/Library/Logs/<name>.log` | `%LOCALAPPDATA%\<name>\<name>.log` |
 
-The data directory exists when the service starts. The app creates its config
-and cache directories when it writes to them. Only a daemon with `cache(true)`
-has a cache directory.
+The data directory exists when the service starts. The config and cache
+directories may not exist, and the app needs to create them before writing
+there. Only a daemon with `cache(true)` has a cache directory.
 
 ## Packaging
 

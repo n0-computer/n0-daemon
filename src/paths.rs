@@ -139,16 +139,22 @@ impl Paths {
 /// The directories of a daemon in one scope.
 ///
 /// On macOS, and for a Windows system service, the data and config directories
-/// are the same. The app creates the config and cache directories when it
-/// writes to them.
+/// are the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Dirs {
     /// The directory for the daemon's data, such as keys and databases.
+    ///
+    /// It exists when the service starts.
     pub data: PathBuf,
     /// The directory for the daemon's configuration.
+    ///
+    /// It may not exist, and the app needs to create it before writing there.
     pub config: PathBuf,
-    /// The directory for files the daemon can create again, with [`Daemon::cache`] set.
+    /// The directory for the daemon's cache, if [`Daemon::cache`] is set.
+    ///
+    /// It may not exist, and the app needs to create it before writing there.
+    /// systemd creates it for a system service.
     pub cache: Option<PathBuf>,
 }
 

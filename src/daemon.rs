@@ -238,9 +238,9 @@ impl Daemon {
 
     /// Gives the daemon a cache directory, in [`Dirs::cache`].
     ///
-    /// The cache holds files the daemon can create again. systemd creates it
-    /// for the Linux system service, and keeps it writable in the
-    /// [sandbox](Daemon::sandbox). Every uninstall removes it.
+    /// Every uninstall deletes the cache, so keep only files there the daemon can
+    /// rebuild. systemd creates it for the Linux system service, and keeps it
+    /// writable in the [sandbox](Daemon::sandbox).
     #[must_use]
     pub fn cache(mut self, enabled: bool) -> Self {
         self.has_cache = enabled;
