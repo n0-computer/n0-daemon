@@ -175,13 +175,13 @@ packages them later. n0-daemon keeps the two apart:
   did not write, such as a package's unit in `/usr/lib/systemd/system`. The
   error points to the package manager.
 - A unit in `/usr/lib/systemd` that n0-daemon wrote, such as the output of
-  `definition --binary`, counts as the app's own. Until something enables or
-  starts it, it counts as not installed. `status`, `start`, `stop` and
-  `restart` work on it.
+  `definition --binary`, counts as the app's own. If it is neither enabled nor
+  running, it counts as not installed. `status`, `start`, `stop` and `restart`
+  work on it.
 - From the package's binary, `install` enables the package's unit and
   `uninstall` disables it, and the file stays. If the install asks for other
-  arguments or environment variables than the unit has, it fails, because
-  enabling the unit would drop them. From another binary, both commands fail
+  arguments or environment variables than the unit has, it fails, because the
+  unit would run without them. From another binary, both commands fail
   with an error that points to the package manager.
 - With `install --override`, a binary writes a unit to `/etc`, and that unit
   takes precedence over the package's.

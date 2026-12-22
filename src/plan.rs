@@ -27,10 +27,10 @@ const PACKAGE_INSTALL_HINT: &str =
     "Update it with the package manager, or pass --override to replace it with this binary.";
 /// The hint for an uninstall of a package's service from another binary.
 const PACKAGE_UNINSTALL_HINT: &str = "Remove it with the package manager.";
-/// The hint for an install with other arguments than the package's service.
-const PACKAGE_CHANGE_HINT: &str = "Its unit has other arguments or environment variables than this \
-     install. Pass --override to put this install's own unit in front of it, or change the \
-     package's unit with a drop-in, as systemctl edit writes.";
+/// The hint for an install with other arguments or environment than the package's service.
+const PACKAGE_CHANGE_HINT: &str = "The package's unit has other arguments or environment \
+     variables than this install. Pass --override to write a unit to /etc that takes precedence \
+     over it, or change the package's unit with `systemctl edit`.";
 
 /// The directory Nix keeps its packages in.
 const NIX_STORE: &str = "/nix/store";

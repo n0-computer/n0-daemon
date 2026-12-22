@@ -9,7 +9,7 @@ use crate::{
     Error, RunState, Scope, daemon::Target, files, platform, script::Shell, status::Observation,
 };
 
-/// A definition of the daemon's service that a package installed, as n0-daemon wrote it.
+/// A package's definition of the daemon's service, made by n0-daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PackageDefinition {
     /// The package's definition file.
@@ -105,7 +105,7 @@ pub(crate) trait ServiceManager: fmt::Debug {
         None
     }
 
-    /// Returns whether the package's definition runs the daemon's arguments and environment.
+    /// Returns whether the package's definition has the daemon's arguments and environment.
     fn matches_package(&self, _target: &Target<'_>, _package: &PackageDefinition) -> bool {
         true
     }

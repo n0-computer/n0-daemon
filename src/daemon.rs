@@ -446,10 +446,11 @@ impl Daemon {
     /// Returns the service definition of `scope` for a binary at `binary`, such as a package's.
     ///
     /// The binary need not exist yet, and an installed service does not change
-    /// the definition. It still holds this machine's paths, such as the home
-    /// directory in the log path of a macOS user service. A sandboxed systemd
-    /// unit allows the system calls of this binary's architecture. It is `None`
-    /// if the scope has no definition file, as on Windows.
+    /// the definition. The definition still holds this machine's paths, such as
+    /// the home directory in the log path of a macOS user service. A sandboxed
+    /// systemd unit allows the system calls of the running binary's
+    /// architecture. The result is `None` if the scope has no definition file,
+    /// as on Windows.
     ///
     /// # Errors
     ///

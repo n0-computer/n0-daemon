@@ -899,7 +899,7 @@ fn status_text(
 
 /// Prints that the daemon is not installed in `scope`, and returns success.
 ///
-/// In the output of a manual command, the line is a comment of the script.
+/// For a manual command, it prints the line as a comment of the script.
 fn nothing_to_do(daemon: &Daemon, scope: Scope, is_manual: bool) -> Outcome {
     let comment = if is_manual { "# " } else { "" };
     say(format_args!(

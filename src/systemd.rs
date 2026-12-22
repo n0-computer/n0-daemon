@@ -574,7 +574,8 @@ fn parse_show(stdout: &str) -> Observation {
     };
     // A unit waiting to restart after a crash is `activating`, in the `auto-restart` substate.
     let restarting = property("SubState").is_some_and(|sub| sub.starts_with("auto-restart"));
-    // systemd always loads a package's unit. Until an install enables it, it is not installed.
+    // systemd always loads a package's unit. While the unit is disabled and stopped, it
+    // counts as not installed.
     let is_package_unit = property("FragmentPath").is_some_and(|path| {
         PACKAGE_UNIT_DIRS
             .iter()

@@ -91,7 +91,7 @@ pub enum Error {
         /// What the user can do about it.
         hint: &'static str,
     },
-    /// A package installed the daemon's service, and this binary cannot change it that way.
+    /// A package installed the daemon's service, and the command cannot change it as asked.
     #[error("{name} is installed as a service from {}, by a package. {hint}", path.display())]
     PackageService {
         /// The daemon's name.
