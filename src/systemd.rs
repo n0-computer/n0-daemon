@@ -13,7 +13,7 @@ use crate::{
     Daemon, Error, Paths, RunState, Scope,
     daemon::{SCOPE_ENV, Target, words_text},
     files,
-    manager::{self, ServiceManager, ServiceStep},
+    manager::{self, PackageDefinition, ServiceManager, ServiceStep},
     platform,
     script::Shell,
     status::Observation,
@@ -128,8 +128,21 @@ impl ServiceManager for Systemd {
         false
     }
 
-    fn package_definition(&self, target: &Target<'_>) -> Option<PathBuf> {
+    fn package_definition(&self, target: &Target<'_>) -> Option<PackageDefinition> {
         own_package_unit(PACKAGE_UNIT_DIRS.map(Path::new), target)
+    }
+
+    // Only what the service runs counts. A package's unit may differ in the
+    // sandbox's architecture or a Documentation= line.
+    fn matches_package(&self, target: &Target<'_>, package: &PackageDefinition) -> bool {
+        let Ok(contents) = std::fs::read_to_string(&package.path) else {
+            return false;
+        };
+        let mut paths = target.paths.clone();
+        if let Some(binary) = &package.binary {
+            paths.binary.clone_from(binary);
+        }
+        service_lines(&unit(target.daemon, target.scope, &paths)) == service_lines(&contents)
     }
 
     // systemd loads a unit from the first directory holding it, such as a package's in /usr/lib.
@@ -141,16 +154,13 @@ impl ServiceManager for Systemd {
             &unit_name(target),
         ];
         let loaded = platform::run(systemctl(target.scope).args(show)).ok();
+        let package = self.package_definition(target).map(|package| package.path);
+        let own = target.paths.definition.as_deref();
         match loaded.as_deref().map(str::trim) {
-            Some(path)
-                if !path.is_empty()
-                    && target.paths.definition.as_deref() != Some(Path::new(path))
-                    && self.package_definition(target).as_deref() != Some(Path::new(path)) =>
-            {
-                Some(path.to_string())
-            }
-            _ => manager::unmarked_definition(target),
+            Some(fragment) => foreign_fragment(fragment, own, package.as_deref()),
+            None => None,
         }
+        .or_else(|| manager::unmarked_definition(target))
     }
 
     fn install_notes(&self, target: &Target<'_>) -> Vec<String> {
@@ -260,7 +270,8 @@ impl ServiceManager for Systemd {
     fn observe(&self, target: &Target<'_>) -> Observation {
         let show = [
             "show",
-            "--property=LoadState,ActiveState,SubState,MainPID,StateChangeTimestamp,FragmentPath,\
+            "--property=LoadState,ActiveState,SubState,UnitFileState,MainPID,StateChangeTimestamp,\
+             FragmentPath,\
              ExecStart",
             &unit_name(target),
         ];
@@ -447,10 +458,12 @@ fn package_unit(target: &Target<'_>) -> Option<PathBuf> {
 }
 
 /// Returns the unit of the target's name in the package directories `dirs`, if n0-daemon wrote it.
+///
+/// Only the first unit counts, because systemd loads that one.
 fn own_package_unit<'a>(
     dirs: impl IntoIterator<Item = &'a Path>,
     target: &Target<'_>,
-) -> Option<PathBuf> {
+) -> Option<PackageDefinition> {
     let kind = match target.scope {
         Scope::System => "system",
         Scope::User => "user",
@@ -460,7 +473,51 @@ fn own_package_unit<'a>(
         .map(|dir| dir.join(kind).join(unit_name(target)))
         .find(|path| path.exists())?;
     let contents = std::fs::read_to_string(&path).ok()?;
-    target.daemon.is_own_definition(&contents).then_some(path)
+    let binary = exec_program(&contents);
+    target
+        .daemon
+        .is_own_definition(&contents)
+        .then_some(PackageDefinition { path, binary })
+}
+
+/// Returns the unit file systemd loads, if it is neither the daemon's own nor the package's.
+fn foreign_fragment(fragment: &str, own: Option<&Path>, package: Option<&Path>) -> Option<String> {
+    let path = Path::new(fragment);
+    let is_known = own == Some(path) || package == Some(path);
+    (!fragment.is_empty() && !is_known).then(|| fragment.to_string())
+}
+
+/// Returns the program of the first `ExecStart=` line of `unit`, without its quotes.
+fn exec_program(unit: &str) -> Option<PathBuf> {
+    let exec = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart="))?;
+    let program = match exec.strip_prefix('"') {
+        Some(quoted) => {
+            let mut program = String::new();
+            let mut chars = quoted.chars();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => break,
+                    '\\' => program.extend(chars.next()),
+                    c => program.push(c),
+                }
+            }
+            program.replace("%%", "%")
+        }
+        None => exec.split_whitespace().next()?.to_string(),
+    };
+    Some(PathBuf::from(program))
+}
+
+/// Returns the lines of `unit` that decide what the service runs, sorted.
+fn service_lines(unit: &str) -> Vec<&str> {
+    let mut lines = unit
+        .lines()
+        .filter(|line| line.starts_with("ExecStart=") || line.starts_with("Environment="))
+        .collect::<Vec<_>>();
+    lines.sort_unstable();
+    lines
 }
 
 /// Returns a `systemctl` command line with `args`, for the user to run.
@@ -517,11 +574,19 @@ fn parse_show(stdout: &str) -> Observation {
     };
     // A unit waiting to restart after a crash is `activating`, in the `auto-restart` substate.
     let restarting = property("SubState").is_some_and(|sub| sub.starts_with("auto-restart"));
+    // systemd always loads a package's unit. Until an install enables it, it is not installed.
+    let is_package_unit = property("FragmentPath").is_some_and(|path| {
+        PACKAGE_UNIT_DIRS
+            .iter()
+            .any(|dir| Path::new(path).starts_with(dir))
+    });
+    let is_disabled = property("UnitFileState") == Some("disabled");
     let state = match (property("LoadState"), property("ActiveState")) {
         (_, Some("activating")) if restarting => RunState::Failed,
         (_, Some("active" | "reloading" | "activating" | "deactivating")) => RunState::Running,
         (Some("not-found"), _) => RunState::NotInstalled,
         (Some(_), Some("failed")) => RunState::Failed,
+        (Some(_), Some("inactive")) if is_package_unit && is_disabled => RunState::NotInstalled,
         (Some(_), Some(_)) => RunState::Stopped,
         _ => RunState::Unknown,
     };
@@ -729,21 +794,89 @@ mod tests {
     }
 
     #[test]
-    fn own_package_unit_is_a_unit_of_the_name_with_the_scope_variable() {
+    fn own_package_unit_is_the_first_unit_of_the_name_if_it_has_the_scope_variable() {
         let dir = tempfile::tempdir().unwrap();
-        let (usr, lib) = (dir.path().join("usr"), dir.path().join("lib"));
+        let (usr_lib, lib) = (dir.path().join("usr"), dir.path().join("lib"));
         let daemon = Daemon::new("hello");
-        let target = setup_target(&daemon, Scope::System);
-        std::fs::create_dir_all(usr.join("system")).unwrap();
-        std::fs::create_dir_all(lib.join("system")).unwrap();
-        std::fs::write(usr.join("system/hello.service"), "ExecStart=/usr/bin/hello").unwrap();
-        std::fs::write(lib.join("system/hello.service"), SCOPE_ENV).unwrap();
+        let system = setup_target(&daemon, Scope::System);
+        let user = setup_target(&daemon, Scope::User);
+        for kind in ["system", "user"] {
+            std::fs::create_dir_all(usr_lib.join(kind)).unwrap();
+            std::fs::create_dir_all(lib.join(kind)).unwrap();
+        }
+        std::fs::write(
+            usr_lib.join("system/hello.service"),
+            "ExecStart=/usr/bin/hello",
+        )
+        .unwrap();
+        let own = format!("ExecStart=/usr/bin/hello run\nEnvironment=\"{SCOPE_ENV}=user\"\n");
+        std::fs::write(lib.join("system/hello.service"), &own).unwrap();
+        std::fs::write(lib.join("user/hello.service"), &own).unwrap();
 
-        let foreign = own_package_unit([usr.as_path()], &target);
-        let own = own_package_unit([lib.as_path()], &target);
+        let hidden = own_package_unit([usr_lib.as_path(), lib.as_path()], &system);
+        let found = own_package_unit([usr_lib.as_path(), lib.as_path()], &user);
 
-        assert_eq!(foreign, None);
-        assert_eq!(own, Some(lib.join("system/hello.service")));
+        assert_eq!(hidden, None);
+        assert_eq!(
+            found,
+            Some(PackageDefinition {
+                path: lib.join("user/hello.service"),
+                binary: Some(PathBuf::from("/usr/bin/hello")),
+            })
+        );
+    }
+
+    #[test]
+    fn exec_program_reads_a_quoted_path() {
+        let quoted = exec_program("ExecStart=\"/opt/my app/100%% x\" run\n");
+        let plain = exec_program("[Service]\nExecStart=/usr/bin/x run\n");
+
+        assert_eq!(quoted, Some(PathBuf::from("/opt/my app/100% x")));
+        assert_eq!(plain, Some(PathBuf::from("/usr/bin/x")));
+        assert_eq!(exec_program("[Service]\n"), None);
+    }
+
+    #[test]
+    fn foreign_fragment_skips_the_own_and_the_package_unit() {
+        let own = Path::new("/etc/systemd/system/x.service");
+        let package = Path::new("/usr/lib/systemd/system/x.service");
+
+        let foreign = |fragment| foreign_fragment(fragment, Some(own), Some(package));
+
+        assert_eq!(foreign("/etc/systemd/system/x.service"), None);
+        assert_eq!(foreign("/usr/lib/systemd/system/x.service"), None);
+        assert_eq!(foreign(""), None);
+        assert_eq!(
+            foreign("/usr/local/lib/systemd/system/x.service").as_deref(),
+            Some("/usr/local/lib/systemd/system/x.service")
+        );
+    }
+
+    #[test]
+    fn matches_package_compares_the_command_and_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello").arg("run");
+        let other = Daemon::new("hello").arg("run").arg("--port=2222");
+        let path = dir.path().join("hello.service");
+        let binary = PathBuf::from("/usr/bin/hello");
+        let mut paths = paths();
+        paths.binary.clone_from(&binary);
+        let unit = unit(&daemon, Scope::System, &paths).replacen(
+            "[Unit]\n",
+            "[Unit]\nDocumentation=https://x\n",
+            1,
+        );
+        std::fs::write(&path, unit).unwrap();
+        let package = PackageDefinition {
+            path,
+            binary: Some(binary),
+        };
+
+        let same = Systemd.matches_package(&setup_target(&daemon, Scope::System), &package);
+        let changed = Systemd.matches_package(&setup_target(&other, Scope::System), &package);
+
+        assert!(same);
+        assert!(!changed);
     }
 
     #[test]
@@ -863,6 +996,18 @@ mod tests {
             RunState::Failed
         );
         assert_eq!(state("not-found", "inactive").state, RunState::NotInstalled);
+        let package = |unit_state| {
+            parse_show(&format!(
+                "LoadState=loaded\nActiveState=inactive\nUnitFileState={unit_state}\n\
+                 FragmentPath=/usr/lib/systemd/user/x.service\n"
+            ))
+            .state
+        };
+        assert_eq!(package("disabled"), RunState::NotInstalled);
+        assert_eq!(package("enabled"), RunState::Stopped);
+        let own = "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n\
+                   FragmentPath=/etc/systemd/system/x.service\n";
+        assert_eq!(parse_show(own).state, RunState::Stopped);
         assert_eq!(parse_show("").state, RunState::Unknown);
     }
 }

@@ -9,6 +9,15 @@ use crate::{
     Error, RunState, Scope, daemon::Target, files, platform, script::Shell, status::Observation,
 };
 
+/// A definition of the daemon's service that a package installed, as n0-daemon wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PackageDefinition {
+    /// The package's definition file.
+    pub(crate) path: PathBuf,
+    /// The binary the definition runs, if the file names one.
+    pub(crate) binary: Option<PathBuf>,
+}
+
 /// A step that only the service manager can run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServiceStep {
@@ -92,8 +101,13 @@ pub(crate) trait ServiceManager: fmt::Debug {
     /// Returns the definition a package installed for the daemon, if n0-daemon wrote it.
     ///
     /// The package's service then counts as the daemon's, but the package owns its file.
-    fn package_definition(&self, _target: &Target<'_>) -> Option<PathBuf> {
+    fn package_definition(&self, _target: &Target<'_>) -> Option<PackageDefinition> {
         None
+    }
+
+    /// Returns whether the package's definition runs the daemon's arguments and environment.
+    fn matches_package(&self, _target: &Target<'_>, _package: &PackageDefinition) -> bool {
+        true
     }
 
     /// Returns where a service of the daemon's name comes from, if n0-daemon did not write it.

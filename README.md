@@ -175,12 +175,16 @@ packages them later. n0-daemon keeps the two apart:
   did not write, such as a package's unit in `/usr/lib/systemd/system`. The
   error points to the package manager.
 - A unit in `/usr/lib/systemd` that n0-daemon wrote, such as the output of
-  `definition --binary`, counts as the app's own. `status`, `start`, `stop` and
-  `restart` work on it. From the package's binary, `install` enables it and
-  `uninstall` disables it, and the file stays. From another binary, both fail
-  with an error that points to the package manager. With `install --override`,
-  another binary writes a unit to `/etc`, and that unit takes precedence over
-  the package's.
+  `definition --binary`, counts as the app's own. Until something enables or
+  starts it, it counts as not installed. `status`, `start`, `stop` and
+  `restart` work on it.
+- From the package's binary, `install` enables the package's unit and
+  `uninstall` disables it, and the file stays. If the install asks for other
+  arguments or environment variables than the unit has, it fails, because
+  enabling the unit would drop them. From another binary, both commands fail
+  with an error that points to the package manager.
+- With `install --override`, a binary writes a unit to `/etc`, and that unit
+  takes precedence over the package's.
 - A package builds the app with `N0_DAEMON_PACKAGED=1`. Its `install` then runs
   the packaged binary where it is, so package updates reach the service.
 - A package can ship a unit of the app's name, such as the output of
