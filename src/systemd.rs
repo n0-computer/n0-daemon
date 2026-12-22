@@ -23,6 +23,8 @@ use crate::{
 const BOOTED_DIR: &str = "/run/systemd/system";
 /// The file present on NixOS, where the system's units are read-only.
 const NIXOS_MARKER: &str = "/etc/NIXOS";
+/// The directories packages install their units into, before `system` or `user`.
+const PACKAGE_UNIT_DIRS: [&str; 2] = ["/usr/lib/systemd", "/lib/systemd"];
 /// Characters an `ExecStart=` word may hold without quotes.
 const PLAIN: &str = "/._:,@+=-";
 /// The settings of a sandboxed system unit.
@@ -126,6 +128,10 @@ impl ServiceManager for Systemd {
         false
     }
 
+    fn package_definition(&self, target: &Target<'_>) -> Option<PathBuf> {
+        own_package_unit(PACKAGE_UNIT_DIRS.map(Path::new), target)
+    }
+
     // systemd loads a unit from the first directory holding it, such as a package's in /usr/lib.
     fn foreign_origin(&self, target: &Target<'_>) -> Option<String> {
         let show = [
@@ -138,7 +144,8 @@ impl ServiceManager for Systemd {
         match loaded.as_deref().map(str::trim) {
             Some(path)
                 if !path.is_empty()
-                    && target.paths.definition.as_deref() != Some(Path::new(path)) =>
+                    && target.paths.definition.as_deref() != Some(Path::new(path))
+                    && self.package_definition(target).as_deref() != Some(Path::new(path)) =>
             {
                 Some(path.to_string())
             }
@@ -439,6 +446,23 @@ fn package_unit(target: &Target<'_>) -> Option<PathBuf> {
         .find(|path| path.exists())
 }
 
+/// Returns the unit of the target's name in the package directories `dirs`, if n0-daemon wrote it.
+fn own_package_unit<'a>(
+    dirs: impl IntoIterator<Item = &'a Path>,
+    target: &Target<'_>,
+) -> Option<PathBuf> {
+    let kind = match target.scope {
+        Scope::System => "system",
+        Scope::User => "user",
+    };
+    let path = dirs
+        .into_iter()
+        .map(|dir| dir.join(kind).join(unit_name(target)))
+        .find(|path| path.exists())?;
+    let contents = std::fs::read_to_string(&path).ok()?;
+    target.daemon.is_own_definition(&contents).then_some(path)
+}
+
 /// Returns a `systemctl` command line with `args`, for the user to run.
 fn systemctl_command(target: &Target<'_>, shell: Shell, args: &[&str]) -> String {
     let user = (target.scope == Scope::User).then_some("--user");
@@ -702,6 +726,24 @@ mod tests {
             paths: paths(),
             manager: &Systemd,
         }
+    }
+
+    #[test]
+    fn own_package_unit_is_a_unit_of_the_name_with_the_scope_variable() {
+        let dir = tempfile::tempdir().unwrap();
+        let (usr, lib) = (dir.path().join("usr"), dir.path().join("lib"));
+        let daemon = Daemon::new("hello");
+        let target = setup_target(&daemon, Scope::System);
+        std::fs::create_dir_all(usr.join("system")).unwrap();
+        std::fs::create_dir_all(lib.join("system")).unwrap();
+        std::fs::write(usr.join("system/hello.service"), "ExecStart=/usr/bin/hello").unwrap();
+        std::fs::write(lib.join("system/hello.service"), SCOPE_ENV).unwrap();
+
+        let foreign = own_package_unit([usr.as_path()], &target);
+        let own = own_package_unit([lib.as_path()], &target);
+
+        assert_eq!(foreign, None);
+        assert_eq!(own, Some(lib.join("system/hello.service")));
     }
 
     #[test]

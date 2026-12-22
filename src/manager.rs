@@ -89,7 +89,14 @@ pub(crate) trait ServiceManager: fmt::Debug {
         false
     }
 
-    /// Returns where a service of the daemon's name comes from, if n0-daemon did not install it.
+    /// Returns the definition a package installed for the daemon, if n0-daemon wrote it.
+    ///
+    /// The package's service then counts as the daemon's, but the package owns its file.
+    fn package_definition(&self, _target: &Target<'_>) -> Option<PathBuf> {
+        None
+    }
+
+    /// Returns where a service of the daemon's name comes from, if n0-daemon did not write it.
     ///
     /// Such a service is a package's, or written by hand.
     fn foreign_origin(&self, target: &Target<'_>) -> Option<String> {

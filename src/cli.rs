@@ -69,6 +69,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Print the removal commands to run yourself, and change nothing.
         #[arg(long)]
         manual: bool,
+        /// Do nothing and exit with 0 if the service is not installed.
+        #[arg(long)]
+        if_installed: bool,
         /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
         ///
         /// On Windows the flag names the file for the output of the second run.
@@ -93,6 +96,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
+        /// Do nothing and exit with 0 if the service is not installed.
+        #[arg(long)]
+        if_installed: bool,
         /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
         ///
         /// On Windows the flag names the file for the output of the second run.
@@ -243,15 +249,7 @@ impl<A: clap::Args> DaemonCommand<A> {
                 ..
             } => {
                 let daemon = &apply_install_flags(daemon, inplace, override_foreign);
-                let scope = flags.resolve(daemon)?;
-                let mut plan = daemon.manual_install_plan(scope)?;
-                plan.add_notes(hooks.plan_notes(&plan));
-                let args = std::env::args_os().skip(1);
-                let paths = plan.paths();
-                let definition = (paths.definition.as_deref())
-                    .and_then(|output| definition_command(args, scope, &paths.binary, output));
-                print!("{}", plan.script_with(definition.as_deref()));
-                Ok(Outcome::SUCCESS)
+                print_manual_install(daemon, flags.resolve(daemon)?, hooks)
             }
             DaemonCommand::Install {
                 scope: flags,
@@ -271,13 +269,12 @@ impl<A: clap::Args> DaemonCommand<A> {
                 yes,
                 purge,
                 manual,
+                if_installed,
                 elevated,
             } => {
                 let scope = flags.resolve(daemon)?;
-                let mut plan = if purge {
-                    daemon.purge_plan(scope)?
-                } else {
-                    daemon.uninstall_plan(scope)?
+                let Some(mut plan) = uninstall_plan(daemon, scope, purge, if_installed)? else {
+                    return Ok(say_not_installed(daemon, scope));
                 };
                 plan.add_notes(hooks.plan_notes(&plan));
                 if manual {
@@ -288,38 +285,50 @@ impl<A: clap::Args> DaemonCommand<A> {
             }
             DaemonCommand::Definition {
                 scope,
-                binary: Some(binary),
-                output,
-                ..
-            } => {
-                let scope = scope.resolve(daemon)?;
-                let Some(definition) = daemon.definition(scope, &binary)? else {
-                    return Err(e!(Error::NoDefinition { scope }));
-                };
-                write_text(&definition, output.as_deref())
-            }
-            DaemonCommand::Definition {
-                scope,
                 inplace,
                 override_foreign,
+                binary,
                 output,
                 ..
             } => {
                 let daemon = &apply_install_flags(daemon, inplace, override_foreign);
-                write_definition(daemon, scope.resolve(daemon)?, output.as_deref())
+                let scope = scope.resolve(daemon)?;
+                write_definition(daemon, scope, binary.as_deref(), output.as_deref())
             }
             DaemonCommand::Start {
                 scope: flags,
                 elevated,
-            } => control(daemon, flags, elevated.as_ref(), hooks, Daemon::start),
+            } => control(
+                daemon,
+                flags,
+                false,
+                elevated.as_ref(),
+                hooks,
+                Daemon::start,
+            ),
             DaemonCommand::Stop {
                 scope: flags,
+                if_installed,
                 elevated,
-            } => control(daemon, flags, elevated.as_ref(), hooks, Daemon::stop),
+            } => control(
+                daemon,
+                flags,
+                if_installed,
+                elevated.as_ref(),
+                hooks,
+                Daemon::stop,
+            ),
             DaemonCommand::Restart {
                 scope: flags,
                 elevated,
-            } => control(daemon, flags, elevated.as_ref(), hooks, Daemon::restart),
+            } => control(
+                daemon,
+                flags,
+                false,
+                elevated.as_ref(),
+                hooks,
+                Daemon::restart,
+            ),
             DaemonCommand::Status { scope } => Ok(print_statuses(daemon, scope, hooks)),
             DaemonCommand::Logs {
                 scope,
@@ -542,9 +551,12 @@ fn say(text: fmt::Arguments<'_>) {
 }
 
 /// Starts, stops or restarts the service, with sudo or UAC if the process lacks the rights.
+///
+/// With `if_installed`, it succeeds and changes nothing if the service is not installed.
 fn control(
     daemon: &Daemon,
     flags: ScopeArgs,
+    if_installed: bool,
     elevated: Option<&OsString>,
     hooks: &impl Hooks,
     change: fn(&Daemon, Scope) -> Result<(), Error>,
@@ -552,6 +564,9 @@ fn control(
     let is_second_run = elevated.is_some();
     send_output_to_first_run(elevated)?;
     let scope = flags.resolve(daemon)?;
+    if if_installed && daemon.status(scope).state == RunState::NotInstalled {
+        return Ok(say_not_installed(daemon, scope));
+    }
     if scope == Scope::System && !privilege::is_elevated() && !is_second_run {
         daemon.check_reachable(scope)?;
         return rerun_elevated(daemon, flags);
@@ -616,6 +631,22 @@ fn apply_install_flags(daemon: &Daemon, inplace: bool, override_foreign: bool) -
         .override_foreign(daemon.override_foreign || override_foreign)
 }
 
+/// Prints the commands of a manual install, with the notes `hooks` add.
+fn print_manual_install(
+    daemon: &Daemon,
+    scope: Scope,
+    hooks: &impl Hooks,
+) -> Result<Outcome, Error> {
+    let mut plan = daemon.manual_install_plan(scope)?;
+    plan.add_notes(hooks.plan_notes(&plan));
+    let args = std::env::args_os().skip(1);
+    let paths = plan.paths();
+    let definition = (paths.definition.as_deref())
+        .and_then(|output| definition_command(args, scope, &paths.binary, output));
+    print!("{}", plan.script_with(definition.as_deref()));
+    Ok(Outcome::SUCCESS)
+}
+
 /// Returns the command line for `binary` to write its definition to `output`.
 ///
 /// It keeps the arguments before `install` in `args`, such as the app's own
@@ -653,14 +684,40 @@ fn definition_command(
     Some(line)
 }
 
+/// Returns the uninstall or purge plan, or `None` with `if_installed` if nothing is installed.
+fn uninstall_plan(
+    daemon: &Daemon,
+    scope: Scope,
+    purge: bool,
+    if_installed: bool,
+) -> Result<Option<Plan>, Error> {
+    let plan = if purge {
+        daemon.purge_plan(scope)
+    } else {
+        daemon.uninstall_plan(scope)
+    };
+    match plan {
+        Err(Error::NotInstalled { .. }) if if_installed => Ok(None),
+        plan => plan.map(Some),
+    }
+}
+
 /// Writes the service definition of `scope` to `output`, or to standard output without one.
 ///
-/// On standard error, it prints where to copy the binary first.
+/// With `binary`, the definition runs it and needs no checks of this machine.
+/// Without it, it prints on standard error where to copy the binary first.
 fn write_definition(
     daemon: &Daemon,
     scope: Scope,
+    binary: Option<&Path>,
     output: Option<&Path>,
 ) -> Result<Outcome, Error> {
+    if let Some(binary) = binary {
+        return match daemon.definition(scope, binary)? {
+            Some(definition) => write_text(&definition, output),
+            None => Err(e!(Error::NoDefinition { scope })),
+        };
+    }
     let plan = daemon.manual_install_plan(scope)?;
     let Some(definition) = plan.definition() else {
         return Err(e!(Error::NoDefinition { scope }));
@@ -817,6 +874,15 @@ fn status_text(
     }
     lines.push(String::new());
     lines.join("\n")
+}
+
+/// Prints that the daemon is not installed in `scope`, and returns success.
+fn say_not_installed(daemon: &Daemon, scope: Scope) -> Outcome {
+    say(format_args!(
+        "{} is not installed as a {scope} service.\n",
+        daemon.name()
+    ));
+    Outcome::SUCCESS
 }
 
 /// Returns whether to color the output.

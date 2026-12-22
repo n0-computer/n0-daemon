@@ -91,6 +91,16 @@ pub enum Error {
         /// What the user can do about it.
         hint: &'static str,
     },
+    /// A package installed the daemon's service, and this command would change the package's files.
+    #[error("{name} is installed by a package, from {}. {hint}", path.display())]
+    PackageService {
+        /// The daemon's name.
+        name: String,
+        /// The package's definition file.
+        path: PathBuf,
+        /// What the user can do about it.
+        hint: &'static str,
+    },
     /// Nothing is installed in the scope.
     #[error("{name} is not installed as a {scope} service")]
     NotInstalled {
