@@ -1272,27 +1272,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn command_binary_takes_the_quoted_or_first_word() {
-        let quoted = command_binary(r#""C:\Program Files\x\x.exe" run --port 1"#);
-        let plain = command_binary(r"C:\Windows\System32\svchost.exe -k netsvcs");
-
-        assert_eq!(quoted, Some(PathBuf::from(r"C:\Program Files\x\x.exe")));
-        assert_eq!(
-            plain,
-            Some(PathBuf::from(r"C:\Windows\System32\svchost.exe"))
-        );
-        assert_eq!(command_binary("  "), None);
-    }
-
-    #[test]
     fn split_command_keeps_the_arguments_as_written() {
         let quoted = split_command(r#""C:\Program Files\x\x.exe" run "a b""#);
         let bare = split_command(r"C:\x\x.exe");
+        let plain = split_command(r"C:\Windows\System32\svchost.exe -k netsvcs");
 
         assert_eq!(
             quoted,
             Some((PathBuf::from(r"C:\Program Files\x\x.exe"), r#"run "a b""#))
         );
         assert_eq!(bare, Some((PathBuf::from(r"C:\x\x.exe"), "")));
+        assert_eq!(
+            plain,
+            Some((
+                PathBuf::from(r"C:\Windows\System32\svchost.exe"),
+                "-k netsvcs"
+            ))
+        );
+        assert_eq!(split_command("  "), None);
     }
 }

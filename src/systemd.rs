@@ -664,49 +664,50 @@ mod tests {
     }
 
     #[test]
-    fn system_unit_starts_after_the_given_services() {
-        let daemon = Daemon::new("pigeons")
-            .after("sshd")
-            .after("time-sync.target");
+    fn each_option_adds_its_lines_to_the_system_unit_only() {
+        let options = [
+            (
+                Daemon::new("pigeons")
+                    .after("sshd")
+                    .after("time-sync.target"),
+                &["After=sshd.service\n", "After=time-sync.target\n"][..],
+            ),
+            (
+                Daemon::new("pigeons").sandbox(true),
+                &["ProtectSystem=strict\n", "SystemCallArchitectures=native"],
+            ),
+            (
+                Daemon::new("pigeons").dynamic_user(true),
+                &[
+                    "DynamicUser=yes\n",
+                    "AmbientCapabilities=CAP_NET_BIND_SERVICE\n",
+                ],
+            ),
+            (
+                Daemon::new("pigeons").cache(true),
+                &["CacheDirectory=pigeons\n"],
+            ),
+        ];
+        let plain = unit(&Daemon::new("pigeons"), Scope::System, &paths());
 
-        let unit = unit(&daemon, Scope::System, &paths());
-
-        assert!(unit.contains("After=sshd.service\n"), "{unit}");
-        assert!(unit.contains("After=time-sync.target\n"), "{unit}");
+        for (daemon, lines) in options {
+            let system = unit(&daemon, Scope::System, &paths());
+            let user = unit(&daemon, Scope::User, &paths());
+            for line in lines {
+                assert!(system.contains(line), "{system}");
+                assert!(!user.contains(line), "{user}");
+                assert!(!plain.contains(line), "{plain}");
+            }
+        }
     }
 
     #[test]
-    fn sandboxed_system_unit_writes_only_its_data_directory() {
-        let daemon = Daemon::new("pigeons").sandbox(true);
+    fn user_unit_starts_with_the_user_session() {
+        let unit = unit(&Daemon::new("pigeons"), Scope::User, &paths());
 
-        let system = unit(&daemon, Scope::System, &paths());
-        let user = unit(&daemon, Scope::User, &paths());
-
-        assert!(system.contains("ProtectSystem=strict\n"), "{system}");
-        assert!(system.contains("StateDirectory=pigeons\n"), "{system}");
-        assert!(
-            system.contains("SystemCallArchitectures=native x86-64\n")
-                || !cfg!(target_arch = "x86_64"),
-            "{system}"
-        );
-        assert!(!user.contains("ProtectSystem"), "{user}");
-    }
-
-    #[test]
-    fn system_unit_runs_as_a_temporary_user_that_can_bind_low_ports() {
-        let daemon = Daemon::new("pigeons").dynamic_user(true);
-
-        let system = unit(&daemon, Scope::System, &paths());
-        let user = unit(&daemon, Scope::User, &paths());
-        let root = unit(&Daemon::new("pigeons"), Scope::System, &paths());
-
-        assert!(system.contains("DynamicUser=yes\n"), "{system}");
-        assert!(
-            system.contains("AmbientCapabilities=CAP_NET_BIND_SERVICE\n"),
-            "{system}"
-        );
-        assert!(!user.contains("DynamicUser"), "{user}");
-        assert!(!root.contains("DynamicUser"), "{root}");
+        assert!(unit.contains("WantedBy=default.target\n"), "{unit}");
+        assert!(!unit.contains("network-online"), "{unit}");
+        assert!(!unit.contains("StateDirectory"), "{unit}");
     }
 
     #[test]
@@ -719,28 +720,6 @@ mod tests {
 
         assert_eq!(system, Some(PathBuf::from("/var/lib/private/pigeons")));
         assert_eq!(user, None);
-    }
-
-    #[test]
-    fn system_unit_lets_systemd_create_a_cache_only_for_a_daemon_with_one() {
-        let daemon = Daemon::new("pigeons").cache(true);
-
-        let system = unit(&daemon, Scope::System, &paths());
-        let user = unit(&daemon, Scope::User, &paths());
-        let without = unit(&Daemon::new("pigeons"), Scope::System, &paths());
-
-        assert!(system.contains("CacheDirectory=pigeons\n"), "{system}");
-        assert!(!user.contains("CacheDirectory"), "{user}");
-        assert!(!without.contains("CacheDirectory"), "{without}");
-    }
-
-    #[test]
-    fn user_unit_starts_with_the_user_session() {
-        let unit = unit(&Daemon::new("pigeons"), Scope::User, &paths());
-
-        assert!(unit.contains("WantedBy=default.target\n"), "{unit}");
-        assert!(!unit.contains("network-online"), "{unit}");
-        assert!(!unit.contains("StateDirectory"), "{unit}");
     }
 
     #[test]

@@ -942,7 +942,17 @@ fn is_color_enabled() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Dirs;
+    use crate::{Dirs, Paths};
+
+    #[derive(Debug, clap::Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        command: DaemonCommand,
+    }
+
+    fn parse(line: &[&str]) -> Result<Cli, clap::Error> {
+        <Cli as clap::Parser>::try_parse_from(line)
+    }
 
     #[test]
     fn if_installed_removes_nothing_only_without_a_service_or_its_manager() {
@@ -972,13 +982,6 @@ mod tests {
 
     #[test]
     fn definition_with_a_binary_needs_a_scope() {
-        #[derive(Debug, clap::Parser)]
-        struct Cli {
-            #[command(subcommand)]
-            command: DaemonCommand,
-        }
-        let parse = |line: &[&str]| <Cli as clap::Parser>::try_parse_from(line);
-
         let without = parse(&["x", "definition", "--binary", "/usr/bin/x"]);
         let with = parse(&["x", "definition", "--system", "--binary", "/usr/bin/x"]);
 
@@ -988,14 +991,7 @@ mod tests {
 
     #[test]
     fn second_run_parses_without_an_output_file() {
-        #[derive(Debug, clap::Parser)]
-        struct Cli {
-            #[command(subcommand)]
-            command: DaemonCommand,
-        }
-
-        let line = ["x", "restart", "--system", "--elevated"];
-        let cli = <Cli as clap::Parser>::try_parse_from(line).unwrap();
+        let cli = parse(&["x", "restart", "--system", "--elevated"]).unwrap();
 
         assert!(matches!(
             cli.command,
@@ -1024,16 +1020,25 @@ mod tests {
         );
         assert_eq!(line(args("daemon run"), Scope::User), None);
     }
-    use crate::Paths;
 
     #[test]
     fn status_text_lists_what_systemctl_would() {
         let dir = tempfile::tempdir().unwrap();
         let path = |name: &str| dir.path().join(name);
+        let paths = |name: &str| Paths {
+            binary: path(name),
+            definition: Some(path(&format!("{name}.service"))),
+            dirs: Dirs {
+                data: path(&format!("{name}-data")),
+                config: path(&format!("{name}-config")),
+                cache: None,
+            },
+            log_file: Some(path(&format!("{name}.log"))),
+        };
         for file in ["pigeons", "pigeons.service", "pigeons.log"] {
             std::fs::write(path(file), "").unwrap();
         }
-        std::fs::create_dir(path("data")).unwrap();
+        std::fs::create_dir(path("pigeons-data")).unwrap();
         let daemon = Daemon::new("pigeons")
             .description("carrier pigeons")
             .version("0.3.0");
@@ -1044,28 +1049,10 @@ mod tests {
             since: Some("Fri 2026-12-18 10:00:00 CET".into()),
             version: Some("0.2.6".into()),
             args: Some(vec!["run".into()]),
-            paths: Some(Paths {
-                binary: path("pigeons"),
-                definition: Some(path("pigeons.service")),
-                dirs: Dirs {
-                    data: path("data"),
-                    config: path("config"),
-                    cache: None,
-                },
-                log_file: Some(path("pigeons.log")),
-            }),
+            paths: Some(paths("pigeons")),
         };
         let missing = Status {
-            paths: Some(Paths {
-                binary: path("missing"),
-                definition: Some(path("missing.service")),
-                dirs: Dirs {
-                    data: path("missing-data"),
-                    config: path("missing-config"),
-                    cache: None,
-                },
-                log_file: Some(path("missing.log")),
-            }),
+            paths: Some(paths("missing")),
             ..status.clone()
         };
 
@@ -1077,7 +1064,7 @@ mod tests {
         let (binary, unit, data, log) = (
             shown("pigeons"),
             shown("pigeons.service"),
-            shown("data"),
+            shown("pigeons-data"),
             shown("pigeons.log"),
         );
         assert_eq!(

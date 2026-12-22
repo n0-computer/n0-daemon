@@ -859,13 +859,14 @@ mod tests {
         Daemon::new("pigeons")
             .args(["roost", "--relay-url", "https://relay.example.com/?a=1&b=2"])
             .env("RUST_LOG", "info,iroh=warn")
+            .display_name("Iroh Share's app (beta)")
             .validate()
             .unwrap();
     }
 
     #[test]
     fn validate_rejects_names_that_cannot_name_a_file() {
-        for name in [
+        let names = [
             "",
             "-flag",
             "a/b",
@@ -873,50 +874,38 @@ mod tests {
             "pigeons\n",
             "..",
             &"a".repeat(65),
-        ] {
-            let err = Daemon::new(name).validate().unwrap_err();
-            assert!(matches!(err, Error::InvalidName { .. }), "{name:?}: {err}");
-        }
-    }
+        ]
+        .map(Daemon::new);
+        let labels = [
+            Daemon::new("a").label("../../etc/x"),
+            Daemon::new("a").bundle_identifier("computer.n0.a/b"),
+        ];
 
-    #[test]
-    fn validate_rejects_control_characters_and_bad_keys() {
-        let newline = Daemon::new("a").arg("x\ny").validate().unwrap_err();
-        let key = Daemon::new("a").env("A=B", "c").validate().unwrap_err();
-
-        assert!(matches!(newline, Error::InvalidText { .. }));
-        assert!(matches!(key, Error::InvalidText { .. }));
-    }
-
-    #[test]
-    fn validate_rejects_a_label_that_leaves_its_directory_and_a_trailing_backslash() {
-        let label = Daemon::new("a")
-            .label("../../etc/x")
-            .validate()
-            .unwrap_err();
-        let bundle = Daemon::new("a")
-            .bundle_identifier("computer.n0.a/b")
-            .validate()
-            .unwrap_err();
-        let display_names = ["", "A*", "a\nb", &"a".repeat(257)]
-            .map(|name| Daemon::new("a").display_name(name).validate());
-        let description = Daemon::new("a")
-            .description("ends in \\")
-            .validate()
-            .unwrap_err();
-
-        assert!(matches!(label, Error::InvalidName { .. }));
-        assert!(matches!(bundle, Error::InvalidName { .. }));
-        for result in display_names {
+        for daemon in names.into_iter().chain(labels) {
+            let err = daemon.validate().unwrap_err();
             assert!(
-                matches!(result, Err(Error::InvalidText { .. })),
-                "{result:?}"
+                matches!(err, Error::InvalidName { .. }),
+                "{daemon:?}: {err}"
             );
         }
-        Daemon::new("a")
-            .display_name("Iroh Share's app (beta)")
-            .validate()
-            .unwrap();
-        assert!(matches!(description, Error::InvalidText { .. }));
+    }
+
+    #[test]
+    fn validate_rejects_text_a_definition_cannot_hold() {
+        let display_names =
+            ["", "A*", "a\nb", &"a".repeat(257)].map(|name| Daemon::new("a").display_name(name));
+        let texts = [
+            Daemon::new("a").arg("x\ny"),
+            Daemon::new("a").env("A=B", "c"),
+            Daemon::new("a").description("ends in \\"),
+        ];
+
+        for daemon in display_names.into_iter().chain(texts) {
+            let err = daemon.validate().unwrap_err();
+            assert!(
+                matches!(err, Error::InvalidText { .. }),
+                "{daemon:?}: {err}"
+            );
+        }
     }
 }

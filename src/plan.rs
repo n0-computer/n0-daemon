@@ -1049,11 +1049,43 @@ mod tests {
     use crate::{Dirs, daemon::SCOPE_ENV};
 
     #[derive(Debug)]
-    struct FakeManager(RunState);
+    struct FakeManager {
+        state: RunState,
+        package: Option<PackageDefinition>,
+        matches: bool,
+        is_unused: bool,
+    }
+
+    impl FakeManager {
+        fn new(state: RunState) -> Self {
+            Self {
+                state,
+                package: None,
+                matches: true,
+                is_unused: false,
+            }
+        }
+
+        fn with_package(dir: &Path, binary: Option<PathBuf>) -> Self {
+            let path = dir.join("usr-lib").join("hello.service");
+            Self {
+                package: Some(PackageDefinition { path, binary }),
+                ..Self::new(RunState::Stopped)
+            }
+        }
+    }
 
     impl ServiceManager for FakeManager {
         fn definition(&self, _target: &Target<'_>) -> Result<Option<String>, Error> {
             Ok(Some("definition".into()))
+        }
+
+        fn package_definition(&self, _target: &Target<'_>) -> Option<PackageDefinition> {
+            self.package.clone()
+        }
+
+        fn matches_package(&self, _target: &Target<'_>, _package: &PackageDefinition) -> bool {
+            self.matches
         }
 
         fn register(&self, _target: &Target<'_>) -> Result<(), Error> {
@@ -1090,7 +1122,15 @@ mod tests {
         }
 
         fn observe(&self, _target: &Target<'_>) -> Observation {
-            self.0.into()
+            match &self.package {
+                Some(package) => Observation {
+                    binary: package.binary.clone(),
+                    definition: Some(package.path.clone()),
+                    is_unused_package_unit: self.is_unused,
+                    ..self.state.into()
+                },
+                None => self.state.into(),
+            }
         }
 
         fn private_dir(&self, _target: &Target<'_>, dir: &Path) -> Option<PathBuf> {
@@ -1099,6 +1139,14 @@ mod tests {
     }
 
     fn setup_target<'a>(daemon: &'a Daemon, dir: &Path, state: RunState) -> Target<'a> {
+        setup_target_with(daemon, dir, FakeManager::new(state))
+    }
+
+    fn setup_package_target<'a>(daemon: &'a Daemon, dir: &Path, binary: PathBuf) -> Target<'a> {
+        setup_target_with(daemon, dir, FakeManager::with_package(dir, Some(binary)))
+    }
+
+    fn setup_target_with<'a>(daemon: &'a Daemon, dir: &Path, manager: FakeManager) -> Target<'a> {
         Target {
             daemon,
             scope: Scope::User,
@@ -1112,7 +1160,7 @@ mod tests {
                 },
                 log_file: None,
             },
-            manager: Box::leak(Box::new(FakeManager(state))),
+            manager: Box::leak(Box::new(manager)),
         }
     }
 
@@ -1184,15 +1232,15 @@ mod tests {
         fs::create_dir(&target.paths.dirs.data).unwrap();
         fs::write(target.record_file(), "arg=run\narg=--port\narg=2 2\n").unwrap();
 
-        let plan = Plan::install(target, false).unwrap();
+        let plans =
+            [true, false].map(|is_manual| Plan::install(target.clone(), is_manual).unwrap());
 
         let quoted = if cfg!(windows) { r#""2 2""# } else { "'2 2'" };
         let change = format!("change from `run --port {quoted}` to `run`");
-        assert!(
-            plan.notes().iter().any(|note| note.contains(&change)),
-            "{:?}",
-            plan.notes()
-        );
+        for plan in plans {
+            let notes = plan.notes();
+            assert!(notes.iter().any(|note| note.contains(&change)), "{notes:?}");
+        }
     }
 
     #[test]
@@ -1365,109 +1413,18 @@ mod tests {
         assert_eq!(find_link(&binary, [empty, other]), None);
     }
 
-    /// A service manager with a package's unit of the daemon, run from `binary`.
-    #[derive(Debug)]
-    struct FakePackage {
-        unit: PathBuf,
-        binary: Option<PathBuf>,
-        matches: bool,
-        is_unused: bool,
-    }
-
-    impl ServiceManager for FakePackage {
-        fn definition(&self, target: &Target<'_>) -> Result<Option<String>, Error> {
-            FakeManager(RunState::Stopped).definition(target)
-        }
-
-        fn package_definition(&self, _target: &Target<'_>) -> Option<PackageDefinition> {
-            Some(PackageDefinition {
-                path: self.unit.clone(),
-                binary: self.binary.clone(),
-            })
-        }
-
-        fn matches_package(&self, _target: &Target<'_>, _package: &PackageDefinition) -> bool {
-            self.matches
-        }
-
-        fn register(&self, _target: &Target<'_>) -> Result<(), Error> {
-            Ok(())
-        }
-
-        fn unregister(&self, _target: &Target<'_>) -> Result<(), Error> {
-            Ok(())
-        }
-
-        fn step_text(&self, step: ServiceStep, _target: &Target<'_>) -> String {
-            step.text()
-        }
-
-        fn step_commands(&self, step: ServiceStep, _: &Target<'_>, _: Shell) -> Vec<String> {
-            vec![format!("fake {step:?}")]
-        }
-
-        fn start(&self, _target: &Target<'_>) -> Result<(), Error> {
-            Ok(())
-        }
-
-        fn stop(&self, _target: &Target<'_>) -> Result<(), Error> {
-            Ok(())
-        }
-
-        fn restart(&self, _target: &Target<'_>) -> Result<(), Error> {
-            Ok(())
-        }
-
-        fn observe(&self, _target: &Target<'_>) -> Observation {
-            Observation {
-                binary: self.binary.clone(),
-                definition: Some(self.unit.clone()),
-                is_unused_package_unit: self.is_unused,
-                ..RunState::Stopped.into()
-            }
-        }
-    }
-
-    fn setup_package_target<'a>(daemon: &'a Daemon, dir: &Path, binary: PathBuf) -> Target<'a> {
-        setup_package_manager(daemon, dir, Some(binary), true)
-    }
-
-    fn setup_package_manager<'a>(
-        daemon: &'a Daemon,
-        dir: &Path,
-        binary: Option<PathBuf>,
-        matches: bool,
-    ) -> Target<'a> {
-        let unit = dir.join("usr-lib").join("hello.service");
-        let manager = Box::leak(Box::new(FakePackage {
-            unit,
-            binary,
-            matches,
-            is_unused: false,
-        }));
-        Target {
-            manager,
-            ..setup_target(daemon, dir, RunState::Stopped)
-        }
-    }
-
     #[test]
     fn uninstall_of_an_unused_package_unit_says_not_installed_from_any_binary() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");
-        let manager = Box::leak(Box::new(FakePackage {
-            unit: dir.path().join("usr-lib").join("hello.service"),
-            binary: Some(dir.path().join("other")),
-            matches: true,
+        let manager = FakeManager {
             is_unused: true,
-        }));
-        let target = Target {
-            manager,
-            ..setup_target(&daemon, dir.path(), RunState::Stopped)
+            ..FakeManager::with_package(dir.path(), Some(dir.path().join("other")))
         };
+        let target = setup_target_with(&daemon, dir.path(), manager);
 
         let err = Plan::uninstall(target.clone(), false).unwrap_err();
-        let state = manager.state(&target);
+        let state = target.manager.state(&target);
 
         assert!(matches!(err, Error::NotInstalled { .. }), "{err}");
         assert_eq!(state, RunState::Stopped);
@@ -1477,8 +1434,11 @@ mod tests {
     fn the_package_binary_refuses_a_unit_with_other_arguments() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello").arg("--port=2222");
-        let current = Some(env::current_exe().unwrap());
-        let target = setup_package_manager(&daemon, dir.path(), current, false);
+        let manager = FakeManager {
+            matches: false,
+            ..FakeManager::with_package(dir.path(), Some(env::current_exe().unwrap()))
+        };
+        let target = setup_target_with(&daemon, dir.path(), manager);
 
         let err = Plan::install(target, false).unwrap_err();
 
@@ -1489,7 +1449,11 @@ mod tests {
     fn an_unknown_package_binary_counts_only_for_a_packaged_build() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");
-        let target = setup_package_manager(&daemon, dir.path(), None, true);
+        let target = setup_target_with(
+            &daemon,
+            dir.path(),
+            FakeManager::with_package(dir.path(), None),
+        );
 
         let install = Plan::install(target, false);
 
@@ -1518,19 +1482,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello").override_foreign(true);
         let target = setup_package_target(&daemon, dir.path(), env::current_exe().unwrap());
-
-        let install = Plan::install(target, false).unwrap();
-
-        let wrote = |step: &Step| matches!(step, Step::WriteDefinition { .. });
-        assert!(install.steps().iter().any(wrote), "{:?}", install.steps());
-    }
-
-    #[test]
-    fn install_with_an_own_definition_and_a_package_unit_updates_the_own_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let daemon = Daemon::new("hello");
-        let target = setup_package_target(&daemon, dir.path(), dir.path().join("other"));
-        fs::write(dir.path().join("hello.service"), SCOPE_ENV).unwrap();
 
         let install = Plan::install(target, false).unwrap();
 
@@ -1608,8 +1559,11 @@ mod tests {
         let target = setup_package_target(&daemon, dir.path(), dir.path().join("other"));
         fs::write(dir.path().join("hello.service"), SCOPE_ENV).unwrap();
 
+        let install = Plan::install(target.clone(), false).unwrap();
         let uninstall = Plan::uninstall(target, false).unwrap();
 
+        let wrote = |step: &Step| matches!(step, Step::WriteDefinition { .. });
+        assert!(install.steps().iter().any(wrote), "{:?}", install.steps());
         let path = dir.path().join("hello.service");
         assert!(uninstall.steps().contains(&Step::RemoveDefinition { path }));
     }
