@@ -148,7 +148,9 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Run this binary where it is, and do not copy it.
         #[arg(long)]
         inplace: bool,
-        /// Print the definition over a service of the same name from elsewhere.
+        /// Make the definition also for a service of the same name from elsewhere.
+        ///
+        /// With -o, the definition overwrites a file of that service at PATH.
         #[arg(long = "override")]
         override_foreign: bool,
         /// Write the definition to PATH, and print nothing.
@@ -466,7 +468,8 @@ fn run_plan(
 
 /// Keeps the process running when its terminal goes away, and sends its output to `/dev/null`.
 ///
-/// The handler stays for the rest of the process.
+/// An update over SSH through the service itself loses the terminal at the
+/// restart, and must still finish. The handler stays for the rest of the process.
 #[cfg(unix)]
 fn survive_hangup() {
     // A plan over ssh may stop the service carrying its session. The hangup would
