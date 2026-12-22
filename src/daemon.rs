@@ -2,7 +2,7 @@
 
 use std::{
     future::Future,
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
@@ -321,6 +321,20 @@ impl Daemon {
     /// If the daemon fails [`Daemon::validate`], or a user directory is unknown.
     pub fn dirs(&self, scope: Scope) -> Result<Dirs, Error> {
         self.paths(scope).map(|paths| paths.dirs)
+    }
+
+    /// Returns the user directories for the user with the home directory `home`.
+    ///
+    /// They are the defaults, because the environment of another user is
+    /// unknown. Under sudo, a command can use this to find the config of the
+    /// user who started it.
+    ///
+    /// # Errors
+    ///
+    /// If the daemon fails [`Daemon::validate`].
+    pub fn user_dirs_in(&self, home: &Path) -> Result<Dirs, Error> {
+        self.validate()?;
+        Dirs::user_in(self, home)
     }
 
     /// Returns where the daemon's files go in `scope`.
@@ -706,6 +720,33 @@ pub(crate) fn words_text<'a>(words: impl IntoIterator<Item = &'a str>) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn user_dirs_in_a_home_are_the_defaults() {
+        let home = Path::new("/home/pigeon");
+
+        let dirs = Daemon::new("hello").cache(true).user_dirs_in(home).unwrap();
+
+        let (data, config, cache) = if cfg!(target_os = "macos") {
+            let data = "Library/Application Support/hello";
+            (data, data, "Library/Caches/hello")
+        } else if cfg!(windows) {
+            (
+                r"AppData\Local\hello",
+                r"AppData\Roaming\hello",
+                r"AppData\Local\hello\cache",
+            )
+        } else {
+            (".local/state/hello", ".config/hello", ".cache/hello")
+        };
+        let expected = Dirs {
+            data: home.join(data),
+            config: home.join(config),
+            cache: Some(home.join(cache)),
+        };
+        assert_eq!(dirs, expected);
+    }
 
     #[test]
     fn validate_accepts_a_plain_daemon() {

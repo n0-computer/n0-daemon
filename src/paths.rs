@@ -1,6 +1,6 @@
 //! Where a daemon's files go on each platform.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 use windows_sys::Win32::UI::Shell::{
@@ -54,15 +54,7 @@ impl Paths {
                 Self {
                     binary: xdg_dir("XDG_BIN_HOME", ".local/bin")?.join(name),
                     definition: Some(config.join("systemd/user").join(unit)),
-                    dirs: Dirs {
-                        data: xdg_dir("XDG_STATE_HOME", ".local/state")?.join(name),
-                        config: config.join(name),
-                        cache: daemon
-                            .has_cache
-                            .then(|| xdg_dir("XDG_CACHE_HOME", ".cache"))
-                            .transpose()?
-                            .map(|dir| dir.join(name)),
-                    },
+                    dirs: Dirs::user(daemon, xdg_dir)?,
                     log_file: None,
                 }
             }
@@ -93,8 +85,7 @@ impl Paths {
                 Self {
                     binary: home.join(".local/bin").join(name),
                     definition: Some(home.join("Library/LaunchAgents").join(plist)),
-                    dirs: Dirs::same(home.join("Library/Application Support").join(name))
-                        .with_cache(daemon, home.join("Library/Caches").join(name)),
+                    dirs: Dirs::user(daemon, &home),
                     log_file: Some(home.join("Library/Logs").join(log)),
                 }
             }
@@ -115,17 +106,10 @@ impl Paths {
             Scope::User => {
                 let local = known_dir(&FOLDERID_LocalAppData, "local app data")?;
                 let roaming = known_dir(&FOLDERID_RoamingAppData, "roaming app data")?;
-                let dirs = Dirs {
-                    data: local.join(name),
-                    config: roaming.join(name),
-                    cache: None,
-                };
-                (local.join("Programs"), dirs)
+                (local.join("Programs"), Dirs::user(daemon, &local, &roaming))
             }
         };
-        // Windows has no separate folder for caches.
-        let cache = dirs.data.join("cache");
-        let dirs = dirs.with_cache(daemon, cache);
+        let dirs = dirs.with_cache_in_data(daemon);
         Ok(Self {
             binary: programs.join(name).join(exe),
             definition: None,
@@ -164,6 +148,86 @@ pub struct Dirs {
 }
 
 impl Dirs {
+    /// Returns the default user directories of `daemon` in the home directory `home`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn user_in(daemon: &Daemon, home: &Path) -> Result<Self, Error> {
+        Self::user(daemon, |_, default| Ok(home.join(default)))
+    }
+
+    /// Returns the default user directories of `daemon` in the home directory `home`.
+    #[cfg(target_os = "macos")]
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "an unsupported platform fails here"
+    )]
+    pub(crate) fn user_in(daemon: &Daemon, home: &Path) -> Result<Self, Error> {
+        Ok(Self::user(daemon, home))
+    }
+
+    /// Returns the default user directories of `daemon` in the home directory `home`.
+    #[cfg(windows)]
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "an unsupported platform fails here"
+    )]
+    pub(crate) fn user_in(daemon: &Daemon, home: &Path) -> Result<Self, Error> {
+        let local = home.join(r"AppData\Local");
+        let roaming = home.join(r"AppData\Roaming");
+        Ok(Self::user(daemon, &local, &roaming).with_cache_in_data(daemon))
+    }
+
+    /// Returns an error, because this platform has no supported service manager.
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    pub(crate) fn user_in(_daemon: &Daemon, _home: &Path) -> Result<Self, Error> {
+        Err(n0_error::e!(Error::Unsupported { scope: Scope::User }))
+    }
+
+    /// Returns the user directories of `daemon` in the XDG base directories `base` returns.
+    ///
+    /// `base` gets the name of an XDG variable and its default in the home directory.
+    #[cfg(target_os = "linux")]
+    fn user(
+        daemon: &Daemon,
+        base: impl Fn(&str, &str) -> Result<PathBuf, Error>,
+    ) -> Result<Self, Error> {
+        let name = &daemon.name;
+        let cache = (daemon.has_cache)
+            .then(|| base("XDG_CACHE_HOME", ".cache"))
+            .transpose()?;
+        Ok(Self {
+            data: base("XDG_STATE_HOME", ".local/state")?.join(name),
+            config: base("XDG_CONFIG_HOME", ".config")?.join(name),
+            cache: cache.map(|dir| dir.join(name)),
+        })
+    }
+
+    /// Returns the user directories of `daemon` in the home directory `home`.
+    #[cfg(target_os = "macos")]
+    fn user(daemon: &Daemon, home: &Path) -> Self {
+        let name = &daemon.name;
+        Self::same(home.join("Library/Application Support").join(name))
+            .with_cache(daemon, home.join("Library/Caches").join(name))
+    }
+
+    /// Returns the user directories of `daemon` in the local and roaming app data folders.
+    #[cfg(windows)]
+    fn user(daemon: &Daemon, local: &Path, roaming: &Path) -> Self {
+        Self {
+            data: local.join(&daemon.name),
+            config: roaming.join(&daemon.name),
+            cache: None,
+        }
+    }
+
+    /// Returns these directories, with a cache in the data directory if `daemon` keeps one.
+    ///
+    /// Windows has no separate folder for caches.
+    #[cfg(windows)]
+    fn with_cache_in_data(self, daemon: &Daemon) -> Self {
+        let cache = self.data.join("cache");
+        self.with_cache(daemon, cache)
+    }
+
     /// Returns directories keeping the data and the configuration in `dir`.
     #[cfg(any(target_os = "macos", windows))]
     fn same(dir: PathBuf) -> Self {
