@@ -152,6 +152,11 @@ jobs:
         with:
           toolchain: stable
       - run: cargo build --locked --example hello --features clap
+      # The Ubuntu image lets every user change /opt and /usr/local/bin. A
+      # system install needs a directory only root can change.
+      - name: let only root change /opt
+        if: matrix.scope == 'system' && runner.os == 'Linux'
+        run: sudo chmod 755 /opt
       - name: install
         run: $SUDO target/debug/examples/hello daemon install --$SCOPE --yes
       - name: runs after install
@@ -231,6 +236,11 @@ jobs:
         with:
           toolchain: stable
       - run: cargo build --locked --example hello --features clap
+      # The Ubuntu image lets every user change /opt and /usr/local/bin. A
+      # system install needs a directory only root can change.
+      - name: let only root change /opt
+        if: matrix.scope == 'system' && runner.os == 'Linux'
+        run: sudo chmod 755 /opt
       # Windows PowerShell 5 is what users have, and it runs only .ps1 files.
       - name: install by hand
         run: |
