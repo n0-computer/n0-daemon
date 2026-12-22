@@ -100,7 +100,13 @@ impl ServiceManager for RunKey {
     fn step_commands(&self, step: ServiceStep, target: &Target<'_>, shell: Shell) -> Vec<String> {
         let (daemon, paths) = (target.daemon, &target.paths);
         let run_key = shell.quote(&format!(r"HKCU:\{RUN_KEY}"));
-        let name = shell.quote(&daemon.name);
+        let remove = |name: &str| {
+            format!(
+                "Remove-ItemProperty -Path {run_key} -Name {} -ErrorAction SilentlyContinue",
+                shell.quote(name)
+            )
+        };
+        let display_name = daemon.display_name_or_name();
         match step {
             ServiceStep::Stop if is_running(daemon, paths) => {
                 let stop_file = shell.quote(&stop_path(daemon, paths).to_string_lossy());
@@ -121,16 +127,17 @@ impl ServiceManager for RunKey {
                 ]
             }
             // A new profile may not have the Run key yet.
-            ServiceStep::Register => vec![
-                format!(
-                    "if (-not (Test-Path -Path {run_key})) \
-                     {{ New-Item -Path {run_key} -Force | Out-Null }}"
-                ),
-                format!(
-                    "Set-ItemProperty -Path {run_key} -Name {name} -Value {}",
-                    shell.quote(&windows::command_line(target))
-                ),
-            ],
+            ServiceStep::Register => std::iter::once(format!(
+                "if (-not (Test-Path -Path {run_key})) \
+                 {{ New-Item -Path {run_key} -Force | Out-Null }}"
+            ))
+            .chain([format!(
+                "Set-ItemProperty -Path {run_key} -Name {} -Value {}",
+                shell.quote(display_name),
+                shell.quote(&windows::command_line(target))
+            )])
+            .chain(run_value_names(daemon).skip(1).map(remove))
+            .collect(),
             // The new process gets a console of its own, so it starts itself again
             // without a window and with the daemon's environment, as at sign-in.
             ServiceStep::Start => {
@@ -145,22 +152,28 @@ impl ServiceManager for RunKey {
                     "Start-Process -WindowStyle Hidden -FilePath {binary}{arguments}"
                 )]
             }
-            ServiceStep::Unregister => vec![format!(
-                "Remove-ItemProperty -Path {run_key} -Name {name} -ErrorAction SilentlyContinue"
-            )],
+            ServiceStep::Unregister => run_value_names(daemon).map(remove).collect(),
             ServiceStep::Stop
             | ServiceStep::AddFirewallRules
             | ServiceStep::RemoveFirewallRules => Vec::new(),
         }
     }
 
+    // An install before the display name used the plain name, so that value goes.
     fn register(&self, target: &Target<'_>) -> Result<(), Error> {
+        let daemon = target.daemon;
         // At sign-in the program starts again without a window, in `relaunch_hidden`.
-        set_run_value(&target.daemon.name, &windows::command_line(target))
+        set_run_value(
+            daemon.display_name_or_name(),
+            &windows::command_line(target),
+        )?;
+        run_value_names(daemon)
+            .skip(1)
+            .try_for_each(delete_run_value)
     }
 
     fn unregister(&self, target: &Target<'_>) -> Result<(), Error> {
-        delete_run_value(&target.daemon.name)
+        run_value_names(target.daemon).try_for_each(delete_run_value)
     }
 
     /// Starts the daemon in the background, and waits until it holds its lock.
@@ -173,7 +186,7 @@ impl ServiceManager for RunKey {
             return Ok(());
         }
         files::remove_file(&stop_path(daemon, paths))?;
-        let registered = run_value(&daemon.name).ok_or_else(|| {
+        let registered = registered_command(daemon).ok_or_else(|| {
             e!(Error::NotInstalled {
                 name: daemon.name.clone(),
                 scope: Scope::User
@@ -228,7 +241,7 @@ impl ServiceManager for RunKey {
     /// Returns whether the daemon runs, is registered, or neither.
     fn observe(&self, target: &Target<'_>) -> Observation {
         let (daemon, paths) = (target.daemon, &target.paths);
-        let command = run_value(&daemon.name);
+        let command = registered_command(daemon);
         let binary = command.as_deref().and_then(windows::command_binary);
         if is_running(daemon, paths) {
             Observation {
@@ -450,9 +463,22 @@ fn delete_run_value(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Returns the binary the Run key starts as `name` at sign-in.
-pub(crate) fn registered_binary(name: &str) -> Option<PathBuf> {
-    run_value(name).as_deref().and_then(windows::command_binary)
+/// Returns the names the daemon's Run value may have: its display name, then its name.
+fn run_value_names(daemon: &Daemon) -> impl Iterator<Item = &str> {
+    let display_name = daemon.display_name_or_name();
+    std::iter::once(display_name).chain((display_name != daemon.name).then_some(&*daemon.name))
+}
+
+/// Returns the command line the Run key starts for the daemon at sign-in.
+fn registered_command(daemon: &Daemon) -> Option<String> {
+    run_value_names(daemon).find_map(run_value)
+}
+
+/// Returns the binary the Run key starts for the daemon at sign-in.
+pub(crate) fn registered_binary(daemon: &Daemon) -> Option<PathBuf> {
+    registered_command(daemon)
+        .as_deref()
+        .and_then(windows::command_binary)
 }
 
 /// Returns the command line of the Run value `name`, if it exists as a string.
@@ -490,6 +516,41 @@ fn run_value(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_value_has_the_display_name_and_replaces_the_plain_name() {
+        let daemon = Daemon::new("iroh-share").display_name("Iroh Share");
+        let target = Target {
+            daemon: &daemon,
+            scope: Scope::User,
+            paths: Paths {
+                binary: PathBuf::from(r"C:\Users\a\AppData\Local\Programs\x\iroh-share.exe"),
+                definition: None,
+                dirs: crate::Dirs {
+                    data: PathBuf::from(r"C:\Users\a\AppData\Local\iroh-share"),
+                    config: PathBuf::from(r"C:\Users\a\AppData\Roaming\iroh-share"),
+                    cache: None,
+                },
+                log_file: None,
+            },
+            manager: &RunKey,
+        };
+        let commands = |step| RunKey.step_commands(step, &target, Shell::PowerShell);
+
+        let register = commands(ServiceStep::Register);
+        let unregister = commands(ServiceStep::Unregister);
+
+        assert!(register[1].starts_with("Set-ItemProperty"), "{register:?}");
+        assert!(register[1].contains(" -Name 'Iroh Share' "), "{register:?}");
+        assert!(register[2].contains(" -Name iroh-share "), "{register:?}");
+        assert_eq!(unregister.len(), 2, "{unregister:?}");
+        assert!(
+            unregister[0].contains(" -Name 'Iroh Share' "),
+            "{unregister:?}"
+        );
+        let plain = Daemon::new("x");
+        assert_eq!(run_value_names(&plain).collect::<Vec<_>>(), ["x"]);
+    }
 
     #[test]
     fn only_a_process_windows_started_runs_again() {

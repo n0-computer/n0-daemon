@@ -102,6 +102,7 @@ pub struct Daemon {
     pub(crate) name: String,
     pub(crate) label: Option<String>,
     pub(crate) bundle_identifier: Option<String>,
+    pub(crate) display_name: Option<String>,
     pub(crate) description: Option<String>,
     pub(crate) version: Option<String>,
     pub(crate) args: Vec<String>,
@@ -127,6 +128,7 @@ impl Daemon {
             name: name.into(),
             label: None,
             bundle_identifier: None,
+            display_name: None,
             description: None,
             version: None,
             args: Vec::new(),
@@ -148,6 +150,17 @@ impl Daemon {
     #[must_use]
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Sets the name Windows shows for the service, such as `Iroh Share`. Defaults to the name.
+    ///
+    /// The Services app shows it for the system service, and it names the user
+    /// service's sign-in entry. An install replaces an entry of the same name,
+    /// such as an older release's. Other platforms ignore it.
+    #[must_use]
+    pub fn display_name(mut self, name: impl Into<String>) -> Self {
+        self.display_name = Some(name.into());
         self
     }
 
@@ -604,6 +617,14 @@ impl Daemon {
                 return Err(e!(Error::InvalidName { name: name.clone() }));
             }
         }
+        // PowerShell's Remove-ItemProperty reads wildcards in a Run value's name.
+        if let Some(name) = self.display_name.as_ref().filter(|name| {
+            name.is_empty()
+                || name.chars().count() > 256
+                || name.contains(['*', '?', '[', ']', '`'])
+        }) {
+            return Err(e!(Error::InvalidText { text: name.clone() }));
+        }
         // A trailing backslash would continue a systemd line onto the next.
         if let Some(text) = self.description.as_ref().filter(|d| d.ends_with('\\')) {
             return Err(e!(Error::InvalidText { text: text.clone() }));
@@ -614,7 +635,8 @@ impl Daemon {
             .chain(self.env.iter().flat_map(|(k, v)| [k, v]))
             .chain(&self.description)
             .chain(&self.version)
-            .chain(&self.label);
+            .chain(&self.label)
+            .chain(&self.display_name);
         for text in texts {
             if text.chars().any(char::is_control) {
                 return Err(e!(Error::InvalidText { text: text.clone() }));
@@ -637,6 +659,12 @@ impl Daemon {
     #[cfg(target_os = "macos")]
     pub(crate) fn launchd_label(&self) -> &str {
         self.label.as_deref().unwrap_or(&self.name)
+    }
+
+    /// Returns the display name, or the name when none is set.
+    #[cfg(any(windows, feature = "clap"))]
+    pub(crate) fn display_name_or_name(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.name)
     }
 
     /// Returns the description, or the name when none is set.
@@ -828,6 +856,8 @@ mod tests {
             .bundle_identifier("computer.n0.a/b")
             .validate()
             .unwrap_err();
+        let display_names = ["", "A*", "a\nb", &"a".repeat(257)]
+            .map(|name| Daemon::new("a").display_name(name).validate());
         let description = Daemon::new("a")
             .description("ends in \\")
             .validate()
@@ -835,6 +865,16 @@ mod tests {
 
         assert!(matches!(label, Error::InvalidName { .. }));
         assert!(matches!(bundle, Error::InvalidName { .. }));
+        for result in display_names {
+            assert!(
+                matches!(result, Err(Error::InvalidText { .. })),
+                "{result:?}"
+            );
+        }
+        Daemon::new("a")
+            .display_name("Iroh Share's app (beta)")
+            .validate()
+            .unwrap();
         assert!(matches!(description, Error::InvalidText { .. }));
     }
 

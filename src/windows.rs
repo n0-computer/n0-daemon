@@ -265,7 +265,7 @@ impl ServiceManager for WindowsService {
             ServiceAccess::CHANGE_CONFIG | ServiceAccess::QUERY_CONFIG | ServiceAccess::START;
         let info = ServiceInfo {
             name: OsString::from(&daemon.name),
-            display_name: OsString::from(&daemon.name),
+            display_name: OsString::from(daemon.display_name_or_name()),
             service_type: ServiceType::OWN_PROCESS,
             start_type: ServiceStartType::AutoStart,
             error_control: ServiceErrorControl::Normal,
@@ -516,6 +516,7 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
     let quoted = shell.quote(name);
     let image_path = shell.quote(&command_line(target));
     let description = shell.quote(daemon.description_or_name());
+    let display_name = shell.quote(daemon.display_name_or_name());
     // New-Service and the WMI method take the command line as one string. PowerShell 5
     // breaks the quotes inside it on the way to sc.exe.
     let mut commands = if is_service_installed(name) {
@@ -528,13 +529,15 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
             "if ($result.ReturnValue) { throw \"Changing the service failed with code \
              $($result.ReturnValue).\" }"
                 .into(),
-            format!("Set-Service -Name {quoted} -Description {description}"),
+            format!(
+                "Set-Service -Name {quoted} -DisplayName {display_name} -Description {description}"
+            ),
         ]
     } else {
         // New-Service makes a LocalSystem service. It stays disabled until
         // sc.exe gives it its own account.
         vec![format!(
-            "New-Service -Name {quoted} -DisplayName {quoted} -Description {description} \
+            "New-Service -Name {quoted} -DisplayName {display_name} -Description {description} \
              -BinaryPathName {image_path} -StartupType Disabled | Out-Null"
         )]
     };

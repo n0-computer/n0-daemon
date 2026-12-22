@@ -769,7 +769,8 @@ fn status_text(
                 Some(format!("Windows service {name}"))
             }
             None if cfg!(windows) => Some(format!(
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\{name}"
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\{}",
+                daemon.display_name_or_name()
             )),
             None => None,
         };
