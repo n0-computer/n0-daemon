@@ -47,6 +47,13 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 ";
+/// The settings of a system unit for a temporary user.
+///
+/// Without root, the service needs the capability to bind low ports.
+const DYNAMIC_USER: &str = "\
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+";
 /// The architectures a sandboxed unit may make system calls for, in systemd's names.
 ///
 /// The binary's architecture can differ from systemd's, as for a 64-bit binary
@@ -77,6 +84,13 @@ impl ServiceManager for Systemd {
     // StateDirectory= creates it for a system unit, and the daemon itself for a user unit.
     fn creates_data_dir(&self, _target: &Target<'_>) -> bool {
         true
+    }
+
+    // With DynamicUser=, systemd keeps /var/lib/<name> in /var/lib/private/<name> and
+    // links it, and the same for the cache. An earlier install may have set it.
+    fn private_dir(&self, target: &Target<'_>, dir: &Path) -> Option<PathBuf> {
+        let parent = dir.parent().filter(|_| target.scope == Scope::System)?;
+        Some(parent.join("private").join(dir.file_name()?))
     }
 
     fn check_reachable(&self, target: &Target<'_>) -> Result<(), Error> {
@@ -303,7 +317,15 @@ fn unit(daemon: &Daemon, scope: Scope, paths: &Paths) -> String {
                 .concat();
             (
                 format!("After=network-online.target\nWants=network-online.target\n{after}"),
-                format!("StateDirectory={}\n{cache}", daemon.name),
+                format!(
+                    "StateDirectory={}\n{cache}{}",
+                    daemon.name,
+                    if daemon.dynamic_user {
+                        DYNAMIC_USER
+                    } else {
+                        ""
+                    }
+                ),
                 if daemon.sandbox {
                     format!("{SANDBOX}SystemCallArchitectures={SYSTEM_CALL_ARCHITECTURES}\n")
                 } else {
@@ -584,6 +606,35 @@ mod tests {
     }
 
     #[test]
+    fn system_unit_runs_as_a_temporary_user_that_can_bind_low_ports() {
+        let daemon = Daemon::new("pigeons").dynamic_user(true);
+
+        let system = unit(&daemon, Scope::System, &paths());
+        let user = unit(&daemon, Scope::User, &paths());
+        let root = unit(&Daemon::new("pigeons"), Scope::System, &paths());
+
+        assert!(system.contains("DynamicUser=yes\n"), "{system}");
+        assert!(
+            system.contains("AmbientCapabilities=CAP_NET_BIND_SERVICE\n"),
+            "{system}"
+        );
+        assert!(!user.contains("DynamicUser"), "{user}");
+        assert!(!root.contains("DynamicUser"), "{root}");
+    }
+
+    #[test]
+    fn private_dir_is_in_the_private_directory_of_the_system_scope_only() {
+        let daemon = Daemon::new("pigeons");
+        let dir = Path::new("/var/lib/pigeons");
+
+        let system = Systemd.private_dir(&setup_target(&daemon, Scope::System), dir);
+        let user = Systemd.private_dir(&setup_target(&daemon, Scope::User), dir);
+
+        assert_eq!(system, Some(PathBuf::from("/var/lib/private/pigeons")));
+        assert_eq!(user, None);
+    }
+
+    #[test]
     fn system_unit_lets_systemd_create_a_cache_only_for_a_daemon_with_one() {
         let daemon = Daemon::new("pigeons").cache(true);
 
@@ -623,6 +674,7 @@ mod tests {
             .args(["a b", "c\"d", "$e", "%f"])
             .after("time-sync.target")
             .sandbox(true)
+            .dynamic_user(true)
             .cache(true);
         let path = dir.path().join("n0-daemon-test.service");
 

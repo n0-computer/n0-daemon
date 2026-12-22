@@ -129,6 +129,7 @@ These `Daemon` options change what the service does:
 | `start_record(true)` | The service records its version and arguments when it starts. `status` shows them, and an update plan names what it changes. |
 | `after("sshd")` | The Linux system service starts after sshd. Other platforms and user services ignore it. |
 | `sandbox(true)` | The Linux system service runs in a systemd sandbox. It can write only its data and cache directories, and sees no home directories. |
+| `dynamic_user(true)` | The Linux system service runs as a temporary user that systemd creates, and not as root. It can still bind ports below 1024. |
 | `cache(true)` | The daemon gets a cache directory, in `Dirs::cache`. Every uninstall removes it. |
 | `in_place(true)` | The service runs the binary where it is, as with `--inplace`. |
 | `bundle_identifier("computer.n0.app")` | On macOS, Login Items in System Settings shows the app's name and icon for the service. |

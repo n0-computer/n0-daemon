@@ -226,15 +226,21 @@ impl Plan {
         let copy = target.binary_copy();
         let binary = copy.clone().filter(|p| p.exists());
         let dirs = &target.paths.dirs;
-        let data_dir = Some(dirs.data.clone()).filter(|p| p.exists());
-        let config_dir = Some(dirs.config.clone()).filter(|p| *p != dirs.data && p.exists());
+        // A link counts even if its target is hidden, as for a temporary user without root.
+        let is_present = |path: &Path| path.symlink_metadata().is_ok();
+        let private_dir = |dir: &Path| {
+            let private = manager.private_dir(&target, dir)?;
+            (dir.is_symlink() || private.exists()).then_some(private)
+        };
+        let data_dir = Some(dirs.data.clone()).filter(|p| is_present(p));
+        let private_data_dir = private_dir(&dirs.data);
+        let config_dir = Some(dirs.config.clone()).filter(|p| *p != dirs.data && is_present(p));
         // Every uninstall removes the cache, and a purge of the data removes a cache inside it.
-        let cache_dir = dirs
-            .cache
-            .clone()
-            .filter(|p| p.exists() && !(purge && p.starts_with(&dirs.data)));
-        let has_files =
-            cache_dir.is_some() || (purge && (data_dir.is_some() || config_dir.is_some()));
+        let cache = (dirs.cache.as_deref()).filter(|p| !(purge && p.starts_with(&dirs.data)));
+        let cache_dir = cache.filter(|p| is_present(p)).map(Path::to_path_buf);
+        let private_cache_dir = cache.and_then(private_dir);
+        let has_data = data_dir.is_some() || private_data_dir.is_some() || config_dir.is_some();
+        let has_files = cache_dir.is_some() || private_cache_dir.is_some() || (purge && has_data);
         if state == RunState::NotInstalled && definition.is_none() && binary.is_none() && !has_files
         {
             return Err(e!(Error::NotInstalled {
@@ -248,7 +254,15 @@ impl Plan {
         let runs = observation
             .binary
             .unwrap_or_else(|| target.paths.binary.clone());
-        if copy.as_ref() != Some(&runs) && runs.exists() {
+        let record = fs::metadata(target.copy_record_file());
+        if matches!(record, Err(err) if err.kind() == io::ErrorKind::PermissionDenied) {
+            notes.push(format!(
+                "Without root rights, the plan cannot read {}. If an install copied {}, the \
+                 uninstall removes it too.",
+                dirs.data.display(),
+                runs.display()
+            ));
+        } else if copy.as_ref() != Some(&runs) && runs.exists() {
             notes.push(format!(
                 "{} stays, because no install copied it there.",
                 runs.display()
@@ -272,6 +286,7 @@ impl Plan {
         steps.extend(definition.map(|path| Step::RemoveDefinition { path }));
         steps.extend(binary.map(|path| Step::RemoveBinary { path }));
         steps.extend(cache_dir.map(|path| Step::RemoveCacheDir { path }));
+        steps.extend(private_cache_dir.map(|path| Step::RemoveCacheDir { path }));
         let log = target
             .paths
             .log_file
@@ -281,6 +296,7 @@ impl Plan {
         if purge {
             steps.extend(log.map(|path| Step::RemoveLog { path }));
             steps.extend(data_dir.map(|path| Step::RemoveDataDir { path }));
+            steps.extend(private_data_dir.map(|path| Step::RemoveDataDir { path }));
             steps.extend(config_dir.map(|path| Step::RemoveConfigDir { path }));
         } else {
             let record_file = target.record_file();
@@ -969,6 +985,10 @@ mod tests {
         fn observe(&self, _target: &Target<'_>) -> Observation {
             self.0.into()
         }
+
+        fn private_dir(&self, _target: &Target<'_>, dir: &Path) -> Option<PathBuf> {
+            Some(dir.parent()?.join("private").join(dir.file_name()?))
+        }
     }
 
     fn setup_target<'a>(daemon: &'a Daemon, dir: &Path, state: RunState) -> Target<'a> {
@@ -1298,6 +1318,68 @@ mod tests {
         assert!(!log.exists());
         assert!(!data_dir.exists());
         assert!(!config_dir.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn purge_removes_the_private_directories_of_a_temporary_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let mut target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
+        let (data, cache) = (dir.path().join("data"), dir.path().join("cache"));
+        let private = dir.path().join("private");
+        target.paths.dirs.cache = Some(cache.clone());
+        for name in ["data", "cache"] {
+            fs::create_dir_all(private.join(name)).unwrap();
+            fs::write(private.join(name).join("file"), "x").unwrap();
+            std::os::unix::fs::symlink(private.join(name), dir.path().join(name)).unwrap();
+        }
+
+        let plan = Plan::uninstall(target, true).unwrap();
+        plan.apply_with(|_, _| {}).unwrap();
+
+        assert_eq!(
+            plan.steps(),
+            [
+                Step::RemoveCacheDir {
+                    path: cache.clone()
+                },
+                Step::RemoveCacheDir {
+                    path: private.join("cache")
+                },
+                Step::RemoveDataDir { path: data.clone() },
+                Step::RemoveDataDir {
+                    path: private.join("data")
+                },
+            ]
+        );
+        assert_eq!(fs::read_dir(&private).unwrap().count(), 0);
+        assert!(data.symlink_metadata().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_without_rights_to_the_data_does_not_say_the_binary_stays() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let target = setup_target(&daemon, dir.path(), RunState::Stopped);
+        let (binary, data) = (target.paths.binary.clone(), target.paths.dirs.data.clone());
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::write(&binary, "").unwrap();
+        fs::create_dir(&data).unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let plan = Plan::uninstall(target, false);
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let notes = plan.unwrap().notes().join("\n");
+        assert!(notes.contains("Without root rights"), "{notes}");
+        assert!(!notes.contains("stays"), "{notes}");
     }
 
     #[test]

@@ -69,7 +69,9 @@ impl Scope {
 /// binary when it starts the service.
 ///
 /// A system service runs as root on Linux and macOS, and as the virtual
-/// account `NT SERVICE\<name>` on Windows. A user service runs as the user.
+/// account `NT SERVICE\<name>` on Windows. With [`Daemon::dynamic_user`], the
+/// Linux system service runs as a temporary user. A user service runs as the
+/// user.
 ///
 /// The methods that install and control the service block while they wait for
 /// the service manager, so async code calls them through
@@ -108,6 +110,7 @@ pub struct Daemon {
     pub(crate) after: Vec<String>,
     pub(crate) windows_firewall: bool,
     pub(crate) sandbox: bool,
+    pub(crate) dynamic_user: bool,
     pub(crate) has_cache: bool,
     pub(crate) start_record: bool,
     pub(crate) in_place: bool,
@@ -132,6 +135,7 @@ impl Daemon {
             after: Vec::new(),
             windows_firewall: false,
             sandbox: false,
+            dynamic_user: false,
             has_cache: false,
             start_record: false,
             in_place: IS_PACKAGED,
@@ -233,8 +237,8 @@ impl Daemon {
     /// Runs the Linux system service in a systemd sandbox.
     ///
     /// The service can then write only its data directory, and its cache
-    /// directory with [`Daemon::cache`]. It still runs as root, but in the
-    /// sandbox it:
+    /// directory with [`Daemon::cache`]. It still runs as root, unless
+    /// [`Daemon::dynamic_user`] is set. In the sandbox it:
     ///
     /// - cannot gain privileges
     /// - sees no home directories
@@ -246,6 +250,22 @@ impl Daemon {
     #[must_use]
     pub fn sandbox(mut self, enabled: bool) -> Self {
         self.sandbox = enabled;
+        self
+    }
+
+    /// Runs the Linux system service as a temporary user, and not as root.
+    ///
+    /// systemd creates the user each time the service starts, as with
+    /// `DynamicUser=yes`. The service can still bind ports below 1024. Its
+    /// binary and config files must be readable by every user.
+    ///
+    /// The data directory is then in `/var/lib/private`, and `/var/lib/<name>`
+    /// links to it. Only root and the service can read it, so `status` and
+    /// plans without root rights do not see the files in it. Other platforms
+    /// and user services ignore the setting.
+    #[must_use]
+    pub fn dynamic_user(mut self, enabled: bool) -> Self {
+        self.dynamic_user = enabled;
         self
     }
 

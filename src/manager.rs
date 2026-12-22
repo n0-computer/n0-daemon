@@ -1,6 +1,9 @@
 //! The service manager a daemon is installed into, one for each platform and scope.
 
-use std::{fmt, path::Path};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use crate::{
     Error, RunState, Scope, daemon::Target, files, platform, script::Shell, status::Observation,
@@ -74,6 +77,11 @@ pub(crate) trait ServiceManager: fmt::Debug {
     /// Returns whether the service manager creates the data directory when it starts the service.
     fn creates_data_dir(&self, _target: &Target<'_>) -> bool {
         false
+    }
+
+    /// Returns where the service manager keeps the files of `dir` for a temporary user.
+    fn private_dir(&self, _target: &Target<'_>, _dir: &Path) -> Option<PathBuf> {
+        None
     }
 
     /// Returns whether plans add and remove firewall rules.
