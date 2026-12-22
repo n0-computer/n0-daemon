@@ -200,7 +200,9 @@ jobs:
           data=$(sed -n 's/^ *Data: //p' status.txt)
           echo "installed binary: $installed, data: $data"
           $SUDO "$installed" daemon uninstall --$SCOPE --purge --yes
-          sleep 3
+          # On Windows a PowerShell process in the background removes the
+          # running binary, once the uninstall exits.
+          for _ in $(seq 30); do [ -e "$installed" ] || break; sleep 1; done
           code=0
           target/debug/examples/hello daemon status --$SCOPE > status.txt || code=$?
           cat status.txt
