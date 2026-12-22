@@ -102,6 +102,14 @@ impl Shell {
 
     /// Returns the commands copying the executable `from` to `to`.
     pub(crate) fn copy_binary(self, from: &Path, to: &Path) -> Vec<String> {
+        // A binary already in place only gets root as its owner.
+        if from == to && self != Shell::PowerShell {
+            let path = to.to_string_lossy();
+            return vec![
+                self.command("chown", ["root", &path]),
+                self.command("chmod", ["0755", &path]),
+            ];
+        }
         if let Some(install) = self.install_with_dirs(&from.to_string_lossy(), to) {
             return vec![install];
         }
@@ -307,6 +315,21 @@ mod tests {
         } else {
             assert_eq!(copy[0], "sudo mkdir -p /nonexistent-n0-daemon-test");
         }
+    }
+
+    #[test]
+    fn sh_gives_a_binary_in_place_to_root() {
+        let path = Path::new("/usr/local/bin/x");
+
+        let commands = Shell::Sh { is_sudo: true }.copy_binary(path, path);
+
+        assert_eq!(
+            commands,
+            [
+                "sudo chown root /usr/local/bin/x",
+                "sudo chmod 0755 /usr/local/bin/x"
+            ]
+        );
     }
 
     #[test]

@@ -642,7 +642,9 @@ fn write_definition(
         return Err(e!(Error::NoDefinition { scope }));
     };
     for step in plan.steps() {
-        if let Step::CopyBinary { from, to } = step {
+        if let Step::CopyBinary { from, to } = step
+            && from != to
+        {
             eprintln!(
                 "Note: the service runs {}, so copy {} there first.",
                 to.display(),

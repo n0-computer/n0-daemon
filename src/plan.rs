@@ -39,6 +39,8 @@ pub enum Step {
     /// Stops the running service.
     Stop,
     /// Copies the binary into place, replacing an older one.
+    ///
+    /// With the same `from` and `to`, it gives a binary already in place to root.
     CopyBinary {
         /// The binary that runs now.
         from: PathBuf,
@@ -528,9 +530,10 @@ fn service_binary(target: &Target<'_>) -> Result<(PathBuf, Option<PathBuf>), Err
         files::check_root_only(dir)?;
     }
     // The plan copies over an installed binary a user other than root can change.
-    let is_installed =
-        binary::is_same(&current, installed) && (!is_system || is_protected(&current, installed));
-    Ok((installed.clone(), (!is_installed).then_some(current)))
+    let is_same = binary::is_same(&current, installed);
+    let is_installed = is_same && (!is_system || is_protected(&current, installed));
+    let from = if is_same { installed.clone() } else { current };
+    Ok((installed.clone(), (!is_installed).then_some(from)))
 }
 
 /// Returns the link a Nix profile has to `binary`, if `binary` is in the Nix store.
@@ -620,6 +623,12 @@ fn step_text(step: &Step, target: &Target<'_>) -> String {
     let manager = target.manager;
     match step {
         Step::Stop => manager.step_text(ServiceStep::Stop, target),
+        Step::CopyBinary { from, to } if from == to => {
+            format!(
+                "Make root the owner of {}, so only root can change it",
+                to.display()
+            )
+        }
         Step::CopyBinary { from, to } => format!("Copy {} to {}", from.display(), to.display()),
         Step::CreateDataDir { path } if manager.has_data_dir_permissions(target) => format!(
             "Create the data directory {} and let only administrators change it",
@@ -719,6 +728,7 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
     match step {
         Step::Stop => manager.stop(target),
         Step::CopyBinary { from, to } => {
+            let is_in_place = from == to;
             // The plan copies the running binary. /proc/self/exe is that binary,
             // even if another file took its place at `from` since it started.
             let from = if cfg!(target_os = "linux") {
@@ -727,7 +737,12 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
                 from
             };
             binary::install(from, to)?;
-            files::write_file(&target.copy_record_file(), &format!("{}\n", to.display()))
+            // An uninstall keeps a binary the user put in place.
+            if is_in_place {
+                Ok(())
+            } else {
+                files::write_file(&target.copy_record_file(), &format!("{}\n", to.display()))
+            }
         }
         Step::CreateDataDir { path } => manager.create_data_dir(target, path),
         Step::WriteDefinition { path, contents } => files::write_file(path, contents),
@@ -1280,6 +1295,25 @@ mod tests {
         );
         assert!(!binary.exists());
         assert!(!record.exists());
+    }
+
+    #[test]
+    fn copy_over_a_binary_in_place_writes_no_copy_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
+        let binary = target.paths.binary.clone();
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::write(&binary, "binary").unwrap();
+
+        let step = Step::CopyBinary {
+            from: binary.clone(),
+            to: binary.clone(),
+        };
+        run_step(&step, &target).unwrap();
+
+        assert!(binary.exists());
+        assert!(!target.copy_record_file().exists());
     }
 
     #[test]
