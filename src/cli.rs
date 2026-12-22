@@ -572,9 +572,7 @@ fn control(
     send_output_to_first_run(elevated)?;
     let scope = flags.resolve(daemon)?;
     if if_installed
-        && has_nothing_to_control(manager::for_scope(scope).is_present(), || {
-            daemon.status(scope).state
-        })
+        && has_nothing_to_control(manager::is_present(scope), || daemon.status(scope).state)
     {
         return Ok(nothing_to_do(daemon, scope, false));
     }
@@ -710,7 +708,7 @@ fn uninstall_plan(
     match plan {
         Err(err)
             if if_installed
-                && is_nothing_installed(&err, manager::for_scope(scope).is_present(), || {
+                && is_nothing_installed(&err, manager::is_present(scope), || {
                     daemon.has_install_files(scope)
                 }) =>
         {

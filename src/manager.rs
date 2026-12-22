@@ -29,6 +29,7 @@ pub(crate) enum ServiceStep {
     RemoveFirewallRules,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 impl ServiceStep {
     /// Returns the text for the step, in general terms.
     pub(crate) fn text(self) -> String {
@@ -229,28 +230,30 @@ pub(crate) fn unmarked_definition(target: &Target<'_>) -> Option<String> {
 }
 
 /// Returns the service manager for `scope` on this platform.
-#[cfg(target_os = "linux")]
-pub(crate) fn for_scope(_scope: Scope) -> &'static dyn ServiceManager {
-    &crate::systemd::Systemd
-}
-
-/// Returns the service manager for `scope` on this platform.
-#[cfg(target_os = "macos")]
-pub(crate) fn for_scope(_scope: Scope) -> &'static dyn ServiceManager {
-    &crate::launchd::Launchd
-}
-
-/// Returns the service manager for `scope` on this platform.
-#[cfg(windows)]
-pub(crate) fn for_scope(scope: Scope) -> &'static dyn ServiceManager {
+#[cfg_attr(
+    any(target_os = "linux", target_os = "macos", windows),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "other platforms have no service manager"
+    )
+)]
+pub(crate) fn for_scope(scope: Scope) -> Result<&'static dyn ServiceManager, Error> {
     match scope {
-        Scope::System => &crate::windows::WindowsService,
-        Scope::User => &crate::windows_user::RunKey,
+        #[cfg(target_os = "linux")]
+        _ => Ok(&crate::systemd::Systemd),
+        #[cfg(target_os = "macos")]
+        _ => Ok(&crate::launchd::Launchd),
+        #[cfg(windows)]
+        Scope::System => Ok(&crate::windows::WindowsService),
+        #[cfg(windows)]
+        Scope::User => Ok(&crate::windows_user::RunKey),
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        _ => Err(n0_error::e!(Error::Unsupported { scope })),
     }
 }
 
-/// Returns the service manager for `scope` on this platform.
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-pub(crate) fn for_scope(_scope: Scope) -> &'static dyn ServiceManager {
-    &crate::unsupported::Unsupported
+/// Returns whether the service manager of `scope` runs on this machine at all.
+#[cfg(feature = "clap")]
+pub(crate) fn is_present(scope: Scope) -> bool {
+    for_scope(scope).is_ok_and(ServiceManager::is_present)
 }

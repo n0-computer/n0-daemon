@@ -717,7 +717,7 @@ impl Daemon {
             daemon: self,
             scope,
             paths: self.paths(scope)?,
-            manager: manager::for_scope(scope),
+            manager: manager::for_scope(scope)?,
         })
     }
 

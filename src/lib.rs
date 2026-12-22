@@ -87,8 +87,6 @@ mod serve;
 mod status;
 #[cfg(target_os = "linux")]
 mod systemd;
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-mod unsupported;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
