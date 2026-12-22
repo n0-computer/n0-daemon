@@ -22,6 +22,12 @@ pub enum Error {
         /// The rejected text.
         text: String,
     },
+    /// A service definition needs the absolute path of its binary.
+    #[error("{} is not an absolute path, and the service needs one for its binary", path.display())]
+    RelativePath {
+        /// The relative path.
+        path: PathBuf,
+    },
     /// The platform has no supported service manager.
     #[error("{scope} services are not supported on this platform")]
     Unsupported {

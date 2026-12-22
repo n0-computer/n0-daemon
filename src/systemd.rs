@@ -107,6 +107,11 @@ impl ServiceManager for Systemd {
         }
     }
 
+    #[cfg(feature = "clap")]
+    fn is_present(&self) -> bool {
+        Path::new(BOOTED_DIR).is_dir()
+    }
+
     fn check_installable(&self, target: &Target<'_>) -> Result<(), Error> {
         self.check_reachable(target)?;
         if target.scope == Scope::System && Path::new(NIXOS_MARKER).exists() {
@@ -574,8 +579,8 @@ fn parse_show(stdout: &str) -> Observation {
     };
     // A unit waiting to restart after a crash is `activating`, in the `auto-restart` substate.
     let restarting = property("SubState").is_some_and(|sub| sub.starts_with("auto-restart"));
-    // systemd always loads a package's unit. While the unit is disabled and stopped, it
-    // counts as not installed.
+    // systemd always loads a package's unit. While the unit is disabled and stopped, status
+    // and installs count it as not installed.
     let is_package_unit = property("FragmentPath").is_some_and(|path| {
         PACKAGE_UNIT_DIRS
             .iter()
@@ -587,7 +592,6 @@ fn parse_show(stdout: &str) -> Observation {
         (_, Some("active" | "reloading" | "activating" | "deactivating")) => RunState::Running,
         (Some("not-found"), _) => RunState::NotInstalled,
         (Some(_), Some("failed")) => RunState::Failed,
-        (Some(_), Some("inactive")) if is_package_unit && is_disabled => RunState::NotInstalled,
         (Some(_), Some(_)) => RunState::Stopped,
         _ => RunState::Unknown,
     };
@@ -613,6 +617,7 @@ fn parse_show(stdout: &str) -> Observation {
                     .collect()
             }),
         definition: property("FragmentPath").map(PathBuf::from),
+        is_unused_package_unit: is_package_unit && is_disabled && state == RunState::Stopped,
     }
 }
 
@@ -873,11 +878,13 @@ mod tests {
             binary: Some(binary),
         };
 
-        let same = Systemd.matches_package(&setup_target(&daemon, Scope::System), &package);
-        let changed = Systemd.matches_package(&setup_target(&other, Scope::System), &package);
+        let environment = Daemon::new("hello").arg("run").env("RUST_LOG", "debug");
+        let matches =
+            |daemon| Systemd.matches_package(&setup_target(daemon, Scope::System), &package);
 
-        assert!(same);
-        assert!(!changed);
+        assert!(matches(&daemon));
+        assert!(!matches(&other));
+        assert!(!matches(&environment));
     }
 
     #[test]
@@ -977,6 +984,7 @@ mod tests {
                 binary: Some(PathBuf::from("/usr/bin/x")),
                 args: Some(vec!["run".into()]),
                 definition: Some(PathBuf::from("/usr/lib/systemd/system/x.service")),
+                is_unused_package_unit: false,
             }
         );
     }
@@ -1002,13 +1010,14 @@ mod tests {
                 "LoadState=loaded\nActiveState=inactive\nUnitFileState={unit_state}\n\
                  FragmentPath=/usr/lib/systemd/user/x.service\n"
             ))
-            .state
         };
-        assert_eq!(package("disabled"), RunState::NotInstalled);
-        assert_eq!(package("enabled"), RunState::Stopped);
+        let unused = package("disabled");
+        assert_eq!(unused.state, RunState::Stopped);
+        assert_eq!(unused.install_state(), RunState::NotInstalled);
+        assert!(!package("enabled").is_unused_package_unit);
         let own = "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n\
                    FragmentPath=/etc/systemd/system/x.service\n";
-        assert_eq!(parse_show(own).state, RunState::Stopped);
+        assert_eq!(parse_show(own).install_state(), RunState::Stopped);
         assert_eq!(parse_show("").state, RunState::Unknown);
     }
 }

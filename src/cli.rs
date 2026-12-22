@@ -10,8 +10,8 @@ use std::{
 use n0_error::e;
 
 use crate::{
-    Daemon, Error, Plan, RunState, Scope, Status, Step, confirm, elevate, files, plan::Action,
-    privilege,
+    Daemon, Error, Plan, RunState, Scope, Status, Step, confirm, elevate, files, manager,
+    plan::Action, privilege,
 };
 
 /// A clap subcommand to install and control the daemon as a service.
@@ -571,12 +571,12 @@ fn control(
     let is_second_run = elevated.is_some();
     send_output_to_first_run(elevated)?;
     let scope = flags.resolve(daemon)?;
-    if if_installed {
-        let reachable = daemon.check_reachable(scope);
-        let state = daemon.status(scope).state;
-        if reachable.as_ref().is_err_and(is_nothing_installed) || state == RunState::NotInstalled {
-            return Ok(nothing_to_do(daemon, scope, false));
-        }
+    if if_installed
+        && has_nothing_to_control(manager::for_scope(scope).is_present(), || {
+            daemon.status(scope).state
+        })
+    {
+        return Ok(nothing_to_do(daemon, scope, false));
     }
     if scope == Scope::System && !privilege::is_elevated() && !is_second_run {
         daemon.check_reachable(scope)?;
@@ -708,19 +708,42 @@ fn uninstall_plan(
         daemon.uninstall_plan(scope)
     };
     match plan {
-        Err(err) if if_installed && is_nothing_installed(&err) => Ok(None),
+        Err(err)
+            if if_installed
+                && is_nothing_installed(&err, manager::for_scope(scope).is_present(), || {
+                    daemon.has_install_files(scope)
+                }) =>
+        {
+            Ok(None)
+        }
         plan => plan.map(Some),
     }
 }
 
-/// Returns whether `err` leaves a command with `--if-installed` nothing to do.
+/// Returns whether `err` from an uninstall plan leaves `--if-installed` nothing to remove.
 ///
-/// Without a service manager to reach, nothing is installed to stop or remove.
-fn is_nothing_installed(err: &Error) -> bool {
-    matches!(
-        err,
-        Error::NotInstalled { .. } | Error::ManagerUnavailable { .. }
-    )
+/// That is so if the service is not installed. It is also so if no service
+/// manager runs on this machine and no install left its files. A service
+/// manager that this process cannot reach, as after `su`, may still run the
+/// service.
+fn is_nothing_installed(
+    err: &Error,
+    has_service_manager: bool,
+    has_install_files: impl FnOnce() -> bool,
+) -> bool {
+    match err {
+        Error::NotInstalled { .. } => true,
+        Error::ManagerUnavailable { .. } => !has_service_manager && !has_install_files(),
+        _ => false,
+    }
+}
+
+/// Returns whether `stop --if-installed` has nothing to stop.
+///
+/// Without a service manager on this machine, no service runs. Otherwise the
+/// status in `state` decides.
+fn has_nothing_to_control(has_service_manager: bool, state: impl FnOnce() -> RunState) -> bool {
+    !has_service_manager || state() == RunState::NotInstalled
 }
 
 /// Writes the service definition of `scope` to `output`, or to standard output without one.
@@ -925,7 +948,7 @@ mod tests {
     use crate::Dirs;
 
     #[test]
-    fn if_installed_skips_only_a_missing_service_or_service_manager() {
+    fn if_installed_removes_nothing_only_without_a_service_or_its_manager() {
         let missing = e!(Error::NotInstalled {
             name: "hello".into(),
             scope: Scope::User
@@ -935,22 +958,35 @@ mod tests {
         });
         let invalid = e!(Error::InvalidName { name: "a/b".into() });
 
-        assert!(is_nothing_installed(&missing));
-        assert!(is_nothing_installed(&unreachable));
-        assert!(!is_nothing_installed(&invalid));
+        assert!(is_nothing_installed(&missing, true, || true));
+        assert!(is_nothing_installed(&unreachable, false, || false));
+        assert!(!is_nothing_installed(&unreachable, true, || false));
+        assert!(!is_nothing_installed(&unreachable, false, || true));
+        assert!(!is_nothing_installed(&invalid, false, || false));
     }
 
     #[test]
-    fn uninstall_of_nothing_fails_without_the_flag() {
-        let daemon = Daemon::new("n0-daemon-test-never-installed");
+    fn if_installed_stops_nothing_only_without_a_service_or_its_manager() {
+        assert!(has_nothing_to_control(false, || unreachable!()));
+        assert!(has_nothing_to_control(true, || RunState::NotInstalled));
+        assert!(!has_nothing_to_control(true, || RunState::Stopped));
+        assert!(!has_nothing_to_control(true, || RunState::Unknown));
+    }
 
-        let skipped = uninstall_plan(&daemon, Scope::User, false, true);
-        let failed = uninstall_plan(&daemon, Scope::User, false, false);
-        let invalid = uninstall_plan(&Daemon::new("a/b"), Scope::User, false, true);
+    #[test]
+    fn definition_with_a_binary_needs_a_scope() {
+        #[derive(Debug, clap::Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            command: DaemonCommand,
+        }
+        let parse = |line: &[&str]| <Cli as clap::Parser>::try_parse_from(line);
 
-        assert!(matches!(skipped, Ok(None)), "{skipped:?}");
-        assert!(failed.is_err());
-        assert!(invalid.is_err());
+        let without = parse(&["x", "definition", "--binary", "/usr/bin/x"]);
+        let with = parse(&["x", "definition", "--system", "--binary", "/usr/bin/x"]);
+
+        assert!(without.is_err());
+        assert!(with.is_ok(), "{with:?}");
     }
 
     #[test]

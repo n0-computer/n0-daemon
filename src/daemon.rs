@@ -459,8 +459,8 @@ impl Daemon {
     pub fn definition(&self, scope: Scope, binary: &Path) -> Result<Option<String>, Error> {
         files::check_path(binary)?;
         if !binary.is_absolute() {
-            return Err(e!(Error::InvalidText {
-                text: binary.to_string_lossy().into_owned()
+            return Err(e!(Error::RelativePath {
+                path: binary.to_path_buf()
             }));
         }
         let mut target = self.target(scope)?;
@@ -534,6 +534,7 @@ impl Daemon {
         let observation = target.as_ref().map_or(RunState::Unknown.into(), |target| {
             target.manager.observe(target)
         });
+        let state = observation.install_state();
         let record = target.as_ref().and_then(Target::record);
         let mut paths = target.map(|target| target.paths);
         if let Some(paths) = &mut paths {
@@ -544,7 +545,7 @@ impl Daemon {
         }
         Status {
             scope,
-            state: observation.state,
+            state,
             pid: observation.pid,
             since: observation.since,
             version: record.as_ref().and_then(|record| record.version.clone()),
@@ -678,6 +679,15 @@ impl Daemon {
             }
         }
         Ok(())
+    }
+
+    /// Returns whether an install left its own files in `scope`: a definition or a copy record.
+    #[cfg(feature = "clap")]
+    pub(crate) fn has_install_files(&self, scope: Scope) -> bool {
+        self.target(scope).is_ok_and(|target| {
+            let definition = target.paths.definition.as_deref();
+            definition.is_some_and(Path::exists) || target.copy_record_file().exists()
+        })
     }
 
     /// Returns the launchd label.
@@ -823,6 +833,8 @@ mod tests {
         assert!(unit.contains("ExecStart=/usr/bin/hello run\n"), "{unit}");
         let newline = daemon.definition(Scope::System, Path::new("/usr/bin/a\nb"));
         assert!(matches!(newline, Err(Error::InvalidText { .. })));
+        let relative = daemon.definition(Scope::System, Path::new("bin/hello"));
+        assert!(matches!(relative, Err(Error::RelativePath { .. })));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]

@@ -87,6 +87,23 @@ pub(crate) struct Observation {
     /// The arguments after the binary, if the service manager shows them word by word.
     pub(crate) args: Option<Vec<String>>,
     pub(crate) definition: Option<PathBuf>,
+    /// Whether the service is a package's, and stopped and disabled.
+    ///
+    /// systemd loads every package's unit, so the unit is there even if nobody installed it.
+    pub(crate) is_unused_package_unit: bool,
+}
+
+impl Observation {
+    /// Returns the state for status and installs, where an unused package's unit is not installed.
+    ///
+    /// A start or stop still acts on such a unit.
+    pub(crate) fn install_state(&self) -> RunState {
+        if self.is_unused_package_unit {
+            RunState::NotInstalled
+        } else {
+            self.state
+        }
+    }
 }
 
 impl From<RunState> for Observation {
@@ -98,6 +115,7 @@ impl From<RunState> for Observation {
             binary: None,
             args: None,
             definition: None,
+            is_unused_package_unit: false,
         }
     }
 }

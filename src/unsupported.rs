@@ -59,6 +59,11 @@ impl ServiceManager for Unsupported {
     fn observe(&self, _target: &Target<'_>) -> Observation {
         RunState::Unknown.into()
     }
+
+    #[cfg(feature = "clap")]
+    fn is_present(&self) -> bool {
+        false
+    }
 }
 
 /// Returns the error for the target's scope.

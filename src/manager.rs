@@ -56,6 +56,14 @@ pub(crate) trait ServiceManager: fmt::Debug {
         Ok(())
     }
 
+    /// Returns whether the service manager runs on this machine at all.
+    ///
+    /// It may run while this process cannot reach it, as after `su` for a user service.
+    #[cfg(feature = "clap")]
+    fn is_present(&self) -> bool {
+        true
+    }
+
     /// Checks that this process can install the service into the manager, or remove it.
     fn check_installable(&self, target: &Target<'_>) -> Result<(), Error> {
         self.check_reachable(target)

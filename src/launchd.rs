@@ -339,6 +339,7 @@ fn parse_print(stdout: &str) -> Observation {
         binary: value("program").map(PathBuf::from),
         args: arguments(stdout),
         definition: value("path").map(PathBuf::from),
+        is_unused_package_unit: false,
     }
 }
 

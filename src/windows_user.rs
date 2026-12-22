@@ -253,6 +253,7 @@ impl ServiceManager for RunKey {
                 binary,
                 args: None,
                 definition: None,
+                is_unused_package_unit: false,
             }
         } else if command.is_some() {
             Observation {

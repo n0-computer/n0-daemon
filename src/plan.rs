@@ -30,7 +30,7 @@ const PACKAGE_UNINSTALL_HINT: &str = "Remove it with the package manager.";
 /// The hint for an install with other arguments or environment than the package's service.
 const PACKAGE_CHANGE_HINT: &str = "The package's unit has other arguments or environment \
      variables than this install. Pass --override to write a unit to /etc that takes precedence \
-     over it, or change the package's unit with `systemctl edit`.";
+     over it. Or set them in a drop-in with `systemctl edit`, and run install without them.";
 
 /// The directory Nix keeps its packages in.
 const NIX_STORE: &str = "/nix/store";
@@ -156,7 +156,7 @@ impl Plan {
         let moved = fallback_note(&target, &binary);
         target.paths.binary.clone_from(&binary);
         let observation = manager.observe(&target);
-        let state = observation.state;
+        let state = observation.install_state();
         let mut steps = Vec::new();
         if let Some(from) = source {
             steps.push(Step::CopyBinary { from, to: binary });
@@ -206,7 +206,7 @@ impl Plan {
         let (binary, source) = service_binary(&target)?;
         let moved = fallback_note(&target, &binary);
         target.paths.binary.clone_from(&binary);
-        let state = manager.state(&target);
+        let state = manager.observe(&target).install_state();
         let mut steps = Vec::new();
         if manager.has_stop_before_update() && state.is_known_installed() {
             steps.push(Step::Stop);
@@ -236,8 +236,7 @@ impl Plan {
         let (daemon, manager) = (target.daemon, target.manager);
         check_own(&target, MANAGE_HINT)?;
         let observation = manager.observe(&target);
-        let state = observation.state;
-        let package = package_to_disable(&target, &observation)?;
+        let state = observation.install_state();
         let definition = target.paths.definition.clone().filter(|p| p.exists());
         let copy = target.binary_copy();
         let binary = copy.clone().filter(|p| p.exists());
@@ -257,6 +256,7 @@ impl Plan {
         let private_cache_dir = cache.and_then(private_dir);
         let has_data = data_dir.is_some() || private_data_dir.is_some() || config_dir.is_some();
         let has_files = cache_dir.is_some() || private_cache_dir.is_some() || (purge && has_data);
+        // This check comes before the package check, so that every binary reports NotInstalled.
         if state == RunState::NotInstalled && definition.is_none() && binary.is_none() && !has_files
         {
             return Err(e!(Error::NotInstalled {
@@ -264,6 +264,7 @@ impl Plan {
                 scope: target.scope
             }));
         }
+        let package = package_to_disable(&target, &observation)?;
         let mut steps = Vec::new();
         let mut notes = Vec::new();
         // The binary the service runs stays, unless an install copied it.
@@ -383,6 +384,7 @@ impl Plan {
         steps.push(Step::Start);
         // The plan names the package's files, for an app's hooks to read.
         let mut target = target.clone();
+        let state = observation.install_state();
         let binary = observation.binary.or(package.binary);
         target.paths.binary = binary.unwrap_or(target.paths.binary);
         target.paths.definition = Some(package.path.clone());
@@ -391,7 +393,7 @@ impl Plan {
             "The service uses {} from the package.",
             package.path.display()
         ));
-        let action = install_action(observation.state, &target);
+        let action = install_action(state, &target);
         let mut plan = Self::new(target, action, steps, notes);
         plan.is_manual_install = is_manual;
         Ok(Some(plan))
@@ -1392,6 +1394,7 @@ mod tests {
         unit: PathBuf,
         binary: Option<PathBuf>,
         matches: bool,
+        is_unused: bool,
     }
 
     impl ServiceManager for FakePackage {
@@ -1442,6 +1445,7 @@ mod tests {
             Observation {
                 binary: self.binary.clone(),
                 definition: Some(self.unit.clone()),
+                is_unused_package_unit: self.is_unused,
                 ..RunState::Stopped.into()
             }
         }
@@ -1462,11 +1466,34 @@ mod tests {
             unit,
             binary,
             matches,
+            is_unused: false,
         }));
         Target {
             manager,
             ..setup_target(daemon, dir, RunState::Stopped)
         }
+    }
+
+    #[test]
+    fn uninstall_of_an_unused_package_unit_says_not_installed_from_any_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let manager = Box::leak(Box::new(FakePackage {
+            unit: dir.path().join("usr-lib").join("hello.service"),
+            binary: Some(dir.path().join("other")),
+            matches: true,
+            is_unused: true,
+        }));
+        let target = Target {
+            manager,
+            ..setup_target(&daemon, dir.path(), RunState::Stopped)
+        };
+
+        let err = Plan::uninstall(target.clone(), false).unwrap_err();
+        let state = manager.state(&target);
+
+        assert!(matches!(err, Error::NotInstalled { .. }), "{err}");
+        assert_eq!(state, RunState::Stopped);
     }
 
     #[test]

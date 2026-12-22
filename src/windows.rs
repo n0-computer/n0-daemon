@@ -440,6 +440,7 @@ impl ServiceManager for WindowsService {
                     binary: configured_binary(target),
                     args: None,
                     definition: None,
+                    is_unused_package_unit: false,
                 }
             }
             Err(err) => {
