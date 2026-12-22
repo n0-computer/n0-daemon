@@ -165,9 +165,6 @@ impl ServiceManager for RunKey {
     }
 
     /// Starts the daemon in the background, and waits until it holds its lock.
-    ///
-    /// It runs the command line the install wrote to the Run key, so it gets the
-    /// installed arguments whatever the caller's [`Daemon`] holds.
     fn start(&self, target: &Target<'_>) -> Result<(), Error> {
         let (daemon, paths) = (target.daemon, &target.paths);
         if is_running(daemon, paths) {
@@ -180,7 +177,8 @@ impl ServiceManager for RunKey {
                 scope: Scope::User
             })
         })?;
-        // After an install in place, the Run value names a binary other than paths.binary.
+        // The Run value holds the installed binary and arguments, and these may differ from the
+        // caller's, as after an install in place.
         let command = if let Some((program, args)) = windows::split_command(&registered) {
             let mut command = Command::new(program);
             command.raw_arg(args);
@@ -254,10 +252,7 @@ impl ServiceManager for RunKey {
     }
 }
 
-/// Runs `command` with the daemon's environment, without a console window.
-///
-/// The output goes to the log, so errors before the daemon opens the log itself
-/// are kept.
+/// Runs `command` with the daemon's environment and its output in the log, without a window.
 fn spawn_hidden(daemon: &Daemon, paths: &Paths, mut command: Command) -> Result<(), Error> {
     let (stdout, stderr) = match &paths.log_file {
         Some(log) => {
@@ -290,9 +285,7 @@ fn spawn_hidden(daemon: &Daemon, paths: &Paths, mut command: Command) -> Result<
 
 /// Starts the daemon again without a window and with its environment, if Windows started it.
 ///
-/// Returns whether it did, and so whether this process should exit. A process
-/// from `start` has the scope variable set, and a process in a terminal shares
-/// the terminal's console. Neither starts again.
+/// Returns whether it did, and so whether this process should exit.
 pub(crate) fn relaunch_hidden(daemon: &Daemon, paths: &Paths) -> Result<bool, Error> {
     if !needs_relaunch(std::env::var_os(SCOPE_ENV).is_some(), console_processes()) {
         return Ok(false);
@@ -304,10 +297,9 @@ pub(crate) fn relaunch_hidden(daemon: &Daemon, paths: &Paths) -> Result<bool, Er
 }
 
 /// Returns whether a process must start again to get the daemon's environment.
-///
-/// At sign-in Windows gives the process a console window of its own, or no
-/// console under the `detached` console allocation policy.
 fn needs_relaunch(has_scope_env: bool, console_processes: u32) -> bool {
+    // At sign-in Windows gives the process a console window of its own, or none
+    // under the `detached` policy. A process from `start` has the variable set.
     !has_scope_env && console_processes <= 1
 }
 
@@ -335,10 +327,7 @@ fn is_running(daemon: &Daemon, paths: &Paths) -> bool {
     matches!(file.try_lock(), Err(TryLockError::WouldBlock))
 }
 
-/// The lock of a running user daemon, held until it is dropped.
-///
-/// Windows has no service manager for a single user. The lock tells `status`
-/// and `stop` that the daemon runs, and a stop file asks the daemon to exit.
+/// The lock `status` and `stop` look for, held by a running user daemon until it is dropped.
 pub(crate) struct Instance {
     _lock: File,
     pid_file: PathBuf,
@@ -347,13 +336,12 @@ pub(crate) struct Instance {
 }
 
 impl Instance {
-    /// Takes the daemon's lock and sends its output to its log file.
-    ///
-    /// The returned instance cancels `token` when `stop` creates the stop file.
+    /// Takes the daemon's lock, and cancels `token` when `stop` creates the stop file.
     ///
     /// # Errors
     ///
-    /// Returns an error if another process of the daemon holds the lock.
+    /// Returns [`Error::AlreadyRunning`] if another process of the daemon holds
+    /// the lock.
     pub(crate) fn hold(
         daemon: &Daemon,
         paths: &Paths,

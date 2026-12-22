@@ -7,10 +7,6 @@ use windows_sys::Win32::Security::{TOKEN_ELEVATION, TokenElevation};
 use crate::{Error, Scope, script::Shell};
 
 /// Checks that the process may install and control services in `scope`.
-///
-/// A system service needs root, or administrator rights on Windows. Root must
-/// not manage a user service on Linux or macOS, because the service would then
-/// go into root's home.
 pub(crate) fn check(scope: Scope) -> Result<(), Error> {
     let elevated = is_elevated();
     match scope {
@@ -29,6 +25,7 @@ pub(crate) fn check(scope: Scope) -> Result<(), Error> {
             };
             Err(e!(Error::NotPrivileged { hint }))
         }
+        // A user service of root would go into root's home.
         Scope::User if elevated && cfg!(unix) => Err(e!(Error::NotPrivileged {
             hint: "a user service belongs to your own user. Run the command again without sudo."
                 .into()
@@ -55,10 +52,8 @@ pub fn is_elevated() -> bool {
 }
 
 /// Returns the command line of this process, for the user to run again in sh or PowerShell.
-///
-/// It names the running binary by its path, because a bare name might find
-/// another, such as an older installed copy, in root's search path.
 fn rerun_command() -> String {
+    // A bare name might find another binary, such as an older copy, in root's search path.
     let exe = std::env::current_exe()
         .map(std::path::PathBuf::into_os_string)
         .unwrap_or_default();

@@ -1,21 +1,9 @@
 //! Installs a binary as a system or user service, and runs it as one.
 //!
-//! A program describes itself as a [`Daemon`]. It then gets commands to
-//! install, uninstall, start, stop and inspect itself on these platforms:
-//!
-//! - Linux, with systemd.
-//! - macOS, with launchd.
-//! - Windows, with the service control manager, or a sign-in entry for the
-//!   user scope.
-//!
-//! An install copies the running binary into the standard location for the
-//! [`Scope`], such as `/usr/local/bin` or `~/.local/bin`, so a single
-//! downloaded binary can install itself. The service runs the binary's own
-//! entry point through [`Daemon::serve`]. For a user who installs by hand,
-//! [`Daemon::manual_install_plan`] gives the same install as commands.
-//!
-//! With the `clap` feature, `DaemonCommand` adds all of this as a
-//! subcommand.
+//! A [`Daemon`] installs, controls and serves itself with systemd on Linux,
+//! launchd on macOS, and the service control manager or a sign-in entry on
+//! Windows. With the `clap` feature, `DaemonCommand` adds its commands to an
+//! app's command line.
 //!
 //! # Examples
 //!

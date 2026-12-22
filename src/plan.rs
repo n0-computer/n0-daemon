@@ -48,9 +48,7 @@ const NIX_ROOT_PROFILES: [&str; 2] = [
 pub enum Step {
     /// Stops the running service.
     Stop,
-    /// Copies the binary into place, over an older one.
-    ///
-    /// With the same `from` and `to`, it gives a binary already in place to root.
+    /// Copies the binary into place, or with the same `from` and `to` gives it to root.
     CopyBinary {
         /// The binary that runs now.
         from: PathBuf,
@@ -128,9 +126,7 @@ pub enum Action {
     Uninstall,
 }
 
-/// The steps that install or remove a daemon, to show before they run.
-///
-/// Its `Display` lists the steps and notes for the user to confirm.
+/// The steps installing or removing a daemon, listed by `Display` for the user to confirm.
 #[derive(Debug, Clone, derive_more::Display)]
 #[display("{}", self.text())]
 pub struct Plan {
@@ -146,9 +142,7 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Returns the plan that installs the running binary as the target's daemon.
-    ///
-    /// With `is_manual`, the plan is for the user to run by hand.
+    /// Returns the plan to install this binary as the target's daemon, by hand if `is_manual`.
     pub(crate) fn install(mut target: Target<'_>, is_manual: bool) -> Result<Self, Error> {
         let (daemon, manager) = (target.daemon, target.manager);
         check_install(&target)?;
@@ -175,7 +169,7 @@ impl Plan {
                 path: target.paths.dirs.data.clone(),
             });
         }
-        // The service keeps running until the restart, because the plan's session may run through it.
+        // The service runs until the restart, because the plan's session may run through it.
         let has_stop = !is_manual && manager.has_stop_before_start() && state.is_known_installed();
         push_service_steps(&mut steps, &target, has_stop)?;
 
@@ -202,9 +196,7 @@ impl Plan {
         Ok(plan)
     }
 
-    /// Returns the plan to remove the target's daemon.
-    ///
-    /// With `purge`, the plan also removes its data, config and log.
+    /// Returns the plan to remove the target's daemon, and with `purge` its data, config and log.
     pub(crate) fn uninstall(mut target: Target<'_>, purge: bool) -> Result<Self, Error> {
         let (daemon, manager) = (target.daemon, target.manager);
         check_own(&target, MANAGE_HINT)?;
@@ -326,9 +318,6 @@ impl Plan {
     }
 
     /// Returns the plan to enable a package's service of the daemon, or `None` without one.
-    ///
-    /// Only the package's own binary may enable it, so that an install never
-    /// hides the package's unit behind another.
     fn enable_package(target: &Target<'_>, is_manual: bool) -> Result<Option<Self>, Error> {
         let manager = target.manager;
         let package = package_in_effect(target).filter(|_| !target.daemon.override_foreign);
@@ -406,8 +395,8 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotPrivileged`] if the rights are missing. Its message
-    /// holds the command to run again with them.
+    /// Returns [`Error::NotPrivileged`], with the command to run again, if the
+    /// rights are missing.
     pub fn check_privileges(&self) -> Result<(), Error> {
         privilege::check(self.scope)
     }
@@ -434,8 +423,6 @@ impl Plan {
     }
 
     /// Returns the definition the plan writes, or the one for the binary of a package's service.
-    ///
-    /// A plan for a package's service writes no definition of its own.
     #[cfg(feature = "clap")]
     pub(crate) fn service_definition(&self) -> Result<Option<String>, Error> {
         match self.definition() {
@@ -444,18 +431,13 @@ impl Plan {
         }
     }
 
-    /// Returns the steps as commands for the user to run by hand.
-    ///
-    /// The commands are for sh on Unix, with sudo for the system scope, and for
-    /// PowerShell on Windows. Comments name each step and the plan's notes.
+    /// Returns the steps as commands for the user to run by hand, in sh or PowerShell.
     #[must_use]
     pub fn script(&self) -> String {
         self.script_with(None)
     }
 
     /// Returns the script, and writes the definition with the command `definition` if given.
-    ///
-    /// The script then holds no copy of the definition.
     pub(crate) fn script_with(&self, definition: Option<&[String]>) -> String {
         let shell = Shell::new(self.scope);
         let target = self.target();
@@ -495,20 +477,16 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// Returns an error if the process lacks the rights the scope needs, or if a
-    /// step fails.
+    /// If the process lacks the rights the scope needs, or a step fails.
     pub fn apply(&self) -> Result<(), Error> {
         self.apply_with(|_, _| {})
     }
 
-    /// Runs the steps in order like [`Plan::apply`], and calls `before_step` before each.
-    ///
-    /// `before_step` gets the index and the text of the step.
+    /// Runs the steps like [`Plan::apply`], and calls `before_step` with each one's index and text.
     ///
     /// # Errors
     ///
-    /// Returns an error if the process lacks the rights the scope needs, or if a
-    /// step fails.
+    /// If the process lacks the rights the scope needs, or a step fails.
     pub fn apply_with(&self, mut before_step: impl FnMut(usize, &str)) -> Result<(), Error> {
         self.check_privileges()?;
         let target = self.target();
@@ -614,10 +592,6 @@ fn package_in_effect(target: &Target<'_>) -> Option<PackageDefinition> {
 }
 
 /// Returns the definition of a package's service that an uninstall disables, if there is one.
-///
-/// # Errors
-///
-/// Returns [`Error::PackageService`] if this process does not run the package's binary.
 fn package_to_disable(
     target: &Target<'_>,
     observation: &Observation,
@@ -635,9 +609,6 @@ fn package_to_disable(
 }
 
 /// Returns whether this process runs the binary of the package's service.
-///
-/// The binary is the one the service manager reports, or else the one the
-/// package's definition names. Without either, a packaged build counts.
 fn is_package_binary(observation: &Observation, package: &PackageDefinition) -> bool {
     let current = platform::current_exe().ok();
     match observation.binary.as_deref().or(package.binary.as_deref()) {
@@ -647,8 +618,6 @@ fn is_package_binary(observation: &Observation, package: &PackageDefinition) -> 
 }
 
 /// Returns the binary the target's service runs, and the binary to copy there first.
-///
-/// The service runs a copy in its installed place, unless the daemon runs in place.
 fn service_binary(target: &Target<'_>) -> Result<(PathBuf, Option<PathBuf>), Error> {
     let current = platform::current_exe()?;
     // A copy out of the Nix store still uses libraries in the store, and garbage
@@ -682,10 +651,7 @@ fn service_binary(target: &Target<'_>) -> Result<(PathBuf, Option<PathBuf>), Err
     Ok((installed, (!is_installed).then_some(from)))
 }
 
-/// Returns where the service's copy of the binary goes.
-///
-/// An update keeps the place of the earlier copy. A system service uses
-/// `fallback` if another user can change the usual directory.
+/// Returns where the service's copy of the binary goes, with `fallback` for an unsafe directory.
 #[cfg_attr(
     not(unix),
     allow(clippy::unnecessary_wraps, reason = "only Unix checks the directory")
@@ -729,12 +695,6 @@ fn fallback_note(target: &Target<'_>, binary: &Path) -> Option<String> {
 }
 
 /// Returns the link a Nix profile has to `binary`, if `binary` is in the Nix store.
-///
-/// A system service looks first in the profiles only root can change.
-///
-/// # Errors
-///
-/// Returns [`Error::NixStore`] if no profile links to `binary`.
 fn nix_profile_link(binary: &Path, scope: Scope) -> Result<Option<PathBuf>, Error> {
     let Ok(real) = binary.canonicalize() else {
         return Ok(None);
@@ -869,9 +829,7 @@ fn step_text(step: &Step, target: &Target<'_>) -> String {
     }
 }
 
-/// Returns the commands of a step, for the user to run by hand.
-///
-/// With `definition`, the step runs this command to write the service definition.
+/// Returns the commands of a step, with `definition` as the command writing the definition.
 fn step_commands(
     step: &Step,
     target: &Target<'_>,
@@ -991,10 +949,7 @@ fn kept_note(data_dir: Option<&Path>, config_dir: Option<&Path>) -> Option<Strin
     Some(note)
 }
 
-/// Returns whether only root or administrators can replace `binary`.
-///
-/// A system service may then run the binary where it is. On Windows only the
-/// binary at `installed` counts, because only administrators can change it.
+/// Returns whether only root can replace `binary`, or on Windows whether it is `installed`.
 fn is_protected(binary: &Path, installed: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -1024,7 +979,7 @@ fn is_on_path(dir: &Path) -> bool {
 ///
 /// # Errors
 ///
-/// Returns an error if standard input is not a terminal, so nobody can answer.
+/// Returns [`Error::NoTerminal`] if standard input is not a terminal.
 pub fn confirm(question: &str) -> Result<bool, Error> {
     let stdin = io::stdin();
     if !stdin.is_terminal() {

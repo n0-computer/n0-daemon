@@ -16,16 +16,14 @@ use crate::{
 
 /// A clap subcommand to install and control the daemon as a service.
 ///
-/// `A` holds the app's own install arguments, such as a port the service
-/// should use. Read them with [`DaemonCommand::install_args`] to build the
-/// [`Daemon`] that [`DaemonCommand::run`] installs.
+/// `A` holds the app's own install arguments, for
+/// [`DaemonCommand::install_args`] to return.
 #[derive(Debug, Clone, clap::Subcommand)]
 #[non_exhaustive]
 pub enum DaemonCommand<A: clap::Args = NoArgs> {
     /// Copy this binary into place and install it as a service.
     ///
     /// Run this command from a newer binary to update the installed daemon.
-    /// With --manual, print the commands instead, and change nothing.
     #[non_exhaustive]
     Install {
         /// The app's install arguments.
@@ -48,9 +46,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Replace a service of the same name from elsewhere, such as a package.
         #[arg(long = "override")]
         override_foreign: bool,
-        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
-        ///
-        /// On Windows the flag names the file for the output of the second run.
+        /// Marks the run again with sudo or UAC, and names its output file on Windows.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
@@ -72,9 +68,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Do nothing and exit with 0 if the service is not installed.
         #[arg(long)]
         if_installed: bool,
-        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
-        ///
-        /// On Windows the flag names the file for the output of the second run.
+        /// Marks the run again with sudo or UAC, and names its output file on Windows.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
@@ -84,9 +78,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
-        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
-        ///
-        /// On Windows the flag names the file for the output of the second run.
+        /// Marks the run again with sudo or UAC, and names its output file on Windows.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
@@ -99,9 +91,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Do nothing and exit with 0 if the service is not installed.
         #[arg(long)]
         if_installed: bool,
-        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
-        ///
-        /// On Windows the flag names the file for the output of the second run.
+        /// Marks the run again with sudo or UAC, and names its output file on Windows.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
@@ -111,9 +101,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
-        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
-        ///
-        /// On Windows the flag names the file for the output of the second run.
+        /// Marks the run again with sudo or UAC, and names its output file on Windows.
         #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
         elevated: Option<OsString>,
     },
@@ -141,8 +129,6 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         follow: bool,
     },
     /// Print the service definition, such as a systemd unit, or write it to a file.
-    ///
-    /// install --manual prints every command an install needs.
     #[non_exhaustive]
     Definition {
         /// The app's install arguments.
@@ -200,8 +186,6 @@ impl<A: clap::Args> DaemonCommand<A> {
 
     /// Returns the scope the command acts on, as [`ScopeArgs::resolve`] picks it.
     ///
-    /// `status` without flags reports every scope the daemon is installed in.
-    ///
     /// # Errors
     ///
     /// Returns [`Error::AmbiguousScope`] if no flag is set and the daemon is
@@ -228,24 +212,20 @@ impl<A: clap::Args> DaemonCommand<A> {
     ///
     /// # Errors
     ///
-    /// Returns the same errors as [`DaemonCommand::run_with`].
+    /// As [`DaemonCommand::run_with`].
     pub fn run(self, daemon: &Daemon) -> Result<Outcome, Error> {
         self.run_with(daemon, &())
     }
 
     /// Runs the command, and prints plans, questions and results to the terminal.
     ///
-    /// A command that changes the system service without the rights for it
-    /// asks first. Then it runs itself again with sudo or a Windows UAC prompt.
-    /// The process should exit with the outcome's code. It blocks while it
-    /// waits for the service manager, so async code calls it through
-    /// `tokio::task::spawn_blocking`.
+    /// Without the rights for the system scope, the command runs itself again
+    /// with sudo or a UAC prompt. It blocks, so async code runs it in
+    /// `spawn_blocking`. The process should exit with the outcome's code.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotPrivileged`] if the process lacks the rights the
-    /// scope needs and cannot get them. Its message holds the command to run
-    /// again. Returns [`Error::Cancelled`] if the user declines the plan.
+    /// Returns [`Error::Cancelled`] if the user declines the plan.
     pub fn run_with(self, daemon: &Daemon, hooks: &impl Hooks) -> Result<Outcome, Error> {
         match self {
             DaemonCommand::Install {
@@ -354,8 +334,6 @@ impl<A: clap::Args> DaemonCommand<A> {
 pub struct NoArgs {}
 
 /// The `--system` and `--user` flags.
-///
-/// Without either, a command uses the scope the daemon is installed in.
 #[derive(Debug, Clone, Copy, Default, clap::Args)]
 pub struct ScopeArgs {
     /// Use the system-wide service. It runs as root, or as a Windows service account.
@@ -402,37 +380,18 @@ impl ScopeArgs {
 }
 
 /// What an app adds to the commands of a [`DaemonCommand`].
-///
-/// # Examples
-///
-/// ```
-/// use n0_daemon::{Hooks, Status};
-///
-/// struct ShowPort(u16);
-///
-/// impl Hooks for ShowPort {
-///     fn status_lines(&self, _status: &Status) -> Vec<(String, String)> {
-///         vec![("Port".into(), self.0.to_string())]
-///     }
-/// }
-/// ```
 pub trait Hooks {
     /// Returns extra `(label, value)` lines for the status of an installed daemon.
     fn status_lines(&self, _status: &Status) -> Vec<(String, String)> {
         Vec::new()
     }
 
-    /// Returns extra notes for a plan, shown after the plan's own notes.
-    ///
-    /// The script of `install --manual` shows them too.
+    /// Returns extra notes for a plan, shown after the plan's own notes and in manual scripts.
     fn plan_notes(&self, _plan: &Plan) -> Vec<String> {
         Vec::new()
     }
 
-    /// Runs before this process applies a plan, after the user confirms the plan.
-    ///
-    /// The service still runs the old version, so the hook can prepare the files
-    /// the new one reads at start.
+    /// Runs before this process applies a plan, while the service still runs the old version.
     fn before_apply(&self, _plan: &Plan) {}
 
     /// Runs after this process applies a plan.
@@ -453,10 +412,9 @@ impl Outcome {
 
     /// Returns the code the process should exit with.
     ///
-    /// As with `systemctl status`, the code is 3 when `status` finds a service
-    /// that does not run, and 4 when it finds none installed. If the command
-    /// ran itself again with sudo or UAC, the code comes from that second run.
-    /// Otherwise the code is 0.
+    /// As with `systemctl status`, `status` exits with 3 for a service that
+    /// does not run, and 4 for none installed. A run again with sudo or UAC
+    /// gives its own code.
     #[must_use]
     pub fn exit_code(&self) -> i32 {
         self.exit_code
@@ -464,8 +422,6 @@ impl Outcome {
 }
 
 /// Shows a plan, asks for confirmation, and applies it, with sudo or UAC if the plan needs it.
-///
-/// The second run does not show the plan or ask again.
 fn run_plan(
     daemon: &Daemon,
     plan: &Plan,
@@ -510,14 +466,10 @@ fn run_plan(
 }
 
 /// Keeps the process running when its terminal goes away, and sends its output to `/dev/null`.
-///
-/// An update over SSH through the service itself loses the terminal at the
-/// restart, and the update must still finish. The handler stays for the rest of
-/// the process.
 #[cfg(unix)]
 fn survive_hangup() {
-    // Over SSH, the plan may stop the service carrying the session. Without this,
-    // the hangup would end the plan and leave the service stopped.
+    // Over SSH, the plan may stop the service the session runs through. Without
+    // this, the hangup would end the plan and leave the service stopped.
     static WATCHED: std::sync::Once = std::sync::Once::new();
     WATCHED.call_once(|| {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -559,7 +511,8 @@ fn say(text: fmt::Arguments<'_>) {
 
 /// Starts, stops or restarts the service, with sudo or UAC if the process lacks the rights.
 ///
-/// With `if_installed`, it succeeds and changes nothing if the service is not installed.
+/// With `if_installed`, it succeeds and changes nothing without an installed
+/// service.
 fn control(
     daemon: &Daemon,
     flags: ScopeArgs,
@@ -656,11 +609,7 @@ fn print_manual_install(
     Ok(Outcome::SUCCESS)
 }
 
-/// Returns the command line for `binary` to write its definition to `output`.
-///
-/// It keeps the arguments before `install` in `args`, such as the app's own
-/// subcommand, and the app's install arguments after it. It is `None` without
-/// an `install` argument, as when the app built the command itself.
+/// Returns the command line for `binary` to write its definition to `output`, from `install`'s.
 fn definition_command(
     args: impl IntoIterator<Item = OsString>,
     scope: Scope,
@@ -719,10 +668,6 @@ fn uninstall_plan(
 }
 
 /// Returns whether `err` from an uninstall plan leaves `--if-installed` nothing to remove.
-///
-/// It does if the service is not installed, or if no service manager runs on
-/// this machine and no install left its files. A service manager this process
-/// cannot reach, as after `su`, may still run the service.
 fn is_nothing_installed(
     err: &Error,
     has_service_manager: bool,
@@ -730,23 +675,18 @@ fn is_nothing_installed(
 ) -> bool {
     match err {
         Error::NotInstalled { .. } => true,
+        // A service manager this process cannot reach, as after `su`, may still run the service.
         Error::ManagerUnavailable { .. } => !has_service_manager && !has_install_files(),
         _ => false,
     }
 }
 
 /// Returns whether `stop --if-installed` has nothing to stop.
-///
-/// Without a service manager on this machine, no service runs. Otherwise the
-/// status in `state` decides.
 fn has_nothing_to_control(has_service_manager: bool, state: impl FnOnce() -> RunState) -> bool {
     !has_service_manager || state() == RunState::NotInstalled
 }
 
 /// Writes the service definition of `scope` to `output`, or to standard output without one.
-///
-/// With `binary`, the definition runs it and needs no checks of this machine.
-/// Without it, it prints on standard error where to copy the binary first.
 fn write_definition(
     daemon: &Daemon,
     scope: Scope,
@@ -917,9 +857,7 @@ fn status_text(
     lines.join("\n")
 }
 
-/// Prints that the daemon is not installed in `scope`, and returns success.
-///
-/// For a manual command, it prints the line as a comment of the script.
+/// Prints that the daemon is not installed in `scope`, as a script comment if `is_manual`.
 fn nothing_to_do(daemon: &Daemon, scope: Scope, is_manual: bool) -> Outcome {
     let comment = if is_manual { "# " } else { "" };
     say(format_args!(
@@ -930,10 +868,9 @@ fn nothing_to_do(daemon: &Daemon, scope: Scope, is_manual: bool) -> Outcome {
 }
 
 /// Returns whether to color the output.
-///
-/// Windows consoles show escape codes only in Windows Terminal, unless the
-/// program enables them.
 fn is_color_enabled() -> bool {
+    // Windows consoles show escape codes only in Windows Terminal, unless the
+    // program enables them.
     std::io::stdout().is_terminal()
         && std::env::var_os("NO_COLOR").is_none()
         && (!cfg!(windows) || std::env::var_os("WT_SESSION").is_some())

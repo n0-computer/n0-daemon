@@ -46,8 +46,6 @@ impl ServiceStep {
 }
 
 /// A service manager, such as systemd, and how a daemon is installed into it.
-///
-/// The methods block while they wait for the service manager.
 pub(crate) trait ServiceManager: fmt::Debug {
     /// Returns the contents of the service definition file, or `None` without one.
     fn definition(&self, target: &Target<'_>) -> Result<Option<String>, Error>;
@@ -57,9 +55,7 @@ pub(crate) trait ServiceManager: fmt::Debug {
         Ok(())
     }
 
-    /// Returns whether the service manager runs on this machine at all.
-    ///
-    /// It may run while this process cannot reach it, as after `su` for a user service.
+    /// Returns whether the service manager runs here, even where this process cannot reach it.
     #[cfg(feature = "clap")]
     fn is_present(&self) -> bool {
         true
@@ -86,8 +82,6 @@ pub(crate) trait ServiceManager: fmt::Debug {
     }
 
     /// Returns whether only administrators and the service may change the data directory.
-    ///
-    /// Install plans then create the directory even if it exists, to set its permissions.
     fn has_data_dir_permissions(&self, _target: &Target<'_>) -> bool {
         false
     }
@@ -108,8 +102,6 @@ pub(crate) trait ServiceManager: fmt::Debug {
     }
 
     /// Returns the definition a package installed for the daemon, if n0-daemon wrote it.
-    ///
-    /// The package's service then counts as the daemon's, but the package owns its file.
     fn package_definition(&self, _target: &Target<'_>) -> Option<PackageDefinition> {
         None
     }
@@ -120,8 +112,6 @@ pub(crate) trait ServiceManager: fmt::Debug {
     }
 
     /// Returns where a service of the daemon's name comes from, if n0-daemon did not write it.
-    ///
-    /// Such a service is a package's, or written by hand.
     fn foreign_origin(&self, target: &Target<'_>) -> Option<String> {
         unmarked_definition(target)
     }
@@ -205,10 +195,7 @@ pub(crate) trait ServiceManager: fmt::Debug {
         self.observe(target).state
     }
 
-    /// Writes the service's log to standard output.
-    ///
-    /// With `lines`, it starts at the last lines. With `follow`, it keeps
-    /// writing new lines.
+    /// Prints the service's log from its last `lines`, and with `follow` keeps printing.
     fn print_logs(
         &self,
         target: &Target<'_>,

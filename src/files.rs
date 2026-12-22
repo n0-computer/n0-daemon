@@ -30,9 +30,7 @@ pub(crate) fn remove_file(path: &Path) -> Result<(), Error> {
     }
 }
 
-/// Removes a directory and everything in it, and succeeds if it is already gone.
-///
-/// It removes the links inside, and keeps what they point to.
+/// Removes a directory and its contents without following links, and succeeds if it is gone.
 pub(crate) fn remove_dir_all(path: &Path) -> Result<(), Error> {
     match fs::remove_dir_all(path) {
         Err(err) if err.kind() != io::ErrorKind::NotFound => Err(io_error("remove", path)(err)),
@@ -56,9 +54,7 @@ pub(crate) fn write_file(path: &Path, contents: &str) -> Result<(), Error> {
     written
 }
 
-/// Creates a new file, readable by everyone, after it removes an old one.
-///
-/// A new file never follows a link planted at `path`.
+/// Creates a new file, readable by everyone, after it removes an old one or a planted link.
 pub(crate) fn create_new(path: &Path) -> io::Result<fs::File> {
     match fs::remove_file(path) {
         Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
@@ -83,12 +79,6 @@ pub(crate) fn check_path(path: &Path) -> Result<(), Error> {
 }
 
 /// Checks that only root can change `path` and the directories above it, also where links lead.
-///
-/// A root service must not run a binary that another user can replace.
-///
-/// # Errors
-///
-/// Returns [`Error::InsecureDirectory`] for the first file or directory another user can change.
 #[cfg(unix)]
 pub(crate) fn check_root_only(path: &Path) -> Result<(), Error> {
     let resolved = path.ancestors().find_map(|path| path.canonicalize().ok());

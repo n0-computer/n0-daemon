@@ -31,9 +31,7 @@ use crate::Error;
 #[cfg(windows)]
 use crate::{files, windows::wide};
 
-/// Runs this process's command again as root through sudo, with `extra` arguments appended.
-///
-/// Returns the exit code of the second run, or `None` if sudo is not installed.
+/// Runs this process's command again with sudo, and returns its exit code, or `None` without it.
 #[cfg(unix)]
 pub(crate) fn rerun(_name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Error> {
     let mut command = Command::new("sudo");
@@ -52,11 +50,10 @@ pub(crate) fn rerun(_name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Er
     }
 }
 
-/// Runs this process's command again with admin rights, after a UAC prompt.
+/// Runs this process's command again after a UAC prompt, and returns its exit code.
 ///
-/// The second run gets `extra` arguments, and then the path of a file for its
-/// output. It runs without a window and writes to that file, and this process
-/// prints the file. Returns the exit code of the second run.
+/// The path of a file for its output follows `extra`, and this process prints
+/// the file.
 #[cfg(windows)]
 pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Error> {
     let exe = crate::platform::current_exe()?;

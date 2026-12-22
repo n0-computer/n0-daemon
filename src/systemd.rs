@@ -49,17 +49,12 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 ";
-/// The settings of a system unit for a temporary user.
-///
-/// Without root, the service needs the capability to bind low ports.
+/// The settings of a system unit for a temporary user, with the capability to bind low ports.
 const DYNAMIC_USER: &str = "\
 DynamicUser=yes
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 ";
-/// The architectures a sandboxed unit may make system calls for, in systemd's names.
-///
-/// The binary's architecture can differ from systemd's, as for a 64-bit binary
-/// on 32-bit Raspberry Pi OS.
+/// The architectures a sandboxed unit may make system calls for: systemd's own, and the binary's.
 const SYSTEM_CALL_ARCHITECTURES: &str = if cfg!(target_arch = "x86_64") {
     "native x86-64"
 } else if cfg!(target_arch = "aarch64") {
@@ -304,6 +299,7 @@ impl ServiceManager for Systemd {
 
 /// Returns the unit of `daemon` in `scope`.
 fn unit(daemon: &Daemon, scope: Scope, paths: &Paths) -> String {
+    // systemd expands `%` even inside quotes, and `$` in the arguments only.
     let binary = exec_word(&paths.binary.to_string_lossy(), "%");
     let exec = std::iter::once(binary)
         .chain(daemon.args.iter().map(|arg| exec_word(arg, "%$")))
@@ -378,9 +374,6 @@ fn unit(daemon: &Daemon, scope: Scope, paths: &Paths) -> String {
 }
 
 /// Quotes a word for an `ExecStart=` line, and doubles the characters in `doubled`.
-///
-/// systemd expands `%` specifiers even inside quotes, and `$` variables in the
-/// arguments but not in the program's path.
 fn exec_word(word: &str, doubled: &str) -> String {
     let is_plain = !word.is_empty()
         && word
@@ -426,10 +419,9 @@ fn systemctl(scope: Scope) -> Command {
 }
 
 /// Returns the path of the systemd program `name`, or else `name` for a search of the path.
-///
-/// Root under sudo may keep a search path its user can change. NixOS keeps the
-/// programs outside /usr/bin.
 fn program(name: &str) -> PathBuf {
+    // Root under sudo may keep a search path its user can change. NixOS keeps the
+    // programs outside /usr/bin.
     ["/usr/bin", "/bin", "/run/current-system/sw/bin"]
         .into_iter()
         .map(|dir| Path::new(dir).join(name))
@@ -437,9 +429,7 @@ fn program(name: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
-/// Returns the unit of the target's name in a package's directory, if one is there.
-///
-/// systemd looks in the directories after the install's own, as its search path orders them.
+/// Returns the unit of the target's name in a directory systemd searches after the install's own.
 fn package_unit(target: &Target<'_>) -> Option<PathBuf> {
     let own_dir = target.paths.definition.as_deref()?.parent()?;
     let mut command = Command::new(program("systemd-analyze"));
@@ -456,9 +446,7 @@ fn package_unit(target: &Target<'_>) -> Option<PathBuf> {
         .find(|path| path.exists())
 }
 
-/// Returns the unit of the target's name in the package directories `dirs`, if n0-daemon wrote it.
-///
-/// Only the first unit counts, because systemd loads that one.
+/// Returns the first unit of the target's name in the package `dirs`, if n0-daemon wrote it.
 fn own_package_unit<'a>(
     dirs: impl IntoIterator<Item = &'a Path>,
     target: &Target<'_>,
