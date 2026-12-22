@@ -416,7 +416,7 @@ impl Daemon {
     /// Returns [`Error::ManagerUnavailable`] if the service manager does not
     /// run, as on Linux without systemd.
     pub fn install_plan(&self, scope: Scope) -> Result<Plan, Error> {
-        Plan::install(self.installable_target(scope)?)
+        Plan::install(self.installable_target(scope)?, false)
     }
 
     /// Returns the plan to install the service in `scope` by hand.
@@ -440,7 +440,7 @@ impl Daemon {
     /// # Ok::<(), n0_daemon::Error>(())
     /// ```
     pub fn manual_install_plan(&self, scope: Scope) -> Result<Plan, Error> {
-        Plan::manual_install(self.target(scope)?)
+        Plan::install(self.target(scope)?, true)
     }
 
     /// Returns the service definition of `scope` for a binary at `binary`, such as a package's.

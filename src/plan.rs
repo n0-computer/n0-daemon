@@ -147,10 +147,12 @@ pub struct Plan {
 
 impl Plan {
     /// Returns the plan that installs the running binary as the target's daemon.
-    pub(crate) fn install(mut target: Target<'_>) -> Result<Self, Error> {
+    ///
+    /// With `is_manual`, the plan is for the user to run by hand.
+    pub(crate) fn install(mut target: Target<'_>, is_manual: bool) -> Result<Self, Error> {
         let (daemon, manager) = (target.daemon, target.manager);
         check_install(&target)?;
-        if let Some(plan) = Self::enable_package(&target, false)? {
+        if let Some(plan) = Self::enable_package(&target, is_manual)? {
             return Ok(plan);
         }
         let (binary, source) = service_binary(&target)?;
@@ -159,23 +161,26 @@ impl Plan {
         let observation = manager.observe(&target);
         let state = observation.install_state();
         let mut steps = Vec::new();
+        if is_manual && manager.has_stop_before_update() && state.is_known_installed() {
+            steps.push(Step::Stop);
+        }
         if let Some(from) = source {
             steps.push(Step::CopyBinary { from, to: binary });
         }
+        let needs_data_dir = is_manual || !target.paths.dirs.data.is_dir();
         if manager.has_data_dir_permissions(&target)
-            || (!manager.creates_data_dir(&target) && !target.paths.dirs.data.is_dir())
+            || (!manager.creates_data_dir(&target) && needs_data_dir)
         {
             steps.push(Step::CreateDataDir {
                 path: target.paths.dirs.data.clone(),
             });
         }
-        // The service keeps running until the restart, since it may carry the plan's session.
-        let has_stop = manager.has_stop_before_start() && state.is_known_installed();
+        // The service keeps running until the restart, because the plan's session may run through it.
+        let has_stop = !is_manual && manager.has_stop_before_start() && state.is_known_installed();
         push_service_steps(&mut steps, &target, has_stop)?;
 
         let mut notes = manager.install_notes(&target);
-        // Without a start record, as after an older install, the arguments come from
-        // the service manager.
+        // Without a start record, the arguments come from the service manager.
         let installed_args = target
             .record()
             .map(|record| record.args)
@@ -192,41 +197,8 @@ impl Plan {
         // With the fallback, the user still runs their own binary from the PATH.
         notes.extend(moved.or_else(|| path_note(&target)));
         let action = install_action(state, &target);
-        Ok(Self::new(target, action, steps, notes))
-    }
-
-    /// Returns the plan for the user to install the target's daemon by hand.
-    ///
-    /// [`Daemon::manual_install_plan`] describes the plan.
-    pub(crate) fn manual_install(mut target: Target<'_>) -> Result<Self, Error> {
-        let manager = target.manager;
-        check_install(&target)?;
-        if let Some(plan) = Self::enable_package(&target, true)? {
-            return Ok(plan);
-        }
-        let (binary, source) = service_binary(&target)?;
-        let moved = fallback_note(&target, &binary);
-        target.paths.binary.clone_from(&binary);
-        let state = manager.observe(&target).install_state();
-        let mut steps = Vec::new();
-        if manager.has_stop_before_update() && state.is_known_installed() {
-            steps.push(Step::Stop);
-        }
-        if let Some(from) = source {
-            steps.push(Step::CopyBinary { from, to: binary });
-        }
-        if !manager.creates_data_dir(&target) {
-            steps.push(Step::CreateDataDir {
-                path: target.paths.dirs.data.clone(),
-            });
-        }
-        push_service_steps(&mut steps, &target, false)?;
-        let mut notes = manager.install_notes(&target);
-        // With the fallback, the user still runs their own binary from the PATH.
-        notes.extend(moved.or_else(|| path_note(&target)));
-        let action = install_action(state, &target);
         let mut plan = Self::new(target, action, steps, notes);
-        plan.is_manual_install = true;
+        plan.is_manual_install = is_manual;
         Ok(plan)
     }
 
@@ -1151,7 +1123,7 @@ mod tests {
         let target = setup_target(&daemon, dir.path(), RunState::Running);
         let paths = target.paths.clone();
 
-        let plan = Plan::install(target).unwrap();
+        let plan = Plan::install(target, false).unwrap();
 
         assert_eq!(
             plan.steps(),
@@ -1186,10 +1158,13 @@ mod tests {
         fs::create_dir(&target.paths.dirs.data).unwrap();
         fs::write(target.record_file(), "version=1.2.0\n").unwrap();
 
-        let plain = Plan::install(target).unwrap().to_string();
-        let named = Plan::install(setup_target(&recording, dir.path(), RunState::Running))
-            .unwrap()
-            .to_string();
+        let plain = Plan::install(target, false).unwrap().to_string();
+        let named = Plan::install(
+            setup_target(&recording, dir.path(), RunState::Running),
+            false,
+        )
+        .unwrap()
+        .to_string();
 
         assert!(
             plain.contains("updates the user service hello to 1.3.0"),
@@ -1209,7 +1184,7 @@ mod tests {
         fs::create_dir(&target.paths.dirs.data).unwrap();
         fs::write(target.record_file(), "arg=run\narg=--port\narg=2 2\n").unwrap();
 
-        let plan = Plan::install(target).unwrap();
+        let plan = Plan::install(target, false).unwrap();
 
         let quoted = if cfg!(windows) { r#""2 2""# } else { "'2 2'" };
         let change = format!("change from `run --port {quoted}` to `run`");
@@ -1225,7 +1200,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");
 
-        let plan = Plan::install(setup_target(&daemon, dir.path(), RunState::Unknown)).unwrap();
+        let plan =
+            Plan::install(setup_target(&daemon, dir.path(), RunState::Unknown), false).unwrap();
 
         assert!(matches!(
             plan.steps().first(),
@@ -1243,7 +1219,7 @@ mod tests {
         let (binary, data_dir) = (target.paths.binary.clone(), target.paths.dirs.data.clone());
         let current = env::current_exe().unwrap();
 
-        let plan = Plan::manual_install(target).unwrap();
+        let plan = Plan::install(target, true).unwrap();
 
         assert_eq!(
             plan.steps(),
@@ -1273,7 +1249,7 @@ mod tests {
         let daemon = Daemon::new("hello").in_place(true);
 
         let plan =
-            Plan::manual_install(setup_target(&daemon, dir.path(), RunState::Running)).unwrap();
+            Plan::install(setup_target(&daemon, dir.path(), RunState::Running), true).unwrap();
 
         assert_eq!(plan.steps().first(), Some(&Step::Stop));
         assert!(
@@ -1294,7 +1270,7 @@ mod tests {
         target.scope = Scope::System;
         target.paths.binary = PathBuf::from("/usr/bin/n0-daemon-test-hello");
 
-        let plan = Plan::manual_install(target).unwrap();
+        let plan = Plan::install(target, true).unwrap();
 
         assert_eq!(
             plan.steps().first(),
@@ -1313,7 +1289,7 @@ mod tests {
         let mut target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
         target.scope = Scope::System;
 
-        let err = Plan::manual_install(target).unwrap_err();
+        let err = Plan::install(target, true).unwrap_err();
 
         assert!(matches!(err, Error::InsecureDirectory { .. }), "{err}");
     }
@@ -1326,7 +1302,7 @@ mod tests {
         let data_dir = target.paths.dirs.data.to_string_lossy().into_owned();
         let quoted = Shell::new(Scope::User).quote(&data_dir);
 
-        let script = Plan::manual_install(target).unwrap().script();
+        let script = Plan::install(target, true).unwrap().script();
 
         assert!(
             script.starts_with("# This script installs hello 1.2.0 as a user service.\n"),
@@ -1353,7 +1329,7 @@ mod tests {
         fs::write(dir.path().join("hello.service"), "[Service]\n").unwrap();
         let target = |daemon| setup_target(daemon, dir.path(), RunState::Stopped);
 
-        let install = Plan::install(target(&daemon)).unwrap_err();
+        let install = Plan::install(target(&daemon), false).unwrap_err();
         let uninstall = Plan::uninstall(target(&daemon), false).unwrap_err();
 
         assert!(matches!(install, Error::ForeignService { .. }), "{install}");
@@ -1361,7 +1337,7 @@ mod tests {
             matches!(uninstall, Error::ForeignService { .. }),
             "{uninstall}"
         );
-        assert!(Plan::install(target(&overriding)).is_ok());
+        assert!(Plan::install(target(&overriding), false).is_ok());
     }
 
     #[cfg(unix)]
@@ -1504,7 +1480,7 @@ mod tests {
         let current = Some(env::current_exe().unwrap());
         let target = setup_package_manager(&daemon, dir.path(), current, false);
 
-        let err = Plan::install(target).unwrap_err();
+        let err = Plan::install(target, false).unwrap_err();
 
         assert!(matches!(err, Error::PackageService { hint, .. } if hint == PACKAGE_CHANGE_HINT));
     }
@@ -1515,7 +1491,7 @@ mod tests {
         let daemon = Daemon::new("hello");
         let target = setup_package_manager(&daemon, dir.path(), None, true);
 
-        let install = Plan::install(target);
+        let install = Plan::install(target, false);
 
         assert_eq!(install.is_ok(), IS_PACKAGED);
     }
@@ -1527,7 +1503,7 @@ mod tests {
         let current = env::current_exe().unwrap();
         let target = setup_package_target(&daemon, dir.path(), current.clone());
 
-        let install = Plan::install(target.clone()).unwrap();
+        let install = Plan::install(target.clone(), false).unwrap();
         let uninstall = Plan::uninstall(target, false).unwrap();
 
         for plan in [install, uninstall] {
@@ -1543,7 +1519,7 @@ mod tests {
         let daemon = Daemon::new("hello").override_foreign(true);
         let target = setup_package_target(&daemon, dir.path(), env::current_exe().unwrap());
 
-        let install = Plan::install(target).unwrap();
+        let install = Plan::install(target, false).unwrap();
 
         let wrote = |step: &Step| matches!(step, Step::WriteDefinition { .. });
         assert!(install.steps().iter().any(wrote), "{:?}", install.steps());
@@ -1556,7 +1532,7 @@ mod tests {
         let target = setup_package_target(&daemon, dir.path(), dir.path().join("other"));
         fs::write(dir.path().join("hello.service"), SCOPE_ENV).unwrap();
 
-        let install = Plan::install(target).unwrap();
+        let install = Plan::install(target, false).unwrap();
 
         let wrote = |step: &Step| matches!(step, Step::WriteDefinition { .. });
         assert!(install.steps().iter().any(wrote), "{:?}", install.steps());
@@ -1570,7 +1546,7 @@ mod tests {
         let binary = env::current_exe().unwrap();
         let target = setup_package_target(&daemon, dir.path(), binary.clone());
 
-        let definition = Plan::manual_install(target).unwrap().service_definition();
+        let definition = Plan::install(target, true).unwrap().service_definition();
 
         let unit = definition.unwrap().unwrap();
         let exec = format!("ExecStart={} run\n", binary.display());
@@ -1583,8 +1559,8 @@ mod tests {
         let daemon = Daemon::new("hello");
         let target = setup_package_target(&daemon, dir.path(), env::current_exe().unwrap());
 
-        let install = Plan::install(target.clone()).unwrap();
-        let manual = Plan::manual_install(target.clone()).unwrap();
+        let install = Plan::install(target.clone(), false).unwrap();
+        let manual = Plan::install(target.clone(), true).unwrap();
         let uninstall = Plan::uninstall(target, false).unwrap();
 
         assert_eq!(install.steps(), [Step::Register, Step::Start]);
@@ -1612,9 +1588,9 @@ mod tests {
         let target = setup_package_target(&daemon, dir.path(), other.clone());
         let override_target = setup_package_target(&overriding, dir.path(), other);
 
-        let install = Plan::install(target.clone()).unwrap_err();
+        let install = Plan::install(target.clone(), false).unwrap_err();
         let uninstall = Plan::uninstall(target, false).unwrap_err();
-        let replaced = Plan::install(override_target).unwrap();
+        let replaced = Plan::install(override_target, false).unwrap();
 
         assert!(matches!(install, Error::PackageService { .. }), "{install}");
         assert!(
@@ -1649,7 +1625,7 @@ mod tests {
         .unwrap();
         let target = || setup_target(&daemon, dir.path(), RunState::Stopped);
 
-        assert!(Plan::install(target()).is_ok());
+        assert!(Plan::install(target(), false).is_ok());
         assert!(Plan::uninstall(target(), false).is_ok());
     }
 
