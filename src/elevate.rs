@@ -31,9 +31,7 @@ use crate::Error;
 #[cfg(windows)]
 use crate::{files, windows::wide};
 
-/// Runs this process's command again as root through sudo, with `extra` arguments appended.
-///
-/// Returns the exit code of the second run, or `None` if sudo is not installed.
+/// Runs this process's command again with sudo, and returns its exit code, or `None` without sudo.
 #[cfg(unix)]
 pub(crate) fn rerun(_name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Error> {
     let mut command = Command::new("sudo");
@@ -52,24 +50,22 @@ pub(crate) fn rerun(_name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Er
     }
 }
 
-/// Runs this process's command again with admin rights, after a UAC prompt.
+/// Runs this process's command again after a UAC prompt, and returns its exit code.
 ///
-/// The second run gets `extra` arguments, and then the path of a file for its
-/// output. It runs without a window and writes to that file, and this process
-/// prints the file. Returns the exit code of the second run.
+/// The path of a file for its output follows `extra`, and this process prints
+/// the file.
 #[cfg(windows)]
 pub(crate) fn rerun(name: &str, extra: Vec<OsString>) -> Result<Option<i32>, Error> {
     let exe = crate::platform::current_exe()?;
     let output = env::temp_dir().join(format!("{name}.{}.elevated.log", std::process::id()));
     files::create_new(&output).map_err(files::io_error("create", &output))?;
     let mut reader = std::fs::File::open(&output).map_err(files::io_error("open", &output))?;
-    let parameters = env::args_os()
+    let args = env::args_os()
         .skip(1)
         .chain(extra)
-        .chain([output.clone().into_os_string()])
-        .map(|arg| shell_escape::windows::escape(arg.to_string_lossy()).into_owned())
-        .collect::<Vec<_>>()
-        .join(" ");
+        .chain([output.clone().into()]);
+    let parameters =
+        crate::script::command_line(args.map(|arg| arg.to_string_lossy().into_owned()));
     let (verb, file, parameters) = (wide("runas"), wide(&exe), wide(&parameters));
     // SAFETY: The structure is plain data, for which zero is a valid value.
     let mut info: SHELLEXECUTEINFOW = unsafe { mem::zeroed() };

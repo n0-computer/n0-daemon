@@ -58,11 +58,9 @@ pub(crate) fn install(from: &Path, to: &Path) -> Result<(), Error> {
 }
 
 /// Copies the binary at `from` to `to`, and replaces the binary there even if it runs.
-///
-/// Windows cannot overwrite a running binary, but it can rename it. The old
-/// binary therefore moves aside first, and is removed once it no longer runs.
 #[cfg(windows)]
 pub(crate) fn install(from: &Path, to: &Path) -> Result<(), Error> {
+    // Windows cannot overwrite a running binary, but it can rename it, so the old one moves aside.
     if let Some(dir) = to.parent() {
         files::create_dir(dir)?;
     }
@@ -98,17 +96,13 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
     files::remove_file(path)
 }
 
-/// Removes the installed binary and its directory.
-///
-/// Windows cannot remove a running binary, and the uninstall usually runs from
-/// that binary. Then a PowerShell process in the background removes it once no
-/// process runs it. A daemon that just stopped may still hold its binary for a
-/// moment, so the removal retries.
+/// Removes the installed binary and its directory, or has PowerShell remove the running binary.
 #[cfg(windows)]
 pub(crate) fn remove(path: &Path) -> Result<(), Error> {
     files::remove_file(&old_path(path)).ok();
     let dir = path.parent();
     let is_running_binary = is_same(path, &std::env::current_exe().unwrap_or_default());
+    // A daemon may still hold its binary for a moment after it stops.
     let start = Instant::now();
     let removed = loop {
         match files::remove_file(path) {
@@ -153,7 +147,7 @@ pub(crate) fn remove(path: &Path) -> Result<(), Error> {
     }
 }
 
-/// Removes the quarantine attribute a download carries, so launchd may run the copy.
+/// Removes the quarantine attribute of a download, so launchd may run the copy.
 #[cfg(target_os = "macos")]
 fn unquarantine(path: &Path) {
     let removed = std::process::Command::new("/usr/bin/xattr")

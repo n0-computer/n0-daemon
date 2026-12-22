@@ -15,6 +15,7 @@ use crate::{
     manager::{self, ServiceManager},
     privilege,
     record::Record,
+    script,
     serve::{self, DaemonCtx},
 };
 
@@ -34,9 +35,7 @@ pub(crate) const IS_PACKAGED: bool =
 /// The users a daemon is installed for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, derive_more::Display)]
 pub enum Scope {
-    /// All users, with the daemon started at boot.
-    ///
-    /// Only root or an administrator can manage the daemon.
+    /// All users, with the daemon started at boot and managed only by root or an administrator.
     #[display("system")]
     System,
     /// The current user, with the daemon started at login.
@@ -48,51 +47,29 @@ impl Scope {
     /// Both scopes, system first.
     pub const ALL: [Scope; 2] = [Scope::System, Scope::User];
 
-    /// Returns the value of [`SCOPE_ENV`] for this scope.
-    pub(crate) fn as_env_value(self) -> &'static str {
-        match self {
-            Scope::System => "system",
-            Scope::User => "user",
-        }
+    /// Parses a value of [`SCOPE_ENV`], as `Display` writes it.
+    pub(crate) fn from_env_value(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|scope| scope.to_string() == value)
     }
 
-    /// Parses a value of [`SCOPE_ENV`].
-    pub(crate) fn from_env_value(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|s| s.as_env_value() == value)
+    /// Returns when a service in this scope starts: at `boot` or at `login`.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn starts_at(self) -> &'static str {
+        match self {
+            Scope::System => "boot",
+            Scope::User => "login",
+        }
     }
 }
 
 /// A program that installs itself as a service, and runs as one.
 ///
-/// The name is used for the installed binary, the service, its data directory
-/// and its log file. The arguments are what the service manager passes to the
-/// binary when it starts the service.
-///
-/// A system service runs as root on Linux and macOS, and as the virtual
-/// account `NT SERVICE\<name>` on Windows. With [`Daemon::dynamic_user`], the
-/// Linux system service runs as a temporary user. A user service runs as the
-/// user.
-///
-/// The methods that install and control the service block while they wait for
-/// the service manager, so async code calls them through
-/// `tokio::task::spawn_blocking`.
-///
-/// # Examples
-///
-/// ```no_run
-/// use n0_daemon::{Daemon, Scope};
-///
-/// let daemon = Daemon::new("pigeons")
-///     .description("carrier pigeons for your SSH connections")
-///     .args(["roost", "--ssh-port", "22"])
-///     .env("RUST_LOG", "info");
-/// let plan = daemon.install_plan(Scope::System)?;
-/// println!("{plan}");
-/// if n0_daemon::confirm("Continue?")? {
-///     plan.apply()?;
-/// }
-/// # Ok::<(), n0_daemon::Error>(())
-/// ```
+/// Its name is also used for the installed binary, the service, the data
+/// directory and the log file. A system service runs as root on Linux and
+/// macOS, and as the account `NT SERVICE\<name>` on Windows. The install and
+/// control methods block, so async code runs them in `spawn_blocking`.
 #[derive(Debug, Clone)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -120,9 +97,7 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    /// Creates a daemon called `name`.
-    ///
-    /// The name may hold ASCII letters, digits, `.`, `_` and `-`.
+    /// Creates a daemon called `name`, of ASCII letters, digits, `.`, `_` and `-`.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -155,19 +130,15 @@ impl Daemon {
 
     /// Sets the name Windows shows for the service, such as `Iroh Share`. Defaults to the name.
     ///
-    /// The Services app shows it for the system service, and it names the user
-    /// service's sign-in entry. An install replaces an entry of the same name,
-    /// such as an older release's. Other platforms ignore it.
+    /// An install replaces a sign-in entry of the same name, such as an older
+    /// release's.
     #[must_use]
     pub fn display_name(mut self, name: impl Into<String>) -> Self {
         self.display_name = Some(name.into());
         self
     }
 
-    /// Ties the macOS service to the app bundle with the identifier `id`.
-    ///
-    /// System Settings then shows the app's name and icon for the service in
-    /// Login Items. Other platforms ignore it.
+    /// Ties the macOS service to the app bundle `id`, so Login Items show the app's name and icon.
     #[must_use]
     pub fn bundle_identifier(mut self, id: impl Into<String>) -> Self {
         self.bundle_identifier = Some(id.into());
@@ -175,8 +146,6 @@ impl Daemon {
     }
 
     /// Sets the version, for install plans and the [start record](Daemon::start_record).
-    ///
-    /// Pass `env!("CARGO_PKG_VERSION")`.
     #[must_use]
     pub fn version(mut self, version: impl Into<String>) -> Self {
         self.version = Some(version.into());
@@ -206,8 +175,8 @@ impl Daemon {
 
     /// Sets an environment variable for the service.
     ///
-    /// Windows starts a user daemon at sign-in without the variable. The daemon
-    /// then starts itself again with it, in [`Daemon::serve`].
+    /// Windows starts a user daemon at sign-in without the variable, and
+    /// [`Daemon::serve`] then starts the daemon again with the variable set.
     #[must_use]
     pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.push((key.into(), value.into()));
@@ -223,12 +192,9 @@ impl Daemon {
         self
     }
 
-    /// Starts the system service after the service `name`, such as `sshd`.
+    /// Starts the system service after the unit `name`, such as `sshd` or `time-sync.target`.
     ///
-    /// systemd starts the unit after `<name>.service`, or after `name` if it
-    /// has a suffix such as `.target`. launchd and Windows have no order, and
-    /// user services ignore the setting. A Windows service starts after the
-    /// other automatic services.
+    /// A name without a suffix gets `.service`. Other platforms have no order.
     #[must_use]
     pub fn after(mut self, name: impl Into<String>) -> Self {
         self.after.push(name.into());
@@ -236,9 +202,6 @@ impl Daemon {
     }
 
     /// Adds Windows Firewall rules for the system service's UDP and HTTPS traffic.
-    ///
-    /// Without them, Windows blocks inbound UDP, and direct connections through
-    /// hole punching need it.
     #[must_use]
     pub fn windows_firewall(mut self, enabled: bool) -> Self {
         self.windows_firewall = enabled;
@@ -247,33 +210,20 @@ impl Daemon {
 
     /// Runs the Linux system service in a systemd sandbox.
     ///
-    /// The service can then write only its data directory, and its cache
-    /// directory with [`Daemon::cache`]. It still runs as root, unless
-    /// [`Daemon::dynamic_user`] is set. In the sandbox it:
-    ///
-    /// - cannot gain privileges
-    /// - sees no home directories
-    /// - has no capabilities except to bind low ports
-    /// - cannot change the kernel or the rest of the system
-    ///
-    /// A daemon that reads files in `/root` or `/home`, such as SSH keys, must
-    /// not enable the sandbox. Other platforms and user services ignore it.
+    /// The service can then write only its data and cache directories, and sees
+    /// no home directories. A daemon reading files such as SSH keys must not
+    /// use it. The service still runs as root unless [`Daemon::dynamic_user`]
+    /// is set. Its only capability is to bind ports below 1024.
     #[must_use]
     pub fn sandbox(mut self, enabled: bool) -> Self {
         self.sandbox = enabled;
         self
     }
 
-    /// Runs the Linux system service as a temporary user, and not as root.
+    /// Runs the Linux system service as a temporary user systemd creates, and not as root.
     ///
-    /// systemd creates the user each time the service starts, as with
-    /// `DynamicUser=yes`. The service can still bind ports below 1024. Its
-    /// binary and config files must be readable by every user.
-    ///
-    /// The data directory is then in `/var/lib/private`, and `/var/lib/<name>`
-    /// links to it. Only root and the service can read it, so `status` and
-    /// plans without root rights do not see the files in it. Other platforms
-    /// and user services ignore the setting.
+    /// Its binary and config files must be readable by every user. Only root
+    /// and the service can read its data directory, in `/var/lib/private`.
     #[must_use]
     pub fn dynamic_user(mut self, enabled: bool) -> Self {
         self.dynamic_user = enabled;
@@ -282,9 +232,7 @@ impl Daemon {
 
     /// Gives the daemon a cache directory, in [`Dirs::cache`].
     ///
-    /// Every uninstall deletes the cache. Keep the files the daemon needs in the
-    /// data directory. systemd creates the cache for the Linux system service,
-    /// and keeps it writable in the [sandbox](Daemon::sandbox).
+    /// Every uninstall deletes the cache.
     #[must_use]
     pub fn cache(mut self, enabled: bool) -> Self {
         self.has_cache = enabled;
@@ -293,9 +241,7 @@ impl Daemon {
 
     /// Lets the service record its version and arguments when it starts, for `status` to show.
     ///
-    /// [`Daemon::serve`] writes the record to `<name>.record` in the data
-    /// directory. An install plan then also names the version it replaces,
-    /// and the arguments it changes.
+    /// [`Daemon::serve`] writes the record.
     #[must_use]
     pub fn start_record(mut self, enabled: bool) -> Self {
         self.start_record = enabled;
@@ -304,9 +250,9 @@ impl Daemon {
 
     /// Runs the service from this binary where it is.
     ///
-    /// A system service then needs a binary only root can change. On Windows
-    /// that is only the binary in [`Paths::binary`]. A package builds with
-    /// `N0_DAEMON_PACKAGED=1`, and such a build runs in place by default.
+    /// A system service then needs a binary only root can change: on Windows,
+    /// only [`Paths::binary`]. A build with `N0_DAEMON_PACKAGED=1` runs in
+    /// place by default.
     #[must_use]
     pub fn in_place(mut self, enabled: bool) -> Self {
         self.in_place = enabled;
@@ -315,9 +261,8 @@ impl Daemon {
 
     /// Replaces a service of the daemon's name from elsewhere, such as a package's.
     ///
-    /// A systemd unit in `/etc` then takes precedence over the package's unit,
-    /// until an uninstall removes it. On Windows the service runs this binary
-    /// from then on.
+    /// On systemd, the unit in `/etc` then takes precedence over the package's
+    /// until an uninstall.
     #[must_use]
     pub fn override_foreign(mut self, enabled: bool) -> Self {
         self.override_foreign = enabled;
@@ -326,9 +271,8 @@ impl Daemon {
 
     /// Treats a service as n0-daemon's if its definition contains `marker`.
     ///
-    /// Use it when an app moves to n0-daemon from its own install code. Pass a
-    /// text all the old definitions contain. `install` then replaces the old
-    /// service, and `uninstall` removes it.
+    /// `install` then replaces such a service, for example an older release's,
+    /// and `uninstall` removes it.
     #[must_use]
     pub fn legacy_marker(mut self, marker: impl Into<String>) -> Self {
         self.legacy_marker = Some(marker.into());
@@ -363,17 +307,12 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Returns an error if the daemon fails [`Daemon::validate`], or a user
-    /// directory is unknown.
+    /// If the daemon fails [`Daemon::validate`] or a user directory is unknown.
     pub fn dirs(&self, scope: Scope) -> Result<Dirs, Error> {
         self.paths(scope).map(|paths| paths.dirs)
     }
 
-    /// Returns the user directories for the user with the home directory `home`.
-    ///
-    /// They are the defaults, because the environment of another user is
-    /// unknown. Under sudo, a command can use this to find the config of the
-    /// user who started it.
+    /// Returns the default user directories for the user with the home directory `home`.
     ///
     /// # Errors
     ///
@@ -387,8 +326,8 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Returns an error if the daemon fails [`Daemon::validate`], a user
-    /// directory is unknown, or a path holds a control character.
+    /// If the daemon fails [`Daemon::validate`], a user directory is unknown,
+    /// or a path holds a control character.
     pub fn paths(&self, scope: Scope) -> Result<Paths, Error> {
         self.validate()?;
         let paths = Paths::new(self, scope)?;
@@ -403,59 +342,41 @@ impl Daemon {
         Ok(paths)
     }
 
-    /// Returns the plan to install this binary as a service in `scope`.
+    /// Returns the plan to install this binary as a service in `scope`, or to update it.
     ///
-    /// The service runs a copy in [`Paths::binary`], unless the daemon runs
-    /// [in place](Daemon::in_place). An install over an existing one replaces
-    /// its binary and definition, and restarts the service. So `install` from a
-    /// newer binary updates the daemon. The plan itself changes nothing and
-    /// needs no rights, so an app can show it before it asks for them.
+    /// The service runs a copy in [`Paths::binary`] unless it runs
+    /// [in place](Daemon::in_place), and an install over an existing one
+    /// replaces the binary and definition and restarts the service. This needs
+    /// no rights, and the plan changes nothing until [`Plan::apply`].
     ///
     /// # Errors
     ///
-    /// Returns [`Error::ManagerUnavailable`] if the service manager does not
-    /// run, as on Linux without systemd.
+    /// Returns [`Error::ManagerUnavailable`] without a running service manager.
     pub fn install_plan(&self, scope: Scope) -> Result<Plan, Error> {
-        Plan::install(self.installable_target(scope)?)
+        Plan::install(self.installable_target(scope)?, false)
     }
 
-    /// Returns the plan to install the service in `scope` by hand.
+    /// Returns the plan to install the service in `scope` by hand, with [`Plan::script`].
     ///
-    /// The service runs the same binary as with [`Daemon::install_plan`]. The
-    /// plan itself changes nothing, and needs neither rights nor a running
-    /// service manager. [`Plan::script`] returns its commands.
+    /// This needs neither rights nor a running service manager.
     ///
     /// # Errors
     ///
     /// Returns [`Error::InsecureDirectory`] if a system service would run a
     /// binary a user other than root can replace.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use n0_daemon::{Daemon, Scope};
-    ///
-    /// let plan = Daemon::new("hello").manual_install_plan(Scope::User)?;
-    /// print!("{}", plan.script());
-    /// # Ok::<(), n0_daemon::Error>(())
-    /// ```
     pub fn manual_install_plan(&self, scope: Scope) -> Result<Plan, Error> {
-        Plan::manual_install(self.target(scope)?)
+        Plan::install(self.target(scope)?, true)
     }
 
     /// Returns the service definition of `scope` for a binary at `binary`, such as a package's.
     ///
-    /// The binary need not exist yet, and an installed service does not change
-    /// the definition. The definition still holds this machine's paths, such as
-    /// the home directory in the log path of a macOS user service. A sandboxed
-    /// systemd unit allows the system calls of the running binary's
-    /// architecture. The result is `None` if the scope has no definition file,
-    /// as on Windows.
+    /// Its other paths are this machine's. The result is `None` where the scope
+    /// has no definition file, as on Windows.
     ///
     /// # Errors
     ///
-    /// Returns an error if the daemon fails [`Daemon::validate`], or if
-    /// `binary` is not an absolute path or holds a control character.
+    /// If the daemon fails [`Daemon::validate`], or `binary` is not an absolute
+    /// path or holds a control character.
     pub fn definition(&self, scope: Scope, binary: &Path) -> Result<Option<String>, Error> {
         files::check_path(binary)?;
         if !binary.is_absolute() {
@@ -468,13 +389,11 @@ impl Daemon {
         target.manager.definition(&target)
     }
 
-    /// Returns the plan to remove the service and its binary from `scope`.
-    ///
-    /// The data directory stays.
+    /// Returns the plan to remove the service and its binary from `scope`, but not its data.
     ///
     /// # Errors
     ///
-    /// Returns an error if nothing is installed in `scope`.
+    /// Returns [`Error::NotInstalled`] if nothing is installed in `scope`.
     pub fn uninstall_plan(&self, scope: Scope) -> Result<Plan, Error> {
         Plan::uninstall(self.installable_target(scope)?, false)
     }
@@ -483,7 +402,8 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Returns an error if neither the service nor its data is in `scope`.
+    /// Returns [`Error::NotInstalled`] if neither the service nor its data is
+    /// in `scope`.
     pub fn purge_plan(&self, scope: Scope) -> Result<Plan, Error> {
         Plan::uninstall(self.installable_target(scope)?, true)
     }
@@ -492,10 +412,8 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotInstalled`] if the service manager does not know the
-    /// service, [`Error::NotPrivileged`] if this process lacks the rights for
-    /// `scope`, and [`Error::EarlyExit`] if the service stops right after it
-    /// starts.
+    /// Returns [`Error::NotInstalled`], [`Error::NotPrivileged`], or
+    /// [`Error::EarlyExit`] if the service stops right after it starts.
     pub fn start(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
         target.manager.start(&target)?;
@@ -506,9 +424,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotInstalled`] if the service manager does not know the
-    /// service, and [`Error::NotPrivileged`] if this process lacks the rights
-    /// for `scope`.
+    /// Returns [`Error::NotInstalled`] or [`Error::NotPrivileged`].
     pub fn stop(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
         target.manager.stop(&target)
@@ -518,10 +434,8 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotInstalled`] if the service manager does not know the
-    /// service, [`Error::NotPrivileged`] if this process lacks the rights for
-    /// `scope`, and [`Error::EarlyExit`] if the service stops right after it
-    /// starts.
+    /// Returns [`Error::NotInstalled`], [`Error::NotPrivileged`], or
+    /// [`Error::EarlyExit`] if the service stops right after it starts.
     pub fn restart(&self, scope: Scope) -> Result<(), Error> {
         let target = self.controlled_target(scope)?;
         target.manager.restart(&target)?;
@@ -557,15 +471,11 @@ impl Daemon {
         }
     }
 
-    /// Writes the service's log to standard output.
-    ///
-    /// With `lines`, it starts at the last lines. With `follow`, it keeps
-    /// writing new lines.
+    /// Prints the service's log, the last `lines` lines if given, and with `follow` keeps printing.
     ///
     /// # Errors
     ///
-    /// Returns an error if the service manager does not run, or if the log
-    /// cannot be read.
+    /// If the service manager does not run, or the log cannot be read.
     pub fn print_logs(
         &self,
         scope: Scope,
@@ -579,13 +489,9 @@ impl Daemon {
 
     /// Checks that the service manager of `scope` runs, and that this process can reach it.
     ///
-    /// Plans, start, stop, restart and logs check this too. An app can check
-    /// first, to offer the service only where the service manager runs.
-    ///
     /// # Errors
     ///
-    /// Returns [`Error::ManagerUnavailable`] if the service manager does not
-    /// run, as on Linux without systemd.
+    /// Returns [`Error::ManagerUnavailable`] without a running service manager.
     pub fn check_reachable(&self, scope: Scope) -> Result<(), Error> {
         let target = self.target(scope)?;
         target.manager.check_reachable(&target)
@@ -593,16 +499,11 @@ impl Daemon {
 
     /// Runs `main` as the daemon, and returns its result.
     ///
-    /// Call this from the command the service starts with. `main` gets a
-    /// [`DaemonCtx`]. Its shutdown token is cancelled when the service manager
-    /// stops the service, or on SIGTERM or Ctrl-C. In a terminal it behaves the
-    /// same, so the daemon can also run in the foreground.
-    ///
-    /// It needs a tokio runtime with IO and time enabled. A Windows service has
-    /// no console, so it sends standard output and error to the log file. At
-    /// sign-in, Windows starts a user daemon without its environment, and in a
-    /// console window unless the app's manifest turns that off. Then `serve`
-    /// starts the daemon again without a window, and exits.
+    /// The service's command runs this in a tokio runtime with IO and time. The
+    /// shutdown token of the [`DaemonCtx`] is cancelled when the service stops,
+    /// or on SIGTERM or Ctrl-C. A Windows service writes its standard output and
+    /// error to the log file. A Windows user daemon started at sign-in starts
+    /// itself again without a window, and this process exits.
     ///
     /// # Errors
     ///
@@ -620,9 +521,6 @@ impl Daemon {
     }
 
     /// Checks that the name, label, texts and environment fit into a service definition.
-    ///
-    /// Install plans and [`Daemon::serve`] check this too. A unit test of the
-    /// app can call it to catch a mistake early.
     ///
     /// # Errors
     ///
@@ -717,7 +615,7 @@ impl Daemon {
             daemon: self,
             scope,
             paths: self.paths(scope)?,
-            manager: manager::for_scope(scope),
+            manager: manager::for_scope(scope)?,
         })
     }
 
@@ -754,9 +652,6 @@ pub(crate) struct Target<'a> {
 
 impl Target<'_> {
     /// Checks that the service keeps running for a moment after a start.
-    ///
-    /// A service manager counts a start once the process runs, so a crash at
-    /// startup would pass for a start.
     pub(crate) fn check_start(&self) -> Result<(), Error> {
         let started = Instant::now();
         loop {
@@ -778,9 +673,6 @@ impl Target<'_> {
     }
 
     /// Returns the file an install writes when it copies the binary into place.
-    ///
-    /// An uninstall removes only a binary an install copied, and keeps one that
-    /// an install script or package put there.
     pub(crate) fn copy_record_file(&self) -> PathBuf {
         self.paths
             .dirs
@@ -791,9 +683,8 @@ impl Target<'_> {
     /// Returns the command the service runs, quoted for the user to read.
     pub(crate) fn command_text(&self) -> String {
         let binary = self.paths.binary.to_string_lossy();
-        words_text(
-            std::iter::once(binary.as_ref()).chain(self.daemon.args.iter().map(String::as_str)),
-        )
+        let args = self.daemon.args.iter().map(String::as_str);
+        script::command_line(std::iter::once(binary.as_ref()).chain(args))
     }
 
     /// Returns the copy of the binary an install made, as its copy record names it.
@@ -808,15 +699,6 @@ impl Target<'_> {
     pub(crate) fn record(&self) -> Option<Record> {
         Record::read(self.daemon, &self.paths)
     }
-}
-
-/// Returns words quoted and joined for the user to read.
-pub(crate) fn words_text<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
-    words
-        .into_iter()
-        .map(|word| shell_escape::escape(word.into()).into_owned())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 #[cfg(test)]
@@ -868,17 +750,26 @@ mod tests {
     }
 
     #[test]
+    fn scope_round_trips_through_its_variable_value() {
+        for scope in Scope::ALL {
+            assert_eq!(Scope::from_env_value(&scope.to_string()), Some(scope));
+        }
+        assert_eq!(Scope::from_env_value("root"), None);
+    }
+
+    #[test]
     fn validate_accepts_a_plain_daemon() {
         Daemon::new("pigeons")
             .args(["roost", "--relay-url", "https://relay.example.com/?a=1&b=2"])
             .env("RUST_LOG", "info,iroh=warn")
+            .display_name("Iroh Share's app (beta)")
             .validate()
             .unwrap();
     }
 
     #[test]
     fn validate_rejects_names_that_cannot_name_a_file() {
-        for name in [
+        let names = [
             "",
             "-flag",
             "a/b",
@@ -886,58 +777,38 @@ mod tests {
             "pigeons\n",
             "..",
             &"a".repeat(65),
-        ] {
-            let err = Daemon::new(name).validate().unwrap_err();
-            assert!(matches!(err, Error::InvalidName { .. }), "{name:?}: {err}");
-        }
-    }
+        ]
+        .map(Daemon::new);
+        let labels = [
+            Daemon::new("a").label("../../etc/x"),
+            Daemon::new("a").bundle_identifier("computer.n0.a/b"),
+        ];
 
-    #[test]
-    fn validate_rejects_control_characters_and_bad_keys() {
-        let newline = Daemon::new("a").arg("x\ny").validate().unwrap_err();
-        let key = Daemon::new("a").env("A=B", "c").validate().unwrap_err();
-
-        assert!(matches!(newline, Error::InvalidText { .. }));
-        assert!(matches!(key, Error::InvalidText { .. }));
-    }
-
-    #[test]
-    fn validate_rejects_a_label_that_leaves_its_directory_and_a_trailing_backslash() {
-        let label = Daemon::new("a")
-            .label("../../etc/x")
-            .validate()
-            .unwrap_err();
-        let bundle = Daemon::new("a")
-            .bundle_identifier("computer.n0.a/b")
-            .validate()
-            .unwrap_err();
-        let display_names = ["", "A*", "a\nb", &"a".repeat(257)]
-            .map(|name| Daemon::new("a").display_name(name).validate());
-        let description = Daemon::new("a")
-            .description("ends in \\")
-            .validate()
-            .unwrap_err();
-
-        assert!(matches!(label, Error::InvalidName { .. }));
-        assert!(matches!(bundle, Error::InvalidName { .. }));
-        for result in display_names {
+        for daemon in names.into_iter().chain(labels) {
+            let err = daemon.validate().unwrap_err();
             assert!(
-                matches!(result, Err(Error::InvalidText { .. })),
-                "{result:?}"
+                matches!(err, Error::InvalidName { .. }),
+                "{daemon:?}: {err}"
             );
         }
-        Daemon::new("a")
-            .display_name("Iroh Share's app (beta)")
-            .validate()
-            .unwrap();
-        assert!(matches!(description, Error::InvalidText { .. }));
     }
 
     #[test]
-    fn scope_env_value_round_trips() {
-        for scope in Scope::ALL {
-            assert_eq!(Scope::from_env_value(scope.as_env_value()), Some(scope));
+    fn validate_rejects_text_a_definition_cannot_hold() {
+        let display_names =
+            ["", "A*", "a\nb", &"a".repeat(257)].map(|name| Daemon::new("a").display_name(name));
+        let texts = [
+            Daemon::new("a").arg("x\ny"),
+            Daemon::new("a").env("A=B", "c"),
+            Daemon::new("a").description("ends in \\"),
+        ];
+
+        for daemon in display_names.into_iter().chain(texts) {
+            let err = daemon.validate().unwrap_err();
+            assert!(
+                matches!(err, Error::InvalidText { .. }),
+                "{daemon:?}: {err}"
+            );
         }
-        assert_eq!(Scope::from_env_value("root"), None);
     }
 }

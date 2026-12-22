@@ -25,8 +25,6 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The launchd service manager, with daemons for the system and agents for a user.
-///
-/// Loading a job registers and starts it, so plans have no register step.
 #[derive(Debug)]
 pub(crate) struct Launchd;
 
@@ -35,6 +33,7 @@ impl ServiceManager for Launchd {
         property_list(target.daemon, target.scope, &target.paths).map(Some)
     }
 
+    // launchd registers and starts a job when it loads the job.
     fn has_register_step(&self) -> bool {
         false
     }
@@ -68,10 +67,7 @@ impl ServiceManager for Launchd {
 
     fn step_text(&self, step: ServiceStep, target: &Target<'_>) -> String {
         let label = target.daemon.launchd_label();
-        let when = match target.scope {
-            Scope::System => "boot",
-            Scope::User => "login",
-        };
+        let when = target.scope.starts_at();
         match step {
             ServiceStep::Stop => format!("Stop {label} and unload it from launchd"),
             ServiceStep::Start => {
@@ -194,9 +190,9 @@ fn property_list(daemon: &Daemon, scope: Scope, paths: &Paths) -> Result<String,
     let arguments = std::iter::once(path(&paths.binary))
         .chain(daemon.args.iter().map(|arg| arg.clone().into()))
         .collect();
-    let environment = std::iter::once((SCOPE_ENV, scope.as_env_value()))
-        .chain(daemon.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .map(|(key, value)| (key.to_string(), Value::from(value)))
+    let environment = std::iter::once((SCOPE_ENV.to_string(), scope.to_string()))
+        .chain(daemon.env.iter().cloned())
+        .map(|(key, value)| (key, Value::from(value)))
         .collect();
     // KeepAlive restarts the job only after a failed exit, at most every
     // ThrottleInterval seconds. A stop waits ExitTimeOut seconds before SIGKILL.
@@ -231,10 +227,7 @@ fn property_list(daemon: &Daemon, scope: Scope, paths: &Paths) -> Result<String,
     Ok(String::from_utf8_lossy(&xml).into_owned())
 }
 
-/// Returns the launchd domain of the scope.
-///
-/// A user agent belongs to the login session's `gui/<uid>` domain, or to
-/// `user/<uid>` when nobody is logged in at the screen, as over SSH.
+/// Returns the domain of `scope`: `gui/<uid>` with a login at the screen, else `user/<uid>`.
 fn domain(scope: Scope) -> String {
     match scope {
         Scope::System => "system".into(),
@@ -251,13 +244,11 @@ fn domain(scope: Scope) -> String {
 }
 
 /// Returns the service targets `<domain>/<label>` the job may be loaded as.
-///
-/// A user agent loaded over SSH stays in `user/<uid>` after the user logs in
-/// at the screen, so both of its domains are checked.
 fn services(target: &Target<'_>) -> Vec<String> {
     let label = target.daemon.launchd_label();
     match target.scope {
         Scope::System => vec![format!("system/{label}")],
+        // A user agent loaded over SSH stays in `user/<uid>` after a login at the screen.
         Scope::User => {
             let uid = rustix::process::getuid().as_raw();
             vec![format!("gui/{uid}/{label}"), format!("user/{uid}/{label}")]
@@ -293,9 +284,7 @@ fn wait_until_running(target: &Target<'_>) -> Result<(), Error> {
     })
 }
 
-/// Reads the arguments after the program from the output of `launchctl print`.
-///
-/// They are the lines two tabs deep in the job's `arguments` block.
+/// Reads the arguments after the program, two tabs deep in the `arguments` of `launchctl print`.
 fn arguments(stdout: &str) -> Option<Vec<String>> {
     let mut lines = stdout.lines().skip_while(|line| *line != "\targuments = {");
     lines.next()?;

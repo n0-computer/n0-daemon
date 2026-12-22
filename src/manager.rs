@@ -29,6 +29,7 @@ pub(crate) enum ServiceStep {
     RemoveFirewallRules,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 impl ServiceStep {
     /// Returns the text for the step, in general terms.
     pub(crate) fn text(self) -> String {
@@ -45,8 +46,6 @@ impl ServiceStep {
 }
 
 /// A service manager, such as systemd, and how a daemon is installed into it.
-///
-/// The methods block while they wait for the service manager.
 pub(crate) trait ServiceManager: fmt::Debug {
     /// Returns the contents of the service definition file, or `None` without one.
     fn definition(&self, target: &Target<'_>) -> Result<Option<String>, Error>;
@@ -56,9 +55,7 @@ pub(crate) trait ServiceManager: fmt::Debug {
         Ok(())
     }
 
-    /// Returns whether the service manager runs on this machine at all.
-    ///
-    /// It may run while this process cannot reach it, as after `su` for a user service.
+    /// Returns whether the service manager runs here, even where this process cannot reach it.
     #[cfg(feature = "clap")]
     fn is_present(&self) -> bool {
         true
@@ -85,8 +82,6 @@ pub(crate) trait ServiceManager: fmt::Debug {
     }
 
     /// Returns whether only administrators and the service may change the data directory.
-    ///
-    /// Install plans then create the directory even if it exists, to set its permissions.
     fn has_data_dir_permissions(&self, _target: &Target<'_>) -> bool {
         false
     }
@@ -107,8 +102,6 @@ pub(crate) trait ServiceManager: fmt::Debug {
     }
 
     /// Returns the definition a package installed for the daemon, if n0-daemon wrote it.
-    ///
-    /// The package's service then counts as the daemon's, but the package owns its file.
     fn package_definition(&self, _target: &Target<'_>) -> Option<PackageDefinition> {
         None
     }
@@ -119,8 +112,6 @@ pub(crate) trait ServiceManager: fmt::Debug {
     }
 
     /// Returns where a service of the daemon's name comes from, if n0-daemon did not write it.
-    ///
-    /// Such a service is a package's, or written by hand.
     fn foreign_origin(&self, target: &Target<'_>) -> Option<String> {
         unmarked_definition(target)
     }
@@ -204,10 +195,7 @@ pub(crate) trait ServiceManager: fmt::Debug {
         self.observe(target).state
     }
 
-    /// Writes the service's log to standard output.
-    ///
-    /// With `lines`, it starts at the last lines. With `follow`, it keeps
-    /// writing new lines.
+    /// Prints the service's log, the last `lines` lines if given, and with `follow` keeps printing.
     fn print_logs(
         &self,
         target: &Target<'_>,
@@ -229,28 +217,30 @@ pub(crate) fn unmarked_definition(target: &Target<'_>) -> Option<String> {
 }
 
 /// Returns the service manager for `scope` on this platform.
-#[cfg(target_os = "linux")]
-pub(crate) fn for_scope(_scope: Scope) -> &'static dyn ServiceManager {
-    &crate::systemd::Systemd
-}
-
-/// Returns the service manager for `scope` on this platform.
-#[cfg(target_os = "macos")]
-pub(crate) fn for_scope(_scope: Scope) -> &'static dyn ServiceManager {
-    &crate::launchd::Launchd
-}
-
-/// Returns the service manager for `scope` on this platform.
-#[cfg(windows)]
-pub(crate) fn for_scope(scope: Scope) -> &'static dyn ServiceManager {
+#[cfg_attr(
+    any(target_os = "linux", target_os = "macos", windows),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "other platforms have no service manager"
+    )
+)]
+pub(crate) fn for_scope(scope: Scope) -> Result<&'static dyn ServiceManager, Error> {
     match scope {
-        Scope::System => &crate::windows::WindowsService,
-        Scope::User => &crate::windows_user::RunKey,
+        #[cfg(target_os = "linux")]
+        _ => Ok(&crate::systemd::Systemd),
+        #[cfg(target_os = "macos")]
+        _ => Ok(&crate::launchd::Launchd),
+        #[cfg(windows)]
+        Scope::System => Ok(&crate::windows::WindowsService),
+        #[cfg(windows)]
+        Scope::User => Ok(&crate::windows_user::RunKey),
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        _ => Err(n0_error::e!(Error::Unsupported { scope })),
     }
 }
 
-/// Returns the service manager for `scope` on this platform.
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-pub(crate) fn for_scope(_scope: Scope) -> &'static dyn ServiceManager {
-    &crate::unsupported::Unsupported
+/// Returns whether the service manager of `scope` runs on this machine at all.
+#[cfg(feature = "clap")]
+pub(crate) fn is_present(scope: Scope) -> bool {
+    for_scope(scope).is_ok_and(ServiceManager::is_present)
 }

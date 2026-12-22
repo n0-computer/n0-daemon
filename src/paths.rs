@@ -15,9 +15,7 @@ use crate::{Daemon, Error, Scope};
 pub struct Paths {
     /// Where an install copies the binary, unless an earlier install chose another place.
     pub binary: PathBuf,
-    /// The service definition, such as a systemd unit or a launchd property list.
-    ///
-    /// `None` on Windows, where the service lives in the registry.
+    /// The service definition, such as a systemd unit, or `None` on Windows.
     pub definition: Option<PathBuf>,
     /// The directories for the daemon's data and configuration.
     pub dirs: Dirs,
@@ -132,18 +130,11 @@ impl Paths {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Dirs {
-    /// The directory for the daemon's data, such as keys and databases.
-    ///
-    /// It exists when the service starts.
+    /// The directory for the daemon's data, such as keys, created before the service starts.
     pub data: PathBuf,
-    /// The directory for the daemon's configuration.
-    ///
-    /// It may not exist, and the app needs to create it before it writes there.
+    /// The directory for the daemon's configuration, for the app to create before it writes there.
     pub config: PathBuf,
-    /// The directory for the daemon's cache, if [`Daemon::cache`] is set.
-    ///
-    /// It may not exist, and the app needs to create it before it writes there.
-    /// systemd creates it for a system service.
+    /// The directory for the cache of [`Daemon::cache`], for the app to create before it writes.
     pub cache: Option<PathBuf>,
 }
 
@@ -183,8 +174,6 @@ impl Dirs {
     }
 
     /// Returns the user directories of `daemon` in the XDG base directories `base` returns.
-    ///
-    /// `base` gets the name of an XDG variable and its default in the home directory.
     #[cfg(target_os = "linux")]
     fn user(
         daemon: &Daemon,
@@ -220,8 +209,6 @@ impl Dirs {
     }
 
     /// Returns these directories, with a cache in the data directory if `daemon` keeps one.
-    ///
-    /// Windows has no separate folder for caches.
     #[cfg(windows)]
     fn with_cache_in_data(self, daemon: &Daemon) -> Self {
         let cache = self.data.join("cache");
@@ -256,9 +243,7 @@ fn home_dir() -> Result<PathBuf, Error> {
         .ok_or_else(|| n0_error::e!(Error::NoDirectory { what: "home" }))
 }
 
-/// Returns the XDG base directory in the variable `var`, or else `default` in the home directory.
-///
-/// The XDG specification ignores a relative path.
+/// Returns the absolute XDG directory in `var`, or else `default` in the home directory.
 #[cfg(target_os = "linux")]
 fn xdg_dir(var: &str, default: &str) -> Result<PathBuf, Error> {
     match std::env::var_os(var).map(PathBuf::from) {
@@ -268,10 +253,9 @@ fn xdg_dir(var: &str, default: &str) -> Result<PathBuf, Error> {
 }
 
 /// Returns a system-wide Windows folder, such as `FOLDERID_ProgramData`.
-///
-/// Windows knows these, so a changed environment variable cannot move them.
 #[cfg(windows)]
 fn known_dir(id: &windows_sys::core::GUID, what: &'static str) -> Result<PathBuf, Error> {
+    // Windows knows these folders, so a changed environment variable cannot move them.
     crate::windows::known_folder(id)
         .filter(|dir| dir.is_absolute())
         .ok_or_else(|| n0_error::e!(Error::NoDirectory { what }))

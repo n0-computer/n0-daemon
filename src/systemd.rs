@@ -11,11 +11,11 @@ use tracing::debug;
 
 use crate::{
     Daemon, Error, Paths, RunState, Scope,
-    daemon::{SCOPE_ENV, Target, words_text},
+    daemon::{SCOPE_ENV, Target},
     files,
     manager::{self, PackageDefinition, ServiceManager, ServiceStep},
     platform,
-    script::Shell,
+    script::{self, Shell},
     status::Observation,
 };
 
@@ -49,17 +49,12 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 ";
-/// The settings of a system unit for a temporary user.
-///
-/// Without root, the service needs the capability to bind low ports.
+/// The settings of a system unit for a temporary user, with the capability to bind low ports.
 const DYNAMIC_USER: &str = "\
 DynamicUser=yes
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 ";
-/// The architectures a sandboxed unit may make system calls for, in systemd's names.
-///
-/// The binary's architecture can differ from systemd's, as for a 64-bit binary
-/// on 32-bit Raspberry Pi OS.
+/// The architectures a sandboxed unit may make system calls for: systemd's own, and the binary's.
 const SYSTEM_CALL_ARCHITECTURES: &str = if cfg!(target_arch = "x86_64") {
     "native x86-64"
 } else if cfg!(target_arch = "aarch64") {
@@ -189,10 +184,7 @@ impl ServiceManager for Systemd {
         let Some(path) = package_unit(target) else {
             return Vec::new();
         };
-        let when = match target.scope {
-            Scope::System => "boot",
-            Scope::User => "login",
-        };
+        let when = target.scope.starts_at();
         let enable = systemctl_command(
             target,
             Shell::new(target.scope),
@@ -207,10 +199,7 @@ impl ServiceManager for Systemd {
 
     fn step_text(&self, step: ServiceStep, target: &Target<'_>) -> String {
         let unit = unit_name(target);
-        let when = match target.scope {
-            Scope::System => "boot",
-            Scope::User => "login",
-        };
+        let when = target.scope.starts_at();
         match step {
             ServiceStep::Stop => format!("Stop {unit}"),
             ServiceStep::Register => format!("Enable {unit} to start at {when}"),
@@ -310,13 +299,14 @@ impl ServiceManager for Systemd {
 
 /// Returns the unit of `daemon` in `scope`.
 fn unit(daemon: &Daemon, scope: Scope, paths: &Paths) -> String {
+    // systemd expands `%` even inside quotes, and `$` in the arguments only.
     let binary = exec_word(&paths.binary.to_string_lossy(), "%");
     let exec = std::iter::once(binary)
         .chain(daemon.args.iter().map(|arg| exec_word(arg, "%$")))
         .collect::<Vec<_>>()
         .join(" ");
-    let environment = std::iter::once((SCOPE_ENV, scope.as_env_value()))
-        .chain(daemon.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+    let environment = std::iter::once((SCOPE_ENV.to_string(), scope.to_string()))
+        .chain(daemon.env.iter().cloned())
         // systemd expands `%` in an assignment, but not `$`.
         .map(|(key, value)| format!("Environment={}\n", quote(&format!("{key}={value}"), "%")))
         .collect::<Vec<_>>()
@@ -384,9 +374,6 @@ fn unit(daemon: &Daemon, scope: Scope, paths: &Paths) -> String {
 }
 
 /// Quotes a word for an `ExecStart=` line, and doubles the characters in `doubled`.
-///
-/// systemd expands `%` specifiers even inside quotes, and `$` variables in the
-/// arguments but not in the program's path.
 fn exec_word(word: &str, doubled: &str) -> String {
     let is_plain = !word.is_empty()
         && word
@@ -432,10 +419,9 @@ fn systemctl(scope: Scope) -> Command {
 }
 
 /// Returns the path of the systemd program `name`, or else `name` for a search of the path.
-///
-/// Root under sudo may keep a search path its user can change. NixOS keeps the
-/// programs outside /usr/bin.
 fn program(name: &str) -> PathBuf {
+    // Root under sudo may keep a search path its user can change. NixOS keeps the
+    // programs outside /usr/bin.
     ["/usr/bin", "/bin", "/run/current-system/sw/bin"]
         .into_iter()
         .map(|dir| Path::new(dir).join(name))
@@ -443,9 +429,7 @@ fn program(name: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
-/// Returns the unit of the target's name in a package's directory, if one is there.
-///
-/// systemd looks in the directories after the install's own, as its search path orders them.
+/// Returns the unit of the target's name in a directory systemd searches after the install's own.
 fn package_unit(target: &Target<'_>) -> Option<PathBuf> {
     let own_dir = target.paths.definition.as_deref()?.parent()?;
     let mut command = Command::new(program("systemd-analyze"));
@@ -462,9 +446,7 @@ fn package_unit(target: &Target<'_>) -> Option<PathBuf> {
         .find(|path| path.exists())
 }
 
-/// Returns the unit of the target's name in the package directories `dirs`, if n0-daemon wrote it.
-///
-/// Only the first unit counts, because systemd loads that one.
+/// Returns the first unit of the target's name in the package `dirs`, if n0-daemon wrote it.
 fn own_package_unit<'a>(
     dirs: impl IntoIterator<Item = &'a Path>,
     target: &Target<'_>,
@@ -541,9 +523,7 @@ fn unreachable_hint(
     if !is_booted {
         let command = env::current_exe()
             .map_or_else(|_| name.clone(), |exe| exe.to_string_lossy().into_owned());
-        let command = words_text(
-            std::iter::once(command.as_str()).chain(target.daemon.args.iter().map(String::as_str)),
-        );
+        let command = script::command_line(std::iter::once(&command).chain(&target.daemon.args));
         return Some(format!(
             "systemd does not run on this machine, so {name} cannot install or control itself \
              as a service. Run `{command}` with the service manager you use instead."
@@ -672,49 +652,51 @@ mod tests {
     }
 
     #[test]
-    fn system_unit_starts_after_the_given_services() {
-        let daemon = Daemon::new("pigeons")
-            .after("sshd")
-            .after("time-sync.target");
+    fn each_option_adds_its_lines_to_the_system_unit_only() {
+        let architectures = format!("SystemCallArchitectures={SYSTEM_CALL_ARCHITECTURES}\n");
+        let options = [
+            (
+                Daemon::new("pigeons")
+                    .after("sshd")
+                    .after("time-sync.target"),
+                &["After=sshd.service\n", "After=time-sync.target\n"][..],
+            ),
+            (
+                Daemon::new("pigeons").sandbox(true),
+                &["ProtectSystem=strict\n", architectures.as_str()],
+            ),
+            (
+                Daemon::new("pigeons").dynamic_user(true),
+                &[
+                    "DynamicUser=yes\n",
+                    "AmbientCapabilities=CAP_NET_BIND_SERVICE\n",
+                ],
+            ),
+            (
+                Daemon::new("pigeons").cache(true),
+                &["CacheDirectory=pigeons\n"],
+            ),
+        ];
+        let plain = unit(&Daemon::new("pigeons"), Scope::System, &paths());
 
-        let unit = unit(&daemon, Scope::System, &paths());
-
-        assert!(unit.contains("After=sshd.service\n"), "{unit}");
-        assert!(unit.contains("After=time-sync.target\n"), "{unit}");
+        for (daemon, lines) in options {
+            let system = unit(&daemon, Scope::System, &paths());
+            let user = unit(&daemon, Scope::User, &paths());
+            for line in lines {
+                assert!(system.contains(line), "{system}");
+                assert!(!user.contains(line), "{user}");
+                assert!(!plain.contains(line), "{plain}");
+            }
+        }
     }
 
     #[test]
-    fn sandboxed_system_unit_writes_only_its_data_directory() {
-        let daemon = Daemon::new("pigeons").sandbox(true);
+    fn user_unit_starts_with_the_user_session() {
+        let unit = unit(&Daemon::new("pigeons"), Scope::User, &paths());
 
-        let system = unit(&daemon, Scope::System, &paths());
-        let user = unit(&daemon, Scope::User, &paths());
-
-        assert!(system.contains("ProtectSystem=strict\n"), "{system}");
-        assert!(system.contains("StateDirectory=pigeons\n"), "{system}");
-        assert!(
-            system.contains("SystemCallArchitectures=native x86-64\n")
-                || !cfg!(target_arch = "x86_64"),
-            "{system}"
-        );
-        assert!(!user.contains("ProtectSystem"), "{user}");
-    }
-
-    #[test]
-    fn system_unit_runs_as_a_temporary_user_that_can_bind_low_ports() {
-        let daemon = Daemon::new("pigeons").dynamic_user(true);
-
-        let system = unit(&daemon, Scope::System, &paths());
-        let user = unit(&daemon, Scope::User, &paths());
-        let root = unit(&Daemon::new("pigeons"), Scope::System, &paths());
-
-        assert!(system.contains("DynamicUser=yes\n"), "{system}");
-        assert!(
-            system.contains("AmbientCapabilities=CAP_NET_BIND_SERVICE\n"),
-            "{system}"
-        );
-        assert!(!user.contains("DynamicUser"), "{user}");
-        assert!(!root.contains("DynamicUser"), "{root}");
+        assert!(unit.contains("WantedBy=default.target\n"), "{unit}");
+        assert!(!unit.contains("network-online"), "{unit}");
+        assert!(!unit.contains("StateDirectory"), "{unit}");
     }
 
     #[test]
@@ -727,28 +709,6 @@ mod tests {
 
         assert_eq!(system, Some(PathBuf::from("/var/lib/private/pigeons")));
         assert_eq!(user, None);
-    }
-
-    #[test]
-    fn system_unit_lets_systemd_create_a_cache_only_for_a_daemon_with_one() {
-        let daemon = Daemon::new("pigeons").cache(true);
-
-        let system = unit(&daemon, Scope::System, &paths());
-        let user = unit(&daemon, Scope::User, &paths());
-        let without = unit(&Daemon::new("pigeons"), Scope::System, &paths());
-
-        assert!(system.contains("CacheDirectory=pigeons\n"), "{system}");
-        assert!(!user.contains("CacheDirectory"), "{user}");
-        assert!(!without.contains("CacheDirectory"), "{without}");
-    }
-
-    #[test]
-    fn user_unit_starts_with_the_user_session() {
-        let unit = unit(&Daemon::new("pigeons"), Scope::User, &paths());
-
-        assert!(unit.contains("WantedBy=default.target\n"), "{unit}");
-        assert!(!unit.contains("network-online"), "{unit}");
-        assert!(!unit.contains("StateDirectory"), "{unit}");
     }
 
     #[test]

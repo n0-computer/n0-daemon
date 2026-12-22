@@ -30,7 +30,7 @@ use crate::{
     files,
     manager::{ServiceManager, ServiceStep},
     platform, privilege,
-    script::Shell,
+    script::{self, Shell},
     status::Observation,
     windows::{self, redirect_output, wide},
 };
@@ -100,13 +100,7 @@ impl ServiceManager for RunKey {
     fn step_commands(&self, step: ServiceStep, target: &Target<'_>, shell: Shell) -> Vec<String> {
         let (daemon, paths) = (target.daemon, &target.paths);
         let run_key = shell.quote(&format!(r"HKCU:\{RUN_KEY}"));
-        let remove = |name: &str| {
-            format!(
-                "Remove-ItemProperty -Path {run_key} -Name {} -ErrorAction SilentlyContinue",
-                shell.quote(name)
-            )
-        };
-        let display_name = daemon.display_name_or_name();
+        let display_name = shell.quote(daemon.display_name_or_name());
         match step {
             ServiceStep::Stop if is_running(daemon, paths) => {
                 let stop_file = shell.quote(&stop_path(daemon, paths).to_string_lossy());
@@ -127,24 +121,23 @@ impl ServiceManager for RunKey {
                 ]
             }
             // A new profile may not have the Run key yet.
-            ServiceStep::Register => std::iter::once(format!(
-                "if (-not (Test-Path -Path {run_key})) \
-                 {{ New-Item -Path {run_key} -Force | Out-Null }}"
-            ))
-            .chain([format!(
-                "Set-ItemProperty -Path {run_key} -Name {} -Value {}",
-                shell.quote(display_name),
-                shell.quote(&windows::command_line(target))
-            )])
-            .chain(run_value_names(daemon).skip(1).map(remove))
-            .collect(),
+            ServiceStep::Register => vec![
+                format!(
+                    "if (-not (Test-Path -Path {run_key})) \
+                     {{ New-Item -Path {run_key} -Force | Out-Null }}"
+                ),
+                format!(
+                    "Set-ItemProperty -Path {run_key} -Name {display_name} -Value {}",
+                    shell.quote(&target.command_text())
+                ),
+            ],
             // The new process gets a console of its own, so it starts itself again
             // without a window and with the daemon's environment, as at sign-in.
             ServiceStep::Start => {
                 let arguments = if daemon.args.is_empty() {
                     String::new()
                 } else {
-                    let args = windows::join_words(daemon.args.iter().map(String::as_str));
+                    let args = script::command_line(&daemon.args);
                     format!(" -ArgumentList {}", shell.quote(&args))
                 };
                 let binary = shell.quote(&paths.binary.to_string_lossy());
@@ -152,34 +145,26 @@ impl ServiceManager for RunKey {
                     "Start-Process -WindowStyle Hidden -FilePath {binary}{arguments}"
                 )]
             }
-            ServiceStep::Unregister => run_value_names(daemon).map(remove).collect(),
+            ServiceStep::Unregister => vec![format!(
+                "Remove-ItemProperty -Path {run_key} -Name {display_name} \
+                 -ErrorAction SilentlyContinue"
+            )],
             ServiceStep::Stop
             | ServiceStep::AddFirewallRules
             | ServiceStep::RemoveFirewallRules => Vec::new(),
         }
     }
 
-    // An install before the display name used the plain name, so that value goes.
+    // At sign-in the program starts again without a window, in `relaunch_hidden`.
     fn register(&self, target: &Target<'_>) -> Result<(), Error> {
-        let daemon = target.daemon;
-        // At sign-in the program starts again without a window, in `relaunch_hidden`.
-        set_run_value(
-            daemon.display_name_or_name(),
-            &windows::command_line(target),
-        )?;
-        run_value_names(daemon)
-            .skip(1)
-            .try_for_each(delete_run_value)
+        set_run_value(target.daemon.display_name_or_name(), &target.command_text())
     }
 
     fn unregister(&self, target: &Target<'_>) -> Result<(), Error> {
-        run_value_names(target.daemon).try_for_each(delete_run_value)
+        delete_run_value(target.daemon.display_name_or_name())
     }
 
     /// Starts the daemon in the background, and waits until it holds its lock.
-    ///
-    /// It runs the command line the install wrote to the Run key, so it gets the
-    /// installed arguments whatever the caller's [`Daemon`] holds.
     fn start(&self, target: &Target<'_>) -> Result<(), Error> {
         let (daemon, paths) = (target.daemon, &target.paths);
         if is_running(daemon, paths) {
@@ -192,7 +177,8 @@ impl ServiceManager for RunKey {
                 scope: Scope::User
             })
         })?;
-        // After an install in place, the Run value names a binary other than paths.binary.
+        // The Run value holds the installed binary and arguments, and these may differ from the
+        // caller's, as after an install in place.
         let command = if let Some((program, args)) = windows::split_command(&registered) {
             let mut command = Command::new(program);
             command.raw_arg(args);
@@ -266,10 +252,7 @@ impl ServiceManager for RunKey {
     }
 }
 
-/// Runs `command` with the daemon's environment, without a console window.
-///
-/// The output goes to the log, so errors before the daemon opens the log itself
-/// are kept.
+/// Runs `command` with the daemon's environment and its output in the log, without a window.
 fn spawn_hidden(daemon: &Daemon, paths: &Paths, mut command: Command) -> Result<(), Error> {
     let (stdout, stderr) = match &paths.log_file {
         Some(log) => {
@@ -289,7 +272,7 @@ fn spawn_hidden(daemon: &Daemon, paths: &Paths, mut command: Command) -> Result<
     };
     command
         .envs(daemon.env.iter().map(|(key, value)| (key, value)))
-        .env(SCOPE_ENV, Scope::User.as_env_value())
+        .env(SCOPE_ENV, Scope::User.to_string())
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
@@ -302,9 +285,7 @@ fn spawn_hidden(daemon: &Daemon, paths: &Paths, mut command: Command) -> Result<
 
 /// Starts the daemon again without a window and with its environment, if Windows started it.
 ///
-/// Returns whether it did, and so whether this process should exit. A process
-/// from `start` has the scope variable set, and a process in a terminal shares
-/// the terminal's console. Neither starts again.
+/// Returns whether it did, and so whether this process should exit.
 pub(crate) fn relaunch_hidden(daemon: &Daemon, paths: &Paths) -> Result<bool, Error> {
     if !needs_relaunch(std::env::var_os(SCOPE_ENV).is_some(), console_processes()) {
         return Ok(false);
@@ -316,10 +297,9 @@ pub(crate) fn relaunch_hidden(daemon: &Daemon, paths: &Paths) -> Result<bool, Er
 }
 
 /// Returns whether a process must start again to get the daemon's environment.
-///
-/// At sign-in Windows gives the process a console window of its own, or no
-/// console under the `detached` console allocation policy.
 fn needs_relaunch(has_scope_env: bool, console_processes: u32) -> bool {
+    // At sign-in Windows gives the process a console window of its own, or none
+    // under the `detached` policy. A process from `start` has the variable set.
     !has_scope_env && console_processes <= 1
 }
 
@@ -347,10 +327,7 @@ fn is_running(daemon: &Daemon, paths: &Paths) -> bool {
     matches!(file.try_lock(), Err(TryLockError::WouldBlock))
 }
 
-/// The lock of a running user daemon, held until it is dropped.
-///
-/// Windows has no service manager for a single user. The lock tells `status`
-/// and `stop` that the daemon runs, and a stop file asks the daemon to exit.
+/// The lock `status` and `stop` look for, held by a running user daemon until it is dropped.
 pub(crate) struct Instance {
     _lock: File,
     pid_file: PathBuf,
@@ -359,13 +336,12 @@ pub(crate) struct Instance {
 }
 
 impl Instance {
-    /// Takes the daemon's lock and sends its output to its log file.
-    ///
-    /// The returned instance cancels `token` when `stop` creates the stop file.
+    /// Takes the daemon's lock, and cancels `token` when `stop` creates the stop file.
     ///
     /// # Errors
     ///
-    /// Returns an error if another process of the daemon holds the lock.
+    /// Returns [`Error::AlreadyRunning`] if another process of the daemon holds
+    /// the lock.
     pub(crate) fn hold(
         daemon: &Daemon,
         paths: &Paths,
@@ -464,15 +440,9 @@ fn delete_run_value(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Returns the names the daemon's Run value may have: its display name, then its name.
-fn run_value_names(daemon: &Daemon) -> impl Iterator<Item = &str> {
-    let display_name = daemon.display_name_or_name();
-    std::iter::once(display_name).chain((display_name != daemon.name).then_some(&*daemon.name))
-}
-
 /// Returns the command line the Run key starts for the daemon at sign-in.
 fn registered_command(daemon: &Daemon) -> Option<String> {
-    run_value_names(daemon).find_map(run_value)
+    run_value(daemon.display_name_or_name())
 }
 
 /// Returns the binary the Run key starts for the daemon at sign-in.
@@ -519,7 +489,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn run_value_has_the_display_name_and_replaces_the_plain_name() {
+    fn run_value_has_the_display_name() {
         let daemon = Daemon::new("iroh-share").display_name("Iroh Share");
         let target = Target {
             daemon: &daemon,
@@ -543,14 +513,11 @@ mod tests {
 
         assert!(register[1].starts_with("Set-ItemProperty"), "{register:?}");
         assert!(register[1].contains(" -Name 'Iroh Share' "), "{register:?}");
-        assert!(register[2].contains(" -Name iroh-share "), "{register:?}");
-        assert_eq!(unregister.len(), 2, "{unregister:?}");
+        assert_eq!(unregister.len(), 1, "{unregister:?}");
         assert!(
             unregister[0].contains(" -Name 'Iroh Share' "),
             "{unregister:?}"
         );
-        let plain = Daemon::new("x");
-        assert_eq!(run_value_names(&plain).collect::<Vec<_>>(), ["x"]);
     }
 
     #[test]

@@ -51,8 +51,6 @@ impl Record {
     }
 
     /// Encodes the record as `version=` and `arg=` lines.
-    ///
-    /// A record holds no control characters, so a value never spans lines.
     pub(crate) fn encode(&self) -> String {
         let version = self
             .version

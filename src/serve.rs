@@ -150,17 +150,12 @@ async fn ctrl_c() {
 }
 
 /// Returns the scope this process was installed in, or `None` outside an installation.
-///
-/// The service definitions set an environment variable.
 #[cfg(not(windows))]
 pub(crate) fn current_scope(_daemon: &Daemon) -> Option<Scope> {
     scope_from_env()
 }
 
-/// Returns the scope this process was installed in, or `None` outside an installation.
-///
-/// A process Windows starts at sign-in has no environment variable for it, so
-/// there the path of the binary decides.
+/// Returns the scope this process was installed in, by its variable or its binary's path.
 #[cfg(windows)]
 pub(crate) fn current_scope(daemon: &Daemon) -> Option<Scope> {
     if let Some(scope) = scope_from_env() {

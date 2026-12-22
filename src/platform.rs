@@ -23,12 +23,7 @@ const MAX_LOG_SIZE: u64 = 5 * 1024 * 1024;
 /// How much of a log file [`tail_start`] reads at a time.
 const TAIL_CHUNK: u64 = 64 * 1024;
 
-/// Runs a command of the service manager, and returns what it printed.
-///
-/// # Errors
-///
-/// Returns an error if the command cannot run or fails. The error holds what the
-/// command printed to standard error.
+/// Runs a service manager command, and returns its output, or an error with its standard error.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn run(command: &mut Command) -> Result<String, Error> {
     let line = command_line(command);
@@ -79,11 +74,8 @@ pub(crate) fn spawn_error(command: impl Into<String>) -> impl FnOnce(io::Error) 
 /// Returns a command line for messages.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn command_line(command: &Command) -> String {
-    std::iter::once(command.get_program())
-        .chain(command.get_args())
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join(" ")
+    let words = std::iter::once(command.get_program()).chain(command.get_args());
+    crate::script::command_line(words.map(std::ffi::OsStr::to_string_lossy))
 }
 
 /// Returns the path of the running binary.
@@ -98,11 +90,7 @@ pub(crate) fn current_exe() -> Result<PathBuf, Error> {
     Ok(exe)
 }
 
-/// Waits until `done` returns true, and checks every 100 milliseconds.
-///
-/// # Errors
-///
-/// Returns an error if `done` is still false after `timeout`.
+/// Waits until `done` returns true, and fails with [`Error::Timeout`] after `timeout`.
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) fn wait_until(
     name: &str,
@@ -124,10 +112,7 @@ pub(crate) fn wait_until(
     Ok(())
 }
 
-/// Writes a log file to standard output.
-///
-/// With `lines`, it starts at the last lines. With `follow`, it keeps writing
-/// what is appended.
+/// Prints a log file, the last `lines` lines if given, and with `follow` keeps printing.
 pub(crate) fn print_log_file(path: &Path, lines: Option<usize>, follow: bool) -> Result<(), Error> {
     let io_error = files::io_error("read", path);
     let mut file = File::open(path).map_err(&io_error)?;
@@ -187,10 +172,8 @@ pub(crate) fn previous_log(path: &Path) -> PathBuf {
 }
 
 /// Moves a large log file's contents to `<name>.previous.log` and empties it.
-///
-/// It copies and truncates the file in place, because launchd keeps the file
-/// open for the daemon's output.
 pub(crate) fn rotate_log(path: &Path) -> Result<(), Error> {
+    // The file stays in place, because launchd keeps it open for the daemon's output.
     if !path.metadata().is_ok_and(|m| m.len() > MAX_LOG_SIZE) {
         return Ok(());
     }

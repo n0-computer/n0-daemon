@@ -104,10 +104,7 @@ const UNREGISTER_TIMEOUT: Duration = Duration::from_secs(10);
 const SYSTEM_SID: &str = "S-1-5-18";
 /// The SID of the built-in Administrators group.
 const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
-/// The security descriptor of the system data directory, in SDDL.
-///
-/// Administrators own it. The system and administrators have full control, and
-/// users may read. `P` stops it from inheriting what `%ProgramData%` grants.
+/// The SDDL descriptor of the system data directory: owned by administrators, read-only to users.
 const DATA_DIR_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)";
 /// The first sub-authority of every service's security identifier, `S-1-5-80-...`.
 const SERVICE_ID_BASE_RID: u32 = 80;
@@ -120,9 +117,7 @@ const RESTART_DELAYS: [Duration; 3] = [
 /// How long a service runs without failing before its failure count starts over.
 const FAILURE_RESET_PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The daemon's main function, until the service control manager runs it.
-///
-/// It returns whether the daemon succeeded.
+/// The daemon's main function, returning whether it succeeded.
 type Job = Box<dyn FnOnce(CancellationToken) -> bool + Send>;
 
 /// The job [`service_main`] runs.
@@ -203,9 +198,7 @@ impl ServiceManager for WindowsService {
         }
     }
 
-    /// Creates the system data directory, or checks an existing one.
-    ///
-    /// Afterwards only administrators can change the directory.
+    /// Creates or checks the system data directory, so only administrators can change it.
     fn create_data_dir(&self, _target: &Target<'_>, path: &Path) -> Result<(), Error> {
         if let Some(parent) = path.parent() {
             files::create_dir(parent)?;
@@ -379,8 +372,8 @@ impl ServiceManager for WindowsService {
         })
     }
 
-    // An SSH session ends every process in its job when it closes, and the service may
-    // carry the session. PowerShell restarts the service from outside the job.
+    // An SSH session ends every process in its job when it closes, and the session may run
+    // through the service. PowerShell restarts the service from outside the job.
     fn restart(&self, target: &Target<'_>) -> Result<(), Error> {
         let name = &target.daemon.name;
         let script = format!(
@@ -515,7 +508,7 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
     let daemon = target.daemon;
     let name = &daemon.name;
     let quoted = shell.quote(name);
-    let image_path = shell.quote(&command_line(target));
+    let image_path = shell.quote(&target.command_text());
     let description = shell.quote(daemon.description_or_name());
     let display_name = shell.quote(daemon.display_name_or_name());
     // New-Service and the WMI method take the command line as one string. PowerShell 5
@@ -598,25 +591,7 @@ fn environment_command(daemon: &Daemon, shell: Shell) -> String {
     format!("Set-ItemProperty -Path {key} -Name Environment -Type MultiString -Value @({values})")
 }
 
-/// Returns the target's binary and arguments as a command line.
-///
-/// Each word is quoted the way Windows programs parse it.
-pub(crate) fn command_line(target: &Target<'_>) -> String {
-    let binary = target.paths.binary.to_string_lossy();
-    join_words(iter::once(binary.as_ref()).chain(target.daemon.args.iter().map(String::as_str)))
-}
-
-/// Returns words quoted the way Windows programs parse them, and joined.
-pub(crate) fn join_words<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
-    let words = words
-        .into_iter()
-        .map(|word| shell_escape::windows::escape(word.into()));
-    words.collect::<Vec<_>>().join(" ")
-}
-
-/// Removes the dependencies of an existing service.
-///
-/// An empty list in [`ServiceInfo`] leaves them unchanged.
+/// Removes the dependencies of a service, because an empty list in [`ServiceInfo`] keeps them.
 fn clear_dependencies(service: &Service) -> Result<(), Error> {
     let none = [0u16; 2];
     // SAFETY: The handle is open for the lifetime of `service`, and the
@@ -915,8 +890,6 @@ fn add_to_dacl(path: &Path, entries: &[EXPLICIT_ACCESS_W]) -> Result<(), Error> 
 }
 
 /// Returns whether the Administrators group, the system, a service or the current user owns `path`.
-///
-/// Another user cannot make a service own a file, so the service's own files count.
 fn has_trusted_owner(path: &Path) -> Result<bool, Error> {
     let path_wide = wide(path);
     let user = current_user_sid()?;
@@ -936,6 +909,7 @@ fn has_trusted_owner(path: &Path) -> Result<bool, Error> {
         );
         check_path_status(status, "read the owner of", path)?;
         let _descriptor = Descriptor(descriptor);
+        // Another user cannot make a service own a file.
         let is_service = (*GetSidIdentifierAuthority(owner)).Value == SECURITY_NT_AUTHORITY.Value
             && *GetSidSubAuthorityCount(owner) > 0
             && *GetSidSubAuthority(owner, 0) == SERVICE_ID_BASE_RID;
@@ -985,18 +959,15 @@ pub(crate) fn token_information(class: TOKEN_INFORMATION_CLASS) -> Result<Vec<u6
 }
 
 /// Returns a buffer length as the `u32` Windows takes, capped at `u32::MAX`.
-///
-/// The cap can only understate a buffer, so Windows never reads or writes
-/// past its end.
 pub(crate) fn saturating_u32(len: usize) -> u32 {
+    // The cap only understates a buffer, so Windows never reads or writes past its end.
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
 /// Returns the path of a program in the Windows system directory.
-///
-/// A bare program name makes Windows look next to this binary first, and a
-/// download folder may hold a planted program there.
 pub(crate) fn system_program(name: &str) -> Result<PathBuf, Error> {
+    // A bare program name makes Windows look next to this binary first, and a
+    // download folder may hold a planted program there.
     let mut buffer = [0u16; 512];
     // SAFETY: The buffer holds the number of units passed.
     let len =
@@ -1023,9 +994,8 @@ pub(crate) fn powershell(script: &str) -> Result<Command, Error> {
 }
 
 /// Spawns `command` with creation `flags`, outside this process's job if the job allows it.
-///
-/// An SSH session ends every process in its job when it closes.
 pub(crate) fn spawn_outside_job(command: &mut Command, flags: u32) -> io::Result<Child> {
+    // An SSH session ends every process in its job when it closes.
     command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
     match spawn_detached(command) {
         // A job that does not allow breaking away refuses the flag.
@@ -1038,10 +1008,9 @@ pub(crate) fn spawn_outside_job(command: &mut Command, flags: u32) -> io::Result
 }
 
 /// Spawns `command` without passing it this process's standard handles.
-///
-/// Windows hands every inheritable handle to a child, so a long-lived child
-/// would keep the pipes of a caller such as `| tee` open.
 pub(crate) fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    // Windows hands every inheritable handle to a child, so a long-lived child
+    // would keep the pipes of a caller such as `| tee` open.
     let inherited = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|which| {
         // SAFETY: Both calls fail harmlessly on a null or invalid handle.
         unsafe {
@@ -1066,9 +1035,6 @@ pub(crate) fn spawn_detached(command: &mut Command) -> io::Result<Child> {
 }
 
 /// Sends standard output and error to `path`, because a service has no console.
-///
-/// The standard library looks the handles up on every write, so this also
-/// redirects a logger that writes to standard output.
 pub(crate) fn redirect_output(path: &Path) -> Result<(), Error> {
     if let Some(dir) = path.parent() {
         files::create_dir(dir)?;
@@ -1118,9 +1084,6 @@ pub(crate) fn is_dispatched() -> bool {
 }
 
 /// Runs `main` as a Windows service, as a user daemon, or in the foreground.
-///
-/// It runs `main` as a service when the service control manager started the
-/// process.
 pub(crate) async fn serve<F, Fut, T, E>(daemon: &Daemon, main: F) -> Result<T, E>
 where
     F: FnOnce(serve::DaemonCtx) -> Fut + Send + 'static,
@@ -1260,9 +1223,6 @@ fn run_service(name: &str, job: Job) -> windows_service::Result<()> {
 }
 
 /// Returns the status to report in `state`.
-///
-/// Only a running service accepts a stop, and a stopping one asks the service
-/// control manager to wait [`STOP_TIMEOUT`].
 fn service_status(state: ServiceState, exit_code: ServiceExitCode) -> ServiceStatus {
     let (controls_accepted, wait_hint) = match state {
         ServiceState::Running => (
@@ -1288,27 +1248,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn command_binary_takes_the_quoted_or_first_word() {
-        let quoted = command_binary(r#""C:\Program Files\x\x.exe" run --port 1"#);
-        let plain = command_binary(r"C:\Windows\System32\svchost.exe -k netsvcs");
-
-        assert_eq!(quoted, Some(PathBuf::from(r"C:\Program Files\x\x.exe")));
-        assert_eq!(
-            plain,
-            Some(PathBuf::from(r"C:\Windows\System32\svchost.exe"))
-        );
-        assert_eq!(command_binary("  "), None);
-    }
-
-    #[test]
     fn split_command_keeps_the_arguments_as_written() {
         let quoted = split_command(r#""C:\Program Files\x\x.exe" run "a b""#);
         let bare = split_command(r"C:\x\x.exe");
+        let plain = split_command(r"C:\Windows\System32\svchost.exe -k netsvcs");
 
         assert_eq!(
             quoted,
             Some((PathBuf::from(r"C:\Program Files\x\x.exe"), r#"run "a b""#))
         );
         assert_eq!(bare, Some((PathBuf::from(r"C:\x\x.exe"), "")));
+        assert_eq!(
+            plain,
+            Some((
+                PathBuf::from(r"C:\Windows\System32\svchost.exe"),
+                "-k netsvcs"
+            ))
+        );
+        assert_eq!(split_command("  "), None);
     }
 }

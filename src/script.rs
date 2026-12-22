@@ -20,9 +20,7 @@ pub(crate) enum Shell {
 }
 
 impl Shell {
-    /// Returns the shell of this platform for commands in `scope`.
-    ///
-    /// Commands for the system scope get sudo on Unix, unless this process runs as root.
+    /// Returns the shell of this platform for commands in `scope`, with sudo for the system scope.
     pub(crate) fn new(scope: Scope) -> Self {
         if cfg!(windows) {
             Shell::PowerShell
@@ -157,9 +155,9 @@ impl Shell {
     }
 
     /// Returns the `install` command to copy `from` to `to` and make its directories, if it can.
-    ///
-    /// GNU and busybox `install` can. The BSD one on macOS has no `-D`.
     fn install_with_dirs(self, from: &str, to: &Path) -> Option<String> {
+        // GNU and busybox `install` make the directories with `-D`. The BSD one on macOS
+        // has no `-D`.
         let to = to.to_string_lossy();
         (cfg!(target_os = "linux") && self != Shell::PowerShell)
             .then(|| self.command("install", ["-D", "-m", "0755", from, &to]))
@@ -225,11 +223,22 @@ impl Shell {
     }
 }
 
+/// Returns `words` quoted for a command line of this platform, and joined.
+pub(crate) fn command_line(words: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+    let quote = if cfg!(windows) {
+        shell_escape::windows::escape
+    } else {
+        shell_escape::unix::escape
+    };
+    let words: Vec<_> = (words.into_iter())
+        .map(|word| quote(word.as_ref().into()).into_owned())
+        .collect();
+    words.join(" ")
+}
+
 /// Quotes `text` as a PowerShell string literal.
-///
-/// PowerShell also ends a literal at the typographic single quotes, so this
-/// doubles them as well.
 pub(crate) fn literal(text: &str) -> String {
+    // PowerShell also ends a literal at the typographic single quotes.
     let mut quoted = String::from("'");
     for c in text.chars() {
         if matches!(c, '\'' | '\u{2018}'..='\u{201B}') {
