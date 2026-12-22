@@ -99,6 +99,7 @@ impl Scope {
 pub struct Daemon {
     pub(crate) name: String,
     pub(crate) label: Option<String>,
+    pub(crate) bundle_identifier: Option<String>,
     pub(crate) description: Option<String>,
     pub(crate) version: Option<String>,
     pub(crate) args: Vec<String>,
@@ -122,6 +123,7 @@ impl Daemon {
         Self {
             name: name.into(),
             label: None,
+            bundle_identifier: None,
             description: None,
             version: None,
             args: Vec::new(),
@@ -142,6 +144,16 @@ impl Daemon {
     #[must_use]
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Ties the macOS service to the app bundle with the identifier `id`.
+    ///
+    /// System Settings then shows the app's name and icon for the service in
+    /// Login Items. Other platforms ignore it.
+    #[must_use]
+    pub fn bundle_identifier(mut self, id: impl Into<String>) -> Self {
+        self.bundle_identifier = Some(id.into());
         self
     }
 
@@ -558,6 +570,7 @@ impl Daemon {
     pub fn validate(&self) -> Result<(), Error> {
         let names = std::iter::once((&self.name, 64))
             .chain(self.label.iter().map(|label| (label, 128)))
+            .chain(self.bundle_identifier.iter().map(|id| (id, 128)))
             .chain(self.after.iter().map(|name| (name, 128)));
         for (name, max_len) in names {
             let is_plain = name
@@ -792,12 +805,17 @@ mod tests {
             .label("../../etc/x")
             .validate()
             .unwrap_err();
+        let bundle = Daemon::new("a")
+            .bundle_identifier("computer.n0.a/b")
+            .validate()
+            .unwrap_err();
         let description = Daemon::new("a")
             .description("ends in \\")
             .validate()
             .unwrap_err();
 
         assert!(matches!(label, Error::InvalidName { .. }));
+        assert!(matches!(bundle, Error::InvalidName { .. }));
         assert!(matches!(description, Error::InvalidText { .. }));
     }
 

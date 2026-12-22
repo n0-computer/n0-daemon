@@ -202,6 +202,9 @@ fn property_list(daemon: &Daemon, scope: Scope, paths: &Paths) -> Result<String,
     // ThrottleInterval seconds. A stop waits ExitTimeOut seconds before SIGKILL.
     let keep_alive = Dictionary::from_iter([("SuccessfulExit".to_string(), Value::Boolean(false))]);
     let log = paths.log_file.as_deref().map(path);
+    // System Settings shows the app of the first bundle in Login Items.
+    let bundle = (daemon.bundle_identifier.as_deref())
+        .map(|id| ("AssociatedBundleIdentifiers", Value::Array(vec![id.into()])));
     let values = [
         ("Label", daemon.launchd_label().into()),
         ("ProgramArguments", Value::Array(arguments)),
@@ -212,6 +215,7 @@ fn property_list(daemon: &Daemon, scope: Scope, paths: &Paths) -> Result<String,
         ("ExitTimeOut", 30_u64.into()),
     ]
     .into_iter()
+    .chain(bundle)
     .chain(log.iter().flat_map(|log| {
         [
             ("StandardOutPath", log.clone()),
@@ -363,10 +367,13 @@ mod tests {
             "--relay-url",
             "https://r.example/?a=1&b='<x>'",
         ]);
+        let in_bundle = daemon.clone().bundle_identifier("computer.n0.app");
 
         let xml = property_list(&daemon, Scope::User, &paths).unwrap();
         let values = Value::from_reader_xml(xml.as_bytes()).unwrap();
         let values = values.as_dictionary().unwrap();
+        let bundled = property_list(&in_bundle, Scope::System, &paths).unwrap();
+        let bundled = Value::from_reader_xml(bundled.as_bytes()).unwrap();
 
         let arguments: Vec<_> = values["ProgramArguments"]
             .as_array()
@@ -395,6 +402,11 @@ mod tests {
         assert_eq!(
             values["StandardOutPath"].as_string(),
             Some("/Users/A & B/Library/Logs/pigeons.log")
+        );
+        assert!(!values.contains_key("AssociatedBundleIdentifiers"));
+        assert_eq!(
+            bundled.as_dictionary().unwrap()["AssociatedBundleIdentifiers"],
+            Value::Array(vec!["computer.n0.app".into()])
         );
     }
 
