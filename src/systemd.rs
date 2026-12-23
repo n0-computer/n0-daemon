@@ -113,7 +113,7 @@ impl ServiceManager for Systemd {
             return Err(e!(Error::ManagerUnavailable {
                 hint: format!(
                     "NixOS declares its system services in its configuration, so {} cannot \
-                     install or remove itself as one. definition --inplace prints the unit \
+                     install or remove itself as one. definition --in-place prints the unit \
                      to declare there.",
                     target.daemon.name
                 )
@@ -658,8 +658,8 @@ mod tests {
         let options = [
             (
                 Daemon::new("pigeons")
-                    .after("sshd")
-                    .after("time-sync.target"),
+                    .start_after("sshd")
+                    .start_after("time-sync.target"),
                 &["After=sshd.service\n", "After=time-sync.target\n"][..],
             ),
             (
@@ -729,7 +729,7 @@ mod tests {
         let daemon = Daemon::new("n0-daemon-test")
             .description("a test, 100% harmless")
             .args(["a b", "c\"d", "$e", "%f"])
-            .after("time-sync.target")
+            .start_after("time-sync.target")
             .sandbox(true)
             .dynamic_user(true)
             .cache(true);

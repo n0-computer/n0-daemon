@@ -1,8 +1,7 @@
 //! The steps of an installation or removal, shown before they run.
 
 use std::{
-    env, fs,
-    io::{self, BufRead, IsTerminal, Write},
+    env, fs, io,
     path::{Path, PathBuf},
 };
 
@@ -42,6 +41,11 @@ const NIX_ROOT_PROFILES: [&str; 2] = [
     "/nix/var/nix/profiles/default/bin",
 ];
 
+const _: () = {
+    const fn assert_send_and_sync<T: Send + Sync>() {}
+    assert_send_and_sync::<Plan>();
+};
+
 /// A single change a [`Plan`] makes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -49,6 +53,7 @@ pub enum Step {
     /// Stops the running service.
     Stop,
     /// Copies the binary into place, or with the same `from` and `to` gives it to root.
+    #[non_exhaustive]
     CopyBinary {
         /// The binary that runs now.
         from: PathBuf,
@@ -56,11 +61,13 @@ pub enum Step {
         to: PathBuf,
     },
     /// Creates the data directory.
+    #[non_exhaustive]
     CreateDataDir {
         /// The directory.
         path: PathBuf,
     },
     /// Writes the service definition, such as a systemd unit.
+    #[non_exhaustive]
     WriteDefinition {
         /// The definition file.
         path: PathBuf,
@@ -78,36 +85,43 @@ pub enum Step {
     /// Removes the Windows Firewall rules for the binary.
     RemoveFirewallRules,
     /// Removes the service definition.
+    #[non_exhaustive]
     RemoveDefinition {
         /// The definition file.
         path: PathBuf,
     },
     /// Removes the installed binary.
+    #[non_exhaustive]
     RemoveBinary {
         /// The binary.
         path: PathBuf,
     },
     /// Removes a record n0-daemon keeps in the data directory, such as the start record.
+    #[non_exhaustive]
     RemoveRecord {
         /// The file holding the record.
         path: PathBuf,
     },
     /// Removes a log file outside the data directory, and its rotated part.
+    #[non_exhaustive]
     RemoveLog {
         /// The log file.
         path: PathBuf,
     },
     /// Removes the data directory and everything in it.
+    #[non_exhaustive]
     RemoveDataDir {
         /// The directory.
         path: PathBuf,
     },
     /// Removes the config directory and everything in it.
+    #[non_exhaustive]
     RemoveConfigDir {
         /// The directory.
         path: PathBuf,
     },
     /// Removes the cache directory and everything in it.
+    #[non_exhaustive]
     RemoveCacheDir {
         /// The directory.
         path: PathBuf,
@@ -422,7 +436,7 @@ impl Plan {
         self.action
     }
 
-    /// Returns whether [`Daemon::manual_install_plan`] made the plan.
+    /// Returns whether the plan is for an install by hand, as `install --manual` prints it.
     #[must_use]
     pub fn is_manual_install(&self) -> bool {
         self.is_manual_install
@@ -974,29 +988,6 @@ fn args_text(args: &[String]) -> String {
 /// Returns whether `dir` is one of the directories in `PATH`.
 fn is_on_path(dir: &Path) -> bool {
     env::var_os("PATH").is_some_and(|paths| env::split_paths(&paths).any(|p| p == dir))
-}
-
-/// Asks a yes or no question on the terminal, and returns whether the answer was yes.
-///
-/// # Errors
-///
-/// Returns [`Error::NoTerminal`] if standard input is not a terminal.
-pub fn confirm(question: &str) -> Result<bool, Error> {
-    let stdin = io::stdin();
-    if !stdin.is_terminal() {
-        return Err(e!(Error::NoTerminal));
-    }
-    let os_error = |source| {
-        e!(Error::Os {
-            action: "read the answer",
-            source
-        })
-    };
-    eprint!("{question} [y/N] ");
-    io::stderr().flush().map_err(os_error)?;
-    let mut answer = String::new();
-    stdin.lock().read_line(&mut answer).map_err(os_error)?;
-    Ok(matches!(answer.trim(), "y" | "Y" | "yes" | "Yes" | "YES"))
 }
 
 #[cfg(test)]

@@ -30,7 +30,7 @@ pub enum Error {
     },
     /// The platform has no supported service manager.
     #[error("{scope} services are not supported on this platform")]
-    Unsupported {
+    UnsupportedPlatform {
         /// The scope asked for.
         scope: Scope,
     },
@@ -66,6 +66,14 @@ pub enum Error {
     AmbiguousScope {
         /// The daemon's name.
         name: String,
+    },
+    /// The daemon installs only in the other scope.
+    #[error("{name} installs only as a {only} service")]
+    WrongScope {
+        /// The daemon's name.
+        name: String,
+        /// The only scope the daemon installs in.
+        only: Scope,
     },
     /// A directory is not safe to install into.
     #[error("cannot install into {}: {reason}", path.display())]
@@ -180,24 +188,6 @@ pub enum Error {
     /// Confirmation was needed, but standard input is not a terminal.
     #[error("cannot ask for confirmation without a terminal")]
     NoTerminal,
-    /// A write of the launchd property list failed.
-    #[cfg(target_os = "macos")]
-    #[error("cannot write the launchd property list")]
-    Plist {
-        /// The cause.
-        #[error(std_err)]
-        source: plist::Error,
-    },
-    /// A call to the Windows service control manager failed.
-    #[cfg(windows)]
-    #[error("cannot {action}")]
-    Windows {
-        /// The failed action.
-        action: &'static str,
-        /// The cause.
-        #[error(std_err)]
-        source: windows_service::Error,
-    },
     /// The service control manager connected but never ran the service.
     #[cfg(windows)]
     #[error("the service control manager did not run the service")]

@@ -1,6 +1,7 @@
 //! launchd daemons and agents on macOS.
 
 use std::{
+    io,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -223,7 +224,13 @@ fn property_list(daemon: &Daemon, scope: Scope, paths: &Paths) -> Result<String,
     let mut xml = Vec::new();
     Value::Dictionary(values)
         .to_writer_xml(&mut xml)
-        .map_err(|source| e!(Error::Plist, source))?;
+        .map_err(|err| {
+            let source = io::Error::other(err);
+            e!(Error::Os {
+                action: "write the launchd property list",
+                source
+            })
+        })?;
     Ok(String::from_utf8_lossy(&xml).into_owned())
 }
 

@@ -33,7 +33,7 @@ impl DaemonCtx {
 
     /// Returns the token that is cancelled when the daemon should stop.
     #[must_use]
-    pub fn shutdown(&self) -> &CancellationToken {
+    pub fn shutdown_token(&self) -> &CancellationToken {
         &self.shutdown
     }
 

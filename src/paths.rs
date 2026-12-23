@@ -138,7 +138,7 @@ impl Paths {
     /// Returns an error, because this platform has no supported service manager.
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub(crate) fn new(_daemon: &Daemon, scope: Scope) -> Result<Self, Error> {
-        Err(n0_error::e!(Error::Unsupported { scope }))
+        Err(n0_error::e!(Error::UnsupportedPlatform { scope }))
     }
 }
 
@@ -189,7 +189,9 @@ impl Dirs {
     /// Returns an error, because this platform has no supported service manager.
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub(crate) fn user_in(_daemon: &Daemon, _home: &Path) -> Result<Self, Error> {
-        Err(n0_error::e!(Error::Unsupported { scope: Scope::User }))
+        Err(n0_error::e!(Error::UnsupportedPlatform {
+            scope: Scope::User
+        }))
     }
 
     /// Returns the user directories of `daemon` in the XDG base directories `base` returns.

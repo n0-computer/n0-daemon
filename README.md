@@ -83,7 +83,7 @@ match command {
 }
 
 async fn run(ctx: DaemonCtx) -> Result<()> {
-    ctx.shutdown().cancelled().await;
+    ctx.shutdown_token().cancelled().await;
     Ok(())
 }
 ```
@@ -109,7 +109,7 @@ See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 
 `install` and `uninstall` show their plan and ask first, unless you pass `-y`.
 With `--manual`, they print the commands instead, and change nothing.
-`install --inplace` runs the binary where it is, and copies nothing.
+`install --in-place` runs the binary where it is, and copies nothing.
 
 Each command takes `--system` or `--user`. Without either, it uses the scope the
 daemon is installed in, or else the default scope. Root on Linux and macOS
@@ -127,11 +127,12 @@ These `Daemon` options change what the service does:
 | Option | Effect |
 | --- | --- |
 | `start_record(true)` | The service records its version and arguments when it starts. `status` shows the version, and an update plan names the arguments it changes. |
-| `after("sshd")` | The Linux system service starts after sshd. Other platforms and user services ignore it. |
+| `start_after("sshd")` | The Linux system service starts after sshd. Other platforms and user services ignore it. |
 | `sandbox(true)` | The Linux system service runs in a systemd sandbox. The file system is read-only for it, except its data and cache directories and a private `/tmp`. It sees no home directories. As root it can still ask other services through their sockets to change the system, so pair it with `dynamic_user(true)` if the daemon can run as a temporary user. |
 | `dynamic_user(true)` | The Linux system service runs as a temporary user that systemd creates, and not as root. It can still bind ports below 1024. |
 | `cache(true)` | The daemon gets a cache directory, in `Dirs::cache`. Every uninstall removes it. |
-| `in_place(true)` | The service runs the binary where it is, as with `--inplace`. |
+| `only_scope(Scope::User)` | The daemon installs only as a user service. `--system` fails, and `status` shows only the user service. |
+| `in_place(true)` | The service runs the binary where it is, as with `--in-place`. |
 | `display_name("Iroh Share")` | Windows shows this name for the system service in the Services app, and as the name of the user service's sign-in entry. |
 | `bundle_identifier("computer.n0.app")` | On macOS, Login Items in System Settings shows the app's name and icon for the service. |
 | `legacy_marker("--port")` | `install` and `uninstall` take over a service if its definition contains the text, such as a service an older release installed with its own code. |
@@ -140,8 +141,8 @@ These `Daemon` options change what the service does:
 ## Without clap
 
 `Daemon` has the same operations as functions. `Daemon::install_plan` returns a
-`Plan` to show, and `Plan::apply` runs it. `Daemon::manual_install_plan` and
-`Plan::script` return the commands for an install by hand.
+`Plan` to show, and `Plan::apply` runs it. `Plan::script` returns the plan's
+commands, for the user to run by hand.
 
 ## Where files go
 
@@ -210,7 +211,7 @@ packages them later. n0-daemon keeps the two apart:
 - A system service runs as root, so only root may change its binary. If another
   user can change `/usr/local/bin`, as with Homebrew on an Intel Mac, a system
   install copies the binary to `/opt/<name>/bin` instead. For the same reason,
-  `--inplace` needs a binary only root can change.
+  `--in-place` needs a binary only root can change.
 - Every local user can read the data directory, the log, and the service
   definition with its arguments and environment. Keep secrets in files only the
   service can read.
@@ -235,7 +236,7 @@ packages them later. n0-daemon keeps the two apart:
   only in a shell profile, or the service and the commands use different
   directories.
 - NixOS declares system services in its configuration, so a system install
-  fails there. Put the output of `definition --inplace` into the configuration
+  fails there. Put the output of `definition --in-place` into the configuration
   instead.
 
 ### Windows

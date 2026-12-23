@@ -85,6 +85,7 @@ pub struct Daemon {
     pub(crate) args: Vec<String>,
     pub(crate) env: Vec<(String, String)>,
     pub(crate) default_scope: Scope,
+    pub(crate) only_scope: Option<Scope>,
     pub(crate) after: Vec<String>,
     pub(crate) windows_firewall: bool,
     pub(crate) sandbox: bool,
@@ -109,6 +110,7 @@ impl Daemon {
             args: Vec::new(),
             env: Vec::new(),
             default_scope: Scope::User,
+            only_scope: None,
             after: Vec::new(),
             windows_firewall: false,
             sandbox: false,
@@ -185,10 +187,21 @@ impl Daemon {
 
     /// Sets the scope a command uses when none is given. Defaults to [`Scope::User`].
     ///
-    /// Root on Linux and macOS always defaults to [`Scope::System`].
+    /// Root on Linux and macOS defaults to [`Scope::System`]. A scope from
+    /// [`Daemon::only_scope`] takes precedence over both, whatever the order of
+    /// the calls.
     #[must_use]
     pub fn default_scope(mut self, scope: Scope) -> Self {
         self.default_scope = scope;
+        self
+    }
+
+    /// Limits the daemon to `scope`, and overrides [`Daemon::default_scope`].
+    ///
+    /// The other scope then fails with [`Error::WrongScope`], and `status` skips it.
+    #[must_use]
+    pub fn only_scope(mut self, scope: Scope) -> Self {
+        self.only_scope = Some(scope);
         self
     }
 
@@ -196,7 +209,7 @@ impl Daemon {
     ///
     /// A name without a suffix gets `.service`. Other platforms have no order.
     #[must_use]
-    pub fn after(mut self, name: impl Into<String>) -> Self {
+    pub fn start_after(mut self, name: impl Into<String>) -> Self {
         self.after.push(name.into());
         self
     }
@@ -292,18 +305,6 @@ impl Daemon {
         &self.name
     }
 
-    /// Returns the scope a command uses when none is given.
-    #[must_use]
-    pub fn scope_or_default(&self, scope: Option<Scope>) -> Scope {
-        // Root cannot manage a user service, so a root login gets the system scope.
-        let default = if cfg!(unix) && privilege::is_elevated() {
-            Scope::System
-        } else {
-            self.default_scope
-        };
-        scope.unwrap_or(default)
-    }
-
     /// Returns the directories for the daemon's data and configuration in `scope`.
     ///
     /// # Errors
@@ -331,6 +332,12 @@ impl Daemon {
     /// or a path holds a control character.
     pub fn paths(&self, scope: Scope) -> Result<Paths, Error> {
         self.validate()?;
+        if let Some(only) = self.only_scope.filter(|&only| only != scope) {
+            return Err(e!(Error::WrongScope {
+                name: self.name.clone(),
+                only
+            }));
+        }
         let paths = Paths::new(self, scope)?;
         paths.check()?;
         Ok(paths)
@@ -338,14 +345,15 @@ impl Daemon {
 
     /// Returns the plan to install this binary as a service in `scope`, or to update it.
     ///
-    /// The service runs a copy in [`Paths::binary`] unless it runs
-    /// [in place](Daemon::in_place), and an install over an existing one
-    /// replaces the binary and definition and restarts the service. This needs
-    /// no rights, and the plan changes nothing until [`Plan::apply`].
+    /// The service runs a copy in [`Paths::binary`], unless it runs
+    /// [in place](Daemon::in_place). An install over an existing one replaces
+    /// the binary and definition, and restarts the service. A system plan needs
+    /// no rights to build, and it changes nothing until [`Plan::apply`].
     ///
     /// # Errors
     ///
-    /// Returns [`Error::ManagerUnavailable`] without a running service manager.
+    /// Returns [`Error::ManagerUnavailable`] without a running service manager,
+    /// and [`Error::NotPrivileged`] for a user plan as root.
     pub fn install_plan(&self, scope: Scope) -> Result<Plan, Error> {
         Plan::install(self.installable_target(scope)?, false)
     }
@@ -353,12 +361,8 @@ impl Daemon {
     /// Returns the plan to install the service in `scope` by hand, with [`Plan::script`].
     ///
     /// This needs neither rights nor a running service manager.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::InsecureDirectory`] if a system service would run a
-    /// binary a user other than root can replace.
-    pub fn manual_install_plan(&self, scope: Scope) -> Result<Plan, Error> {
+    #[cfg(feature = "clap")]
+    pub(crate) fn manual_install_plan(&self, scope: Scope) -> Result<Plan, Error> {
         Plan::install(self.target(scope)?, true)
     }
 
@@ -387,7 +391,8 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotInstalled`] if nothing is installed in `scope`.
+    /// Returns [`Error::NotInstalled`] if nothing is installed in `scope`, and
+    /// [`Error::NotPrivileged`] for a user plan as root.
     pub fn uninstall_plan(&self, scope: Scope) -> Result<Plan, Error> {
         Plan::uninstall(self.installable_target(scope)?, false)
     }
@@ -397,7 +402,7 @@ impl Daemon {
     /// # Errors
     ///
     /// Returns [`Error::NotInstalled`] if neither the service nor its data is
-    /// in `scope`.
+    /// in `scope`, and [`Error::NotPrivileged`] for a user plan as root.
     pub fn purge_plan(&self, scope: Scope) -> Result<Plan, Error> {
         Plan::uninstall(self.installable_target(scope)?, true)
     }
@@ -615,6 +620,11 @@ impl Daemon {
 
     /// Returns the target of a plan, if its service manager can install the service.
     fn installable_target(&self, scope: Scope) -> Result<Target<'_>, Error> {
+        // Root cannot plan a user service, and the service manager's error would not
+        // name the reason.
+        if scope == Scope::User {
+            privilege::check(scope)?;
+        }
         let target = self.target(scope)?;
         target.manager.check_installable(&target)?;
         Ok(target)

@@ -46,7 +46,7 @@ impl ServiceStep {
 }
 
 /// A service manager, such as systemd, and how a daemon is installed into it.
-pub(crate) trait ServiceManager: fmt::Debug {
+pub(crate) trait ServiceManager: fmt::Debug + Sync {
     /// Returns the contents of the service definition file, or `None` without one.
     fn definition(&self, target: &Target<'_>) -> Result<Option<String>, Error>;
 
@@ -235,7 +235,7 @@ pub(crate) fn for_scope(scope: Scope) -> Result<&'static dyn ServiceManager, Err
         #[cfg(windows)]
         Scope::User => Ok(&crate::windows_user::RunKey),
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        _ => Err(n0_error::e!(Error::Unsupported { scope })),
+        _ => Err(n0_error::e!(Error::UnsupportedPlatform { scope })),
     }
 }
 

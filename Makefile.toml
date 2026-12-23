@@ -50,3 +50,10 @@ description = "Show test coverage summary in terminal"
 install_crate = "cargo-llvm-cov"
 command = "cargo"
 args = ["llvm-cov", "--all-features", "--workspace"]
+
+[tasks.check-external-types]
+description = "Check the types of other crates in the public API"
+workspace = false
+toolchain = "${TOOLCHAIN:nightly-2026-03-20}"
+command = "cargo"
+args = ["check-external-types", "--locked", "--all-features"]

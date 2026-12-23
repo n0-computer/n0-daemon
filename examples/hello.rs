@@ -61,7 +61,7 @@ async fn run(ctx: DaemonCtx) -> Result<()> {
     let mut ticks = tokio::time::interval(Duration::from_secs(10));
     loop {
         tokio::select! {
-            _ = ctx.shutdown().cancelled() => break,
+            _ = ctx.shutdown_token().cancelled() => break,
             _ = ticks.tick() => info!("still here"),
         }
     }

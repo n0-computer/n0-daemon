@@ -3,15 +3,15 @@
 use std::{
     ffi::OsString,
     fmt,
-    io::{self, IsTerminal as _, Write as _},
+    io::{self, BufRead as _, IsTerminal as _, Write as _},
     path::{Path, PathBuf},
 };
 
 use n0_error::e;
 
 use crate::{
-    Daemon, Error, Plan, RunState, Scope, Status, Step, confirm, elevate, files, manager,
-    plan::Action, privilege,
+    Daemon, Error, Plan, RunState, Scope, Status, Step, elevate, files, manager, plan::Action,
+    privilege,
 };
 
 /// A clap subcommand to install and control the daemon as a service.
@@ -42,7 +42,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         ///
         /// A system service needs a binary only root can change.
         #[arg(long)]
-        inplace: bool,
+        in_place: bool,
         /// Replace a service of the same name from elsewhere, such as a package.
         #[arg(long = "override")]
         override_foreign: bool,
@@ -124,7 +124,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         scope: ScopeArgs,
         /// Run this binary where it is, and do not copy it.
         #[arg(long)]
-        inplace: bool,
+        in_place: bool,
         /// Run the binary at PATH, such as a package's /usr/bin/NAME, without local checks.
         ///
         /// It needs --system or --user, and an absolute PATH.
@@ -132,7 +132,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
             long,
             value_name = "PATH",
             requires = "n0_daemon_scope",
-            conflicts_with_all = ["inplace", "override_foreign"]
+            conflicts_with_all = ["in_place", "override_foreign"]
         )]
         binary: Option<PathBuf>,
         /// Print the definition even if a service of the same name comes from elsewhere.
@@ -167,16 +167,6 @@ impl<A: clap::Args> DaemonCommand<A> {
                 | DaemonCommand::Install { manual: true, .. }
                 | DaemonCommand::Uninstall { manual: true, .. }
         )
-    }
-
-    /// Returns the scope the command acts on, as [`ScopeArgs::resolve`] picks it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::AmbiguousScope`] if no flag is set and the daemon is
-    /// installed in both scopes.
-    pub fn scope(&self, daemon: &Daemon) -> Result<Scope, Error> {
-        self.scope_args().resolve(daemon)
     }
 
     /// Returns the command's `--system` and `--user` flags.
@@ -214,26 +204,32 @@ impl<A: clap::Args> DaemonCommand<A> {
     /// process cannot get the rights, and [`Error::Cancelled`] if the user
     /// declines the plan.
     pub fn run_with(self, daemon: &Daemon, hooks: &impl Hooks) -> Result<Outcome, Error> {
-        send_output_to_first_run(self.scope_args())?;
+        let flags = self.scope_args();
+        send_output_to_first_run(flags)?;
+        // A flag for the scope `Daemon::only_scope` excludes fails here, for
+        // every command.
+        if let Some(scope) = flags.scope() {
+            daemon.paths(scope)?;
+        }
         match self {
             DaemonCommand::Install {
                 scope: flags,
                 manual: true,
-                inplace,
+                in_place,
                 override_foreign,
                 ..
             } => {
-                let daemon = &apply_install_flags(daemon, inplace, override_foreign);
+                let daemon = &apply_install_flags(daemon, in_place, override_foreign);
                 print_manual_install(daemon, flags.resolve(daemon)?, hooks)
             }
             DaemonCommand::Install {
                 scope: flags,
                 yes,
-                inplace,
+                in_place,
                 override_foreign,
                 ..
             } => {
-                let daemon = &apply_install_flags(daemon, inplace, override_foreign);
+                let daemon = &apply_install_flags(daemon, in_place, override_foreign);
                 let mut plan = daemon.install_plan(flags.resolve(daemon)?)?;
                 plan.add_notes(hooks.plan_notes(&plan));
                 run_plan(daemon, &plan, &flags, yes, hooks)
@@ -258,13 +254,13 @@ impl<A: clap::Args> DaemonCommand<A> {
             }
             DaemonCommand::Definition {
                 scope,
-                inplace,
+                in_place,
                 override_foreign,
                 binary,
                 output,
                 ..
             } => {
-                let daemon = &apply_install_flags(daemon, inplace, override_foreign);
+                let daemon = &apply_install_flags(daemon, in_place, override_foreign);
                 let scope = scope.resolve(daemon)?;
                 write_definition(daemon, scope, binary.as_deref(), output.as_deref())
             }
@@ -310,8 +306,7 @@ pub struct ScopeArgs {
 
 impl ScopeArgs {
     /// Returns the scope the flags ask for, if any.
-    #[must_use]
-    pub fn scope(&self) -> Option<Scope> {
+    pub(crate) fn scope(&self) -> Option<Scope> {
         match (self.system, self.user) {
             (true, _) => Some(Scope::System),
             (_, true) => Some(Scope::User),
@@ -325,7 +320,7 @@ impl ScopeArgs {
     ///
     /// Returns [`Error::AmbiguousScope`] if no flag is set and the daemon is
     /// installed in both scopes.
-    pub fn resolve(&self, daemon: &Daemon) -> Result<Scope, Error> {
+    pub(crate) fn resolve(&self, daemon: &Daemon) -> Result<Scope, Error> {
         if let Some(scope) = self.scope() {
             return Ok(scope);
         }
@@ -333,9 +328,11 @@ impl ScopeArgs {
             .into_iter()
             .filter(|&scope| daemon.status(scope).is_installed())
             .collect();
-        match installed.as_slice() {
-            [scope] => Ok(*scope),
-            [] => Ok(daemon.scope_or_default(None)),
+        match (installed.as_slice(), daemon.only_scope.as_ref()) {
+            ([scope], _) | ([], Some(scope)) => Ok(*scope),
+            // Root cannot manage a user service, so a root login gets the system scope.
+            ([], None) if cfg!(unix) && privilege::is_elevated() => Ok(Scope::System),
+            ([], None) => Ok(daemon.default_scope),
             _ => Err(e!(Error::AmbiguousScope {
                 name: daemon.name().to_string()
             })),
@@ -366,6 +363,7 @@ impl Hooks for () {}
 
 /// The result of a finished command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "the process should exit with the outcome's code"]
 pub struct Outcome {
     exit_code: i32,
 }
@@ -530,26 +528,37 @@ fn rerun_elevated(daemon: &Daemon, flags: &ScopeArgs) -> Result<Outcome, Error> 
     }
 }
 
-/// Asks for confirmation unless `yes` is set.
+/// Asks on the terminal whether to continue, unless `yes` is set, and fails on any answer but yes.
 fn ask(yes: bool) -> Result<(), Error> {
     if yes {
         return Ok(());
     }
-    match confirm("Continue?") {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(e!(Error::Cancelled)),
-        Err(err) => {
-            eprintln!("Pass --yes to skip the question.");
-            Err(err)
-        }
+    let stdin = io::stdin();
+    if !stdin.is_terminal() {
+        eprintln!("Pass --yes to skip the question.");
+        return Err(e!(Error::NoTerminal));
+    }
+    let os_error = |source| {
+        e!(Error::Os {
+            action: "read the answer",
+            source
+        })
+    };
+    eprint!("Continue? [y/N] ");
+    io::stderr().flush().map_err(os_error)?;
+    let mut answer = String::new();
+    stdin.lock().read_line(&mut answer).map_err(os_error)?;
+    match answer.trim() {
+        "y" | "Y" | "yes" | "Yes" | "YES" => Ok(()),
+        _ => Err(e!(Error::Cancelled)),
     }
 }
 
 /// Returns the daemon with the options the flags of `install` add.
-fn apply_install_flags(daemon: &Daemon, inplace: bool, override_foreign: bool) -> Daemon {
+fn apply_install_flags(daemon: &Daemon, in_place: bool, override_foreign: bool) -> Daemon {
     daemon
         .clone()
-        .in_place(daemon.in_place || inplace)
+        .in_place(daemon.in_place || in_place)
         .override_foreign(daemon.override_foreign || override_foreign)
 }
 
@@ -891,6 +900,16 @@ mod tests {
     }
 
     #[test]
+    fn only_scope_refuses_the_other_scope_in_status() {
+        let daemon = Daemon::new("x").only_scope(Scope::User);
+        let cli = parse(&["x", "status", "--system"]).unwrap();
+
+        let status = cli.command.run(&daemon);
+
+        assert!(matches!(status, Err(Error::WrongScope { .. })));
+    }
+
+    #[test]
     fn second_run_parses_without_an_output_file() {
         let cli = parse(&["x", "restart", "--system", "--elevated"]).unwrap();
 
@@ -908,12 +927,12 @@ mod tests {
                 .map(|words| words.join(" "))
         };
 
-        let user = args("daemon install --manual --port 22 --inplace --override -y");
+        let user = args("daemon install --manual --port 22 --in-place --override -y");
         let system = args("--config c daemon install --manual --user");
 
         assert_eq!(
             line(user, Scope::User).as_deref(),
-            Some("/opt/x daemon definition --user -o /u/x.service --port 22 --inplace --override")
+            Some("/opt/x daemon definition --user -o /u/x.service --port 22 --in-place --override")
         );
         assert_eq!(
             line(system, Scope::System).as_deref(),

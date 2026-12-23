@@ -106,6 +106,31 @@ jobs:
       - name: clippy check (no features)
         run: cargo clippy --locked --workspace --no-default-features --all-targets --lib --bins --tests --benches --examples
 
+  external_types:
+    timeout-minutes: 30
+    name: External types
+    runs-on: ubuntu-latest
+    env:
+      # The fork passes --locked through (awslabs/cargo-check-external-types#251).
+      # TOOLCHAIN is the fork's rust-toolchain.toml, so bump both together.
+      CARGO_CHECK_EXTERNAL_TYPES_REV: "ebc3670edce4f62ad1be7622a5654172ce0c6ffd"
+      TOOLCHAIN: "nightly-2026-03-20"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-make
+      - name: Install cargo-check-external-types
+        run: |
+          cargo install --locked --git https://github.com/dignifiedquire/cargo-check-external-types \
+            --rev "$CARGO_CHECK_EXTERNAL_TYPES_REV" cargo-check-external-types
+      - run: cargo make check-external-types
+
   msrv:
     timeout-minutes: 30
     name: Minimal Supported Rust Version
