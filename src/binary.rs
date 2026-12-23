@@ -54,7 +54,8 @@ pub(crate) fn install(from: &Path, to: &Path) -> Result<(), Error> {
     }
     let old = old_path(to);
     files::remove_file(&old).ok();
-    if to.exists() {
+    let moved_aside = to.exists();
+    if moved_aside {
         fs::rename(to, &old).map_err(files::io_error("move aside", to))?;
     }
     // A copy of the contents has no mark of the web, so Windows does not warn when
@@ -64,7 +65,7 @@ pub(crate) fn install(from: &Path, to: &Path) -> Result<(), Error> {
     });
     if installed.is_ok() {
         files::remove_file(&old).ok();
-    } else {
+    } else if moved_aside {
         fs::rename(&old, to).ok();
     }
     installed

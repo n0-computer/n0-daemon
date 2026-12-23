@@ -10,31 +10,38 @@ const POWERSHELL_PLAIN: &str = "-_./\\:=";
 /// The shell a plan's commands are written for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Shell {
-    /// A POSIX shell, with `sudo` before each command when `is_sudo` is set.
-    Sh {
-        /// Whether commands need sudo.
-        is_sudo: bool,
-    },
+    /// A POSIX shell, with commands for the given runner.
+    Sh(Runner),
     /// Windows PowerShell.
     PowerShell,
+}
+
+/// Who runs the commands of a POSIX shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Runner {
+    /// The user of a user service.
+    User,
+    /// Root running the commands of a system service.
+    Root,
+    /// The user running the commands of a system service through sudo.
+    Sudo,
 }
 
 impl Shell {
     /// Returns the shell of this platform for commands in `scope`, with sudo for the system scope.
     pub(crate) fn new(scope: Scope) -> Self {
-        if cfg!(windows) {
-            Shell::PowerShell
-        } else {
-            Shell::Sh {
-                is_sudo: scope == Scope::System && !privilege::is_elevated(),
-            }
+        match scope {
+            _ if cfg!(windows) => Shell::PowerShell,
+            Scope::User => Shell::Sh(Runner::User),
+            Scope::System if privilege::is_elevated() => Shell::Sh(Runner::Root),
+            Scope::System => Shell::Sh(Runner::Sudo),
         }
     }
 
     /// Returns where to run the commands, if the commands do not say.
     pub(crate) fn where_to_run(self, scope: Scope) -> Option<&'static str> {
         match (self, scope) {
-            (Shell::Sh { .. }, _) => None,
+            (Shell::Sh(_), _) => None,
             (Shell::PowerShell, Scope::System) => {
                 Some("Run the commands in PowerShell opened with \"Run as administrator\".")
             }
@@ -52,7 +59,7 @@ impl Shell {
     /// Returns `word` quoted where it needs quotes.
     pub(crate) fn quote(self, word: &str) -> String {
         match self {
-            Shell::Sh { .. } => shell_escape::unix::escape(word.into()).into_owned(),
+            Shell::Sh(_) => shell_escape::unix::escape(word.into()).into_owned(),
             Shell::PowerShell => {
                 let is_plain = !word.is_empty()
                     && word
@@ -74,8 +81,8 @@ impl Shell {
         args: impl IntoIterator<Item = &'a str>,
     ) -> String {
         let mut line = match self {
-            Shell::Sh { is_sudo: true } => format!("sudo {program}"),
-            Shell::Sh { is_sudo: false } | Shell::PowerShell => program.to_string(),
+            Shell::Sh(Runner::Sudo) => format!("sudo {program}"),
+            Shell::Sh(_) | Shell::PowerShell => program.to_string(),
         };
         for arg in args {
             line.push(' ');
@@ -96,10 +103,11 @@ impl Shell {
         let mut missing: Vec<_> = missing.map(Path::to_string_lossy).collect();
         missing.reverse();
         let command = match self {
+            Shell::Sh(Runner::User) => self.command("mkdir", ["-p", &path.to_string_lossy()]),
             // Each missing directory gets mode 0755 under any umask, as a system binary's
             // directory needs. Some `install -d` give the parents of the last directory the
             // umask's mode, so the command names every missing directory.
-            Shell::Sh { .. } => {
+            Shell::Sh(_) => {
                 let args = ["-d", "-m", "0755"]
                     .into_iter()
                     .chain(missing.iter().map(AsRef::as_ref));
@@ -127,7 +135,7 @@ impl Shell {
         let old = binary::old_path(to);
         let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
         match self {
-            Shell::Sh { .. } => commands.push(self.command("install", ["-m", "0755", &from, &to])),
+            Shell::Sh(_) => commands.push(self.command("install", ["-m", "0755", &from, &to])),
             Shell::PowerShell => {
                 let (from, to) = (self.quote(&from), self.quote(&to));
                 let moved = self.quote(&old.to_string_lossy());
@@ -176,9 +184,9 @@ impl Shell {
             format!("{contents}\n")
         };
         commands.push(match self {
-            Shell::Sh { is_sudo } => {
+            Shell::Sh(runner) => {
                 let delimiter = heredoc_delimiter(&contents);
-                let writer = if is_sudo {
+                let writer = if runner == Runner::Sudo {
                     format!("sudo tee {quoted} > /dev/null")
                 } else {
                     format!("cat > {quoted}")
@@ -199,7 +207,7 @@ impl Shell {
     pub(crate) fn remove_file(self, path: &Path) -> String {
         let path = path.to_string_lossy();
         match self {
-            Shell::Sh { .. } => self.command("rm", ["-f", &path]),
+            Shell::Sh(_) => self.command("rm", ["-f", &path]),
             Shell::PowerShell => format!(
                 "Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath {}",
                 self.quote(&path)
@@ -211,7 +219,7 @@ impl Shell {
     pub(crate) fn remove_dir_all(self, path: &Path) -> String {
         let path = path.to_string_lossy();
         match self {
-            Shell::Sh { .. } => self.command("rm", ["-rf", &path]),
+            Shell::Sh(_) => self.command("rm", ["-rf", &path]),
             Shell::PowerShell => format!(
                 "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath {}",
                 self.quote(&path)
@@ -277,8 +285,8 @@ mod tests {
 
     #[test]
     fn sh_commands_quote_words_and_add_sudo() {
-        let user = Shell::Sh { is_sudo: false };
-        let system = Shell::Sh { is_sudo: true };
+        let user = Shell::Sh(Runner::User);
+        let system = Shell::Sh(Runner::Sudo);
 
         assert_eq!(
             user.command("systemctl", ["--user", "enable", "a b.service"]),
@@ -297,10 +305,10 @@ mod tests {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let path = dir.join("unit.service");
 
-        let quoted = Shell::Sh { is_sudo: false }.quote(&path.to_string_lossy());
+        let quoted = Shell::Sh(Runner::User).quote(&path.to_string_lossy());
 
-        let user = Shell::Sh { is_sudo: false }.write_file(&path, "[Unit]\nEOF\n");
-        let system = Shell::Sh { is_sudo: true }.write_file(&path, "a");
+        let user = Shell::Sh(Runner::User).write_file(&path, "[Unit]\nEOF\n");
+        let system = Shell::Sh(Runner::Sudo).write_file(&path, "a");
 
         assert_eq!(
             user,
@@ -316,20 +324,17 @@ mod tests {
     fn sh_write_file_makes_the_parent_directory_first() {
         let path = Path::new("/nonexistent-n0-daemon-test/unit.service");
 
-        let commands = Shell::Sh { is_sudo: false }.write_file(path, "a\n");
+        let commands = Shell::Sh(Runner::User).write_file(path, "a\n");
 
         assert_eq!(commands.len(), 2);
-        assert_eq!(
-            commands[0],
-            "install -d -m 0755 /nonexistent-n0-daemon-test"
-        );
+        assert_eq!(commands[0], "mkdir -p /nonexistent-n0-daemon-test");
     }
 
     #[test]
     fn sh_copies_into_a_new_directory() {
         let path = Path::new("/nonexistent-n0-daemon-test/x");
 
-        let copy = Shell::Sh { is_sudo: true }.copy_binary(Path::new("/tmp/x"), path);
+        let copy = Shell::Sh(Runner::Sudo).copy_binary(Path::new("/tmp/x"), path);
 
         assert_eq!(
             copy,
@@ -344,7 +349,7 @@ mod tests {
     fn sh_gives_a_binary_in_place_to_root() {
         let path = Path::new("/usr/local/bin/x");
 
-        let commands = Shell::Sh { is_sudo: true }.copy_binary(path, path);
+        let commands = Shell::Sh(Runner::Sudo).copy_binary(path, path);
 
         assert_eq!(
             commands,

@@ -10,8 +10,8 @@ use std::{
 use n0_error::e;
 
 use crate::{
-    Daemon, Error, Plan, RunState, Scope, Status, Step, daemon::Scopes, elevate, files, manager,
-    plan::Action, privilege,
+    Daemon, Error, Plan, RunState, Scope, Status, Step, elevate, files, manager, plan::Action,
+    privilege,
 };
 
 /// A clap subcommand to install and control the daemon as a service.
@@ -131,7 +131,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         #[arg(
             long,
             value_name = "PATH",
-            requires = "scope",
+            requires = "n0_daemon_scope",
             conflicts_with_all = ["in_place", "override_foreign"]
         )]
         binary: Option<PathBuf>,
@@ -174,20 +174,6 @@ impl<A: clap::Args> DaemonCommand<A> {
         )
     }
 
-    /// Returns the scope the flags pick, else the only installed scope, else the default.
-    ///
-    /// The result is `None` for a command without the `--system` and `--user` flags.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::AmbiguousScope`] if no flag is set and the daemon is
-    /// installed in both scopes.
-    pub fn scope(&self, daemon: &Daemon) -> Result<Option<Scope>, Error> {
-        self.scope_args()
-            .map(|flags| flags.resolve(daemon))
-            .transpose()
-    }
-
     /// Returns the command's `--system` and `--user` flags, if it has them.
     fn scope_args(&self) -> Option<&ScopeArgs> {
         let flags = match self {
@@ -225,7 +211,13 @@ impl<A: clap::Args> DaemonCommand<A> {
     /// process cannot get the rights, and [`Error::Cancelled`] if the user
     /// declines the plan.
     pub fn run_with(self, daemon: &Daemon, hooks: &impl Hooks) -> Result<Outcome, Error> {
-        send_output_to_first_run(self.scope_args())?;
+        if let Some(flags) = self.scope_args() {
+            send_output_to_first_run(flags)?;
+            // The other scope of Daemon::only_scope fails here, for every command.
+            if let Some(scope) = flags.scope() {
+                daemon.paths(scope)?;
+            }
+        }
         match self {
             DaemonCommand::Install {
                 scope: flags,
@@ -287,7 +279,7 @@ impl<A: clap::Args> DaemonCommand<A> {
             DaemonCommand::Restart { scope } => {
                 control(daemon, &scope, false, hooks, Daemon::restart)
             }
-            DaemonCommand::Status { scope } => print_statuses(daemon, &scope, hooks),
+            DaemonCommand::Status { scope } => Ok(print_statuses(daemon, &scope, hooks)),
             DaemonCommand::Logs {
                 scope,
                 lines,
@@ -310,10 +302,10 @@ pub struct NoArgs {}
 #[group(skip)]
 pub struct ScopeArgs {
     /// Use the system-wide service. It runs as root, or as a Windows service account.
-    #[arg(long, group = "scope")]
+    #[arg(long, group = "n0_daemon_scope")]
     system: bool,
     /// Use the service of the current user.
-    #[arg(long, group = "scope")]
+    #[arg(long, group = "n0_daemon_scope")]
     user: bool,
     /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
     #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
@@ -338,18 +330,17 @@ impl ScopeArgs {
     /// installed in both scopes.
     pub(crate) fn resolve(&self, daemon: &Daemon) -> Result<Scope, Error> {
         if let Some(scope) = self.scope() {
-            daemon.check_scope(scope)?;
             return Ok(scope);
         }
         let installed: Vec<_> = Scope::ALL
             .into_iter()
             .filter(|&scope| daemon.status(scope).is_installed())
             .collect();
-        match (installed.as_slice(), daemon.scopes) {
-            ([scope], _) => Ok(*scope),
+        match (installed.as_slice(), daemon.only_scope.as_ref()) {
+            ([scope], _) | ([], Some(scope)) => Ok(*scope),
             // Root cannot manage a user service, so a root login gets the system scope.
-            ([], Scopes::Both(_)) if cfg!(unix) && privilege::is_elevated() => Ok(Scope::System),
-            ([], Scopes::Both(scope) | Scopes::Only(scope)) => Ok(scope),
+            ([], None) if cfg!(unix) && privilege::is_elevated() => Ok(Scope::System),
+            ([], None) => Ok(daemon.default_scope),
             _ => Err(e!(Error::AmbiguousScope {
                 name: daemon.name().to_string()
             })),
@@ -521,11 +512,9 @@ fn control(
         reason = "only Windows sends the output to the first run"
     )
 )]
-fn send_output_to_first_run(flags: Option<&ScopeArgs>) -> Result<(), Error> {
+fn send_output_to_first_run(flags: &ScopeArgs) -> Result<(), Error> {
     #[cfg(windows)]
-    if let Some(output) =
-        (flags.and_then(|flags| flags.elevated.as_ref())).filter(|output| !output.is_empty())
-    {
+    if let Some(output) = flags.elevated.as_ref().filter(|output| !output.is_empty()) {
         elevate::send_output_to(Path::new(output))?;
     }
     #[cfg(not(windows))]
@@ -547,7 +536,7 @@ fn rerun_elevated(daemon: &Daemon, flags: &ScopeArgs) -> Result<Outcome, Error> 
     }
 }
 
-/// Asks on the terminal whether to continue unless `yes` is set, and fails without a yes.
+/// Asks on the terminal whether to continue, unless `yes` is set, and fails on any answer but yes.
 fn ask(yes: bool) -> Result<(), Error> {
     if yes {
         return Ok(());
@@ -732,14 +721,10 @@ fn write_text(text: &str, output: Option<&Path>) -> Result<Outcome, Error> {
 }
 
 /// Prints the state of the daemon in the scope of `flags`, or in every scope it is installed in.
-fn print_statuses(
-    daemon: &Daemon,
-    flags: &ScopeArgs,
-    hooks: &impl Hooks,
-) -> Result<Outcome, Error> {
+fn print_statuses(daemon: &Daemon, flags: &ScopeArgs, hooks: &impl Hooks) -> Outcome {
     let name = daemon.name();
     let statuses: Vec<_> = match flags.scope() {
-        Some(_) => vec![daemon.status(flags.resolve(daemon)?)],
+        Some(scope) => vec![daemon.status(scope)],
         None => Scope::ALL
             .into_iter()
             .map(|scope| daemon.status(scope))
@@ -770,7 +755,7 @@ fn print_statuses(
     } else {
         0
     };
-    Ok(Outcome { exit_code })
+    Outcome { exit_code }
 }
 
 /// Prints a status block, with the lines `hooks` add.
@@ -940,13 +925,22 @@ mod tests {
     }
 
     #[test]
-    fn package_info_has_no_scope_and_changes_nothing() {
+    fn package_info_takes_no_scope_and_changes_nothing() {
         let cli = parse(&["x", "package-info"]).unwrap();
         let with_scope = parse(&["x", "package-info", "--system"]);
 
-        assert_eq!(cli.command.scope(&Daemon::new("x")).unwrap(), None);
         assert!(cli.command.is_read_only());
         assert!(with_scope.is_err());
+    }
+
+    #[test]
+    fn only_scope_refuses_the_other_scope_in_status() {
+        let daemon = Daemon::new("x").only_scope(Scope::User);
+        let cli = parse(&["x", "status", "--system"]).unwrap();
+
+        let status = cli.command.run(&daemon);
+
+        assert!(matches!(status, Err(Error::WrongScope { .. })));
     }
 
     #[test]

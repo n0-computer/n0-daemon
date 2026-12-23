@@ -41,6 +41,11 @@ const NIX_ROOT_PROFILES: [&str; 2] = [
     "/nix/var/nix/profiles/default/bin",
 ];
 
+const _: () = {
+    const fn assert_send_and_sync<T: Send + Sync>() {}
+    assert_send_and_sync::<Plan>();
+};
+
 /// A single change a [`Plan`] makes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -237,12 +242,20 @@ impl Plan {
             || private_cache_dir.is_some()
             || (purge && (has_data || log.is_some()));
         // This check comes before the package check, so that every binary reports NotInstalled.
-        if state == RunState::NotInstalled && definition.is_none() && binary.is_none() && !has_files
-        {
+        let has_nothing = definition.is_none() && binary.is_none() && !has_files;
+        if has_nothing && state == RunState::NotInstalled {
             return Err(e!(Error::NotInstalled {
                 name: daemon.name.clone(),
                 scope: target.scope
             }));
+        }
+        // Nothing on disk and no answer is an error, because a stop fails on a missing service.
+        if has_nothing && state == RunState::Unknown {
+            let hint = format!(
+                "the service manager does not say whether {} is installed",
+                daemon.name
+            );
+            return Err(e!(Error::ManagerUnavailable { hint }));
         }
         let package = package_to_disable(&target, &observation)?;
         let mut steps = Vec::new();
@@ -267,7 +280,8 @@ impl Plan {
             ));
         } else if copy.as_ref() != Some(&runs) && runs.exists() {
             notes.push(format!(
-                "{} stays, because no install copied it there.",
+                "{} stays, because no install recorded a copy there. Remove it yourself if a \
+                 manual install copied it.",
                 runs.display()
             ));
         }
@@ -854,16 +868,8 @@ fn step_commands(
     let manager = target.manager;
     match step {
         Step::Stop => manager.step_commands(ServiceStep::Stop, target, shell),
-        Step::CopyBinary { from, to } => {
-            // As in `run_step`, an uninstall keeps a binary the user put in place.
-            let record = (from != to).then(|| format!("{}\n", to.display()));
-            let record = record.map(|text| shell.write_file(&target.copy_record_file(), &text));
-            [shell.copy_binary(from, to)]
-                .into_iter()
-                .chain(record)
-                .flatten()
-                .collect()
-        }
+        // The service can write its data directory, so a manual copy writes no record there.
+        Step::CopyBinary { from, to } => shell.copy_binary(from, to),
         Step::CreateDataDir { path } => manager.create_data_dir_commands(target, path, shell),
         Step::WriteDefinition { path, contents } => match definition {
             Some([program, args @ ..]) => {
@@ -1298,7 +1304,6 @@ mod tests {
         let target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
         let data_dir = target.paths.dirs.data.to_string_lossy().into_owned();
         let quoted = Shell::new(Scope::User).quote(&data_dir);
-        let binary = target.paths.binary.display().to_string();
 
         let script = Plan::install(target, true).unwrap().script();
 
@@ -1313,11 +1318,9 @@ mod tests {
             "{script}"
         );
         if cfg!(unix) {
-            let create =
-                format!("# 1. Create the data directory {data_dir}\ninstall -d -m 0755 {quoted}\n");
+            let create = format!("# 1. Create the data directory {data_dir}\nmkdir -p {quoted}\n");
             assert!(script.contains(&create), "{script}");
-            let record = format!("hello.copied <<'EOF'\n{binary}\nEOF\n");
-            assert!(script.contains(&record), "{script}");
+            assert!(!script.contains("hello.copied"), "{script}");
             assert!(script.contains("<<'EOF'\ndefinition\nEOF\n"), "{script}");
         }
     }
@@ -1541,11 +1544,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");
         let definition = dir.path().join("hello.service");
+        let target = || setup_target(&daemon, dir.path(), RunState::Unknown);
+
+        let nothing = Plan::uninstall(target(), false).unwrap_err();
         fs::write(&definition, "N0_DAEMON_SCOPE=user").unwrap();
+        let plan = Plan::uninstall(target(), false).unwrap();
 
-        let plan =
-            Plan::uninstall(setup_target(&daemon, dir.path(), RunState::Unknown), false).unwrap();
-
+        assert!(
+            matches!(nothing, Error::ManagerUnavailable { .. }),
+            "{nothing}"
+        );
         let remove = Step::RemoveDefinition { path: definition };
         assert_eq!(plan.steps(), [Step::Stop, Step::Unregister, remove]);
     }
@@ -1731,7 +1739,7 @@ mod tests {
         let plan = Plan::uninstall(target, false).unwrap();
 
         assert_eq!(plan.steps(), [Step::Stop, Step::Unregister]);
-        assert!(plan.notes()[0].contains("stays, because no install copied it there"));
+        assert!(plan.notes()[0].contains("stays, because no install recorded a copy there"));
     }
 
     #[test]
