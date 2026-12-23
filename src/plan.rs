@@ -258,7 +258,8 @@ impl Plan {
             ));
         } else if copy.as_ref() != Some(&runs) && runs.exists() {
             notes.push(format!(
-                "{} stays, because no install copied it there.",
+                "{} stays, because no install recorded a copy there. Remove it yourself if a \
+                 manual install copied it.",
                 runs.display()
             ));
         }
@@ -845,16 +846,8 @@ fn step_commands(
     let manager = target.manager;
     match step {
         Step::Stop => manager.step_commands(ServiceStep::Stop, target, shell),
-        Step::CopyBinary { from, to } => {
-            // As in `run_step`, an uninstall keeps a binary the user put in place.
-            let record = (from != to).then(|| format!("{}\n", to.display()));
-            let record = record.map(|text| shell.write_file(&target.copy_record_file(), &text));
-            [shell.copy_binary(from, to)]
-                .into_iter()
-                .chain(record)
-                .flatten()
-                .collect()
-        }
+        // The service can write its data directory, so a manual copy writes no record there.
+        Step::CopyBinary { from, to } => shell.copy_binary(from, to),
         Step::CreateDataDir { path } => manager.create_data_dir_commands(target, path, shell),
         Step::WriteDefinition { path, contents } => match definition {
             Some([program, args @ ..]) => {
@@ -1312,7 +1305,6 @@ mod tests {
         let target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
         let data_dir = target.paths.dirs.data.to_string_lossy().into_owned();
         let quoted = Shell::new(Scope::User).quote(&data_dir);
-        let binary = target.paths.binary.display().to_string();
 
         let script = Plan::install(target, true).unwrap().script();
 
@@ -1330,8 +1322,7 @@ mod tests {
             let create =
                 format!("# 1. Create the data directory {data_dir}\ninstall -d -m 0755 {quoted}\n");
             assert!(script.contains(&create), "{script}");
-            let record = format!("hello.copied <<'EOF'\n{binary}\nEOF\n");
-            assert!(script.contains(&record), "{script}");
+            assert!(!script.contains("hello.copied"), "{script}");
             assert!(script.contains("<<'EOF'\ndefinition\nEOF\n"), "{script}");
         }
     }
@@ -1745,7 +1736,7 @@ mod tests {
         let plan = Plan::uninstall(target, false).unwrap();
 
         assert_eq!(plan.steps(), [Step::Stop, Step::Unregister]);
-        assert!(plan.notes()[0].contains("stays, because no install copied it there"));
+        assert!(plan.notes()[0].contains("stays, because no install recorded a copy there"));
     }
 
     #[test]

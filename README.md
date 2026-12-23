@@ -101,7 +101,7 @@ See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 | Command | What it does |
 | --- | --- |
 | `install` | Copies the binary into place, then installs and starts the service. From a newer binary, it updates the service. |
-| `uninstall` | Removes the service, its cache, and the binary if an install copied it. `--purge` also removes its data, config and log. |
+| `uninstall` | Removes the service, its cache, and the binary `install` copied, but not a binary copied by hand. `--purge` also removes its data, config and log. |
 | `start`, `stop`, `restart` | Controls the installed service. `stop --if-installed` succeeds if there is nothing to stop, as `uninstall --if-installed` does. |
 | `status` | Shows each installed scope like `systemctl status`. Exits with 3 when the service does not run, and 4 when it is not installed. |
 | `logs` | Prints the service's log. `-n N` prints the last lines, and `-f` keeps printing new ones. |
@@ -219,6 +219,8 @@ packages them later. n0-daemon keeps the two apart:
 
 - The script writes the service definition with `definition -o`. Run the
   command without `-o` to read the definition first.
+- The script keeps no record of the binary it copies, so an uninstall keeps the
+  binary. Remove it yourself.
 - On Windows the script is for PowerShell.
 
 ### Linux

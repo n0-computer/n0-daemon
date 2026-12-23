@@ -369,5 +369,5 @@ jobs:
           target/debug/examples/hello daemon status --$SCOPE > status.txt || code=$?
           cat status.txt
           test "$code" -eq 4
-          test ! -e "$installed"
+          test -e "$installed"
           test ! -e "$data"
