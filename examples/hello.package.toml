@@ -1,0 +1,24 @@
+# The packages of the hello example. CI builds and tests them on every push.
+# The homepage, the license and the LICENSE files come from Cargo.toml. smoke.py
+# and release-notes.md next to this file are the smoke check and the notes.
+
+# The file name of the binary.
+name = "hello"
+# The arguments before n0-daemon's commands.
+command = ["daemon"]
+maintainer = "n0 team <hello@n0.computer>"
+# Every package and archive ships them.
+docs = ["../README.md"]
+# The installers and the release notes add this line to n0-daemon's text.
+note = "hello logs a line every ten seconds. Its README tells how to read the log."
+
+# macOS and Windows build their defaults: a pkg and a tar.gz, and a setup program and a zip.
+[linux]
+formats = ["tar.gz", "deb", "rpm", "archlinux"]
+
+[windows]
+# The app id comes from the bundle identifier, as hello sets no app-id.
+publisher = "n0"
+shortcuts = [{ name = "hello's README", file = "https://github.com/n0-computer/n0-daemon#readme" }]
+run = [{ file = "https://github.com/n0-computer/n0-daemon", description = "Open n0-daemon's page", unchecked = true, shortcut = "n0-daemon" }]
+extra = "hello-extra.iss"
