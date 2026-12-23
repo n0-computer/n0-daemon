@@ -1677,7 +1677,10 @@ mod tests {
         fs::create_dir(&target.paths.dirs.data).unwrap();
         fs::create_dir(&cache_dir).unwrap();
         let data_dir = target.paths.dirs.data.clone();
+        let mut over_the_data = target.clone();
+        over_the_data.paths.dirs.cache = Some(dir.path().to_path_buf());
 
+        let refused = Plan::uninstall(over_the_data, false).unwrap_err();
         let plan = Plan::uninstall(target, false).unwrap();
         plan.apply_with(|_, _| {}).unwrap();
 
@@ -1689,18 +1692,10 @@ mod tests {
         );
         assert!(!cache_dir.exists());
         assert!(data_dir.exists());
-    }
-
-    #[test]
-    fn a_plan_refuses_a_cache_that_holds_the_data() {
-        let dir = tempfile::tempdir().unwrap();
-        let daemon = Daemon::new("hello");
-        let mut target = setup_target(&daemon, dir.path(), RunState::Stopped);
-        target.paths.dirs.cache = Some(dir.path().to_path_buf());
-
-        let err = Plan::uninstall(target, false).unwrap_err();
-
-        assert!(matches!(err, Error::InsecureDirectory { .. }), "{err}");
+        assert!(
+            matches!(refused, Error::InsecureDirectory { .. }),
+            "{refused}"
+        );
     }
 
     #[test]
