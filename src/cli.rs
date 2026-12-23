@@ -131,7 +131,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         #[arg(
             long,
             value_name = "PATH",
-            requires = "scope",
+            requires = "n0_daemon_scope",
             conflicts_with_all = ["in_place", "override_foreign"]
         )]
         binary: Option<PathBuf>,
@@ -300,10 +300,10 @@ pub struct NoArgs {}
 #[group(skip)]
 pub struct ScopeArgs {
     /// Use the system-wide service. It runs as root, or as a Windows service account.
-    #[arg(long, group = "scope")]
+    #[arg(long, group = "n0_daemon_scope")]
     system: bool,
     /// Use the service of the current user.
-    #[arg(long, group = "scope")]
+    #[arg(long, group = "n0_daemon_scope")]
     user: bool,
     /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
     #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
