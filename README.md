@@ -134,7 +134,7 @@ These `Daemon` options change what the service does:
 | `only_scope(Scope::User)` | The daemon installs only as a user service. `--system` fails, and `status` shows only the user service. |
 | `in_place(true)` | The service runs the binary where it is, as with `--in-place`. |
 | `display_name("Iroh Share")` | Windows shows this name for the system service in the Services app, and as the name of the user service's sign-in entry. |
-| `bundle_identifier("computer.n0.app")` | On macOS, Login Items in System Settings shows the app's name and icon for the service. |
+| `bundle_identifier("computer.n0.app")` | On macOS, Login Items in System Settings shows the app's name and icon for the service. It defaults to the launchd label. |
 | `legacy_marker("--port")` | `install` and `uninstall` take over a service if its definition contains the text, such as a service an older release installed with its own code. |
 | `windows_firewall(true)` | The Windows system service gets firewall rules for UDP and outbound HTTPS, as iroh connections and relays need. |
 

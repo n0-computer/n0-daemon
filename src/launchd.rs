@@ -200,10 +200,10 @@ fn property_list(daemon: &Daemon, scope: Scope, paths: &Paths) -> Result<String,
     let keep_alive = Dictionary::from_iter([("SuccessfulExit".to_string(), Value::Boolean(false))]);
     let log = paths.log_file.as_deref().map(path);
     // System Settings shows the app of the first bundle in Login Items.
-    let bundle = (daemon.bundle_identifier.as_deref())
-        .map(|id| ("AssociatedBundleIdentifiers", Value::Array(vec![id.into()])));
+    let bundle = Value::Array(vec![daemon.bundle_identifier_or_label().into()]);
     let values = [
         ("Label", daemon.launchd_label().into()),
+        ("AssociatedBundleIdentifiers", bundle),
         ("ProgramArguments", Value::Array(arguments)),
         ("EnvironmentVariables", Value::Dictionary(environment)),
         ("RunAtLoad", true.into()),
@@ -212,7 +212,6 @@ fn property_list(daemon: &Daemon, scope: Scope, paths: &Paths) -> Result<String,
         ("ExitTimeOut", 30_u64.into()),
     ]
     .into_iter()
-    .chain(bundle)
     .chain(log.iter().flat_map(|log| {
         [
             ("StandardOutPath", log.clone()),
@@ -401,7 +400,10 @@ mod tests {
             values["StandardOutPath"].as_string(),
             Some("/Users/A & B/Library/Logs/pigeons.log")
         );
-        assert!(!values.contains_key("AssociatedBundleIdentifiers"));
+        assert_eq!(
+            values["AssociatedBundleIdentifiers"],
+            Value::Array(vec!["computer.n0.pigeons".into()])
+        );
         assert_eq!(
             bundled.as_dictionary().unwrap()["AssociatedBundleIdentifiers"],
             Value::Array(vec!["computer.n0.app".into()])

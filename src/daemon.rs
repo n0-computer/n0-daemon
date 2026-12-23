@@ -152,6 +152,8 @@ impl Daemon {
     }
 
     /// Ties the macOS service to the app bundle `id`, so Login Items show the app's name and icon.
+    ///
+    /// Defaults to the launchd label.
     #[must_use]
     pub fn bundle_identifier(mut self, id: impl Into<String>) -> Self {
         self.bundle_identifier = Some(id.into());
@@ -597,6 +599,14 @@ impl Daemon {
     #[cfg(target_os = "macos")]
     pub(crate) fn launchd_label(&self) -> &str {
         self.label.as_deref().unwrap_or(&self.name)
+    }
+
+    /// Returns the bundle identifier, or the launchd label when none is set.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn bundle_identifier_or_label(&self) -> &str {
+        self.bundle_identifier
+            .as_deref()
+            .unwrap_or(self.launchd_label())
     }
 
     /// Returns the display name, or the name when none is set.
