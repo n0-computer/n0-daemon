@@ -15,7 +15,7 @@ use crate::{Daemon, Error, Scope, files};
 pub struct Paths {
     /// Where an install copies the binary, unless an earlier install chose the fallback.
     pub binary: PathBuf,
-    /// Where a system install copies the binary if a user other than root can change its directory.
+    /// Where a system install copies the binary if anyone but root can change the usual directory.
     pub(crate) fallback_binary: Option<PathBuf>,
     /// The service definition, such as a systemd unit, or `None` on Windows.
     pub definition: Option<PathBuf>,

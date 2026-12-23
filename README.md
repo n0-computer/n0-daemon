@@ -128,7 +128,7 @@ These `Daemon` options change what the service does:
 | --- | --- |
 | `start_record(true)` | The service records its version and arguments when it starts. `status` shows the version, and an update plan names the arguments it changes. |
 | `after("sshd")` | The Linux system service starts after sshd. Other platforms and user services ignore it. |
-| `sandbox(true)` | The Linux system service runs in a systemd sandbox. The file system is read-only for it, except its data and cache directories and a private `/tmp`, and it sees no home directories. As root it can still ask other services through their sockets to change the system, so pair it with `dynamic_user(true)` where the daemon allows. |
+| `sandbox(true)` | The Linux system service runs in a systemd sandbox. The file system is read-only for it, except its data and cache directories and a private `/tmp`, and it sees no home directories. As root it can still ask other services through their sockets to change the system, so pair it with `dynamic_user(true)` if the daemon can run as a temporary user. |
 | `dynamic_user(true)` | The Linux system service runs as a temporary user that systemd creates, and not as root. It can still bind ports below 1024. |
 | `cache(true)` | The daemon gets a cache directory, in `Dirs::cache`. Every uninstall removes it. |
 | `in_place(true)` | The service runs the binary where it is, as with `--inplace`. |
@@ -162,9 +162,9 @@ These `Daemon` options change what the service does:
 | user log | journal | `~/Library/Logs/<name>.log` | `%LOCALAPPDATA%\<name>\<name>.log` |
 
 A system update keeps the binary in `/opt` if the first install copied it
-there. The data directory exists when the service starts. The config and cache directories may
-not exist, and the app needs to create them before it writes there. Only a
-daemon with `cache(true)` has a cache directory.
+there. The data directory exists when the service starts. The config and
+cache directories may not exist, and the app needs to create them before it
+writes there. Only a daemon with `cache(true)` has a cache directory.
 
 ## Packaging
 

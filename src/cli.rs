@@ -293,7 +293,7 @@ impl<A: clap::Args> DaemonCommand<A> {
 #[derive(Debug, Clone, Copy, Default, clap::Args)]
 pub struct NoArgs {}
 
-/// The `--system` and `--user` flags, and the hidden flag of the run with sudo or UAC.
+/// The `--system` and `--user` flags, and the hidden flag of the second run with sudo or UAC.
 #[derive(Debug, Clone, Default, clap::Args)]
 #[group(skip)]
 pub struct ScopeArgs {

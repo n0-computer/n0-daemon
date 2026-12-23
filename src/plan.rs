@@ -262,7 +262,8 @@ impl Plan {
                 runs.display()
             ));
         }
-        // Without an answer from the service manager, the stop must succeed before files go.
+        // Without an answer from the service manager, the stop must succeed before any file
+        // is removed.
         if state != RunState::NotInstalled {
             steps.push(Step::Stop);
             if manager.has_register_step() {
@@ -304,7 +305,7 @@ impl Plan {
         steps: Vec<Step>,
         notes: Vec<String>,
     ) -> Result<Self, Error> {
-        // Definitions and scripts take their paths from the plan.
+        // Definitions and scripts take their paths from the plan, so the plan checks them.
         target.paths.check()?;
         let plan = Self {
             daemon: target.daemon.clone(),
@@ -647,7 +648,8 @@ fn service_binary(target: &Target<'_>) -> Result<(PathBuf, Option<PathBuf>), Err
     }
     let installed = install_path(target)?;
     // An installed binary a user other than root can change gets a copy step, and
-    // the step gives the binary to root. Only administrators can change Program Files.
+    // the step gives the binary to root. On Windows, only administrators can change
+    // Program Files.
     let is_same = binary::is_same(&current, &installed);
     #[cfg(unix)]
     let is_installed = is_same && (!is_system || files::check_root_only(&current).is_ok());
