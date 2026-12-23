@@ -134,7 +134,7 @@ These `Daemon` options change what the service does:
 | `only_scope(Scope::User)` | The daemon installs only as a user service. `--system` fails, and `status` shows only the user service. |
 | `in_place(true)` | The service runs the binary where it is, as with `--in-place`. |
 | `display_name("Iroh Share")` | Windows shows this name for the system service in the Services app, and as the name of the user service's sign-in entry. |
-| `bundle_identifier("computer.n0.app")` | On macOS, Login Items in System Settings shows the app's name and icon for the service. It defaults to the launchd label. |
+| `bundle_identifier("computer.n0.app")` | On macOS, Login Items in System Settings shows the app's name and icon for the service. |
 | `legacy_marker("--port")` | `install` and `uninstall` take over a service if its definition contains the text, such as a service an older release installed with its own code. |
 | `windows_firewall(true)` | The Windows system service gets firewall rules for UDP and outbound HTTPS, as iroh connections and relays need. |
 
@@ -192,7 +192,7 @@ packages them later. n0-daemon keeps the two apart:
   `definition --system --binary /usr/bin/<name>`.
 - A package's build reads the app's names from the hidden `package-info`
   command, one `key=value` line each: `name`, `display_name`, `description`,
-  `bundle_identifier` and `n0_daemon_version`.
+  `n0_daemon_version`, and `bundle_identifier` if the daemon sets one.
 - A user who installed by hand before the package came runs `uninstall` to hand
   the service over. The data and config directories stay.
 - A binary in the Nix store runs from its profile's link, such as

@@ -587,18 +587,22 @@ fn print_manual_install(
 }
 
 /// Prints the names of `daemon` and n0-daemon's version, one `key=value` line each.
+///
+/// The bundle identifier has a line only if the daemon sets one.
 fn print_package_info(daemon: &Daemon) -> Result<Outcome, Error> {
     // A valid daemon's names hold no line break.
     daemon.validate()?;
     let lines = [
-        ("name", daemon.name()),
-        ("display_name", daemon.display_name_or_name()),
-        ("description", daemon.description_or_name()),
-        ("bundle_identifier", daemon.bundle_identifier_or_label()),
-        ("n0_daemon_version", env!("CARGO_PKG_VERSION")),
+        ("name", Some(daemon.name())),
+        ("display_name", Some(daemon.display_name_or_name())),
+        ("description", Some(daemon.description_or_name())),
+        ("bundle_identifier", daemon.bundle_identifier.as_deref()),
+        ("n0_daemon_version", Some(env!("CARGO_PKG_VERSION"))),
     ];
     for (key, value) in lines {
-        println!("{key}={value}");
+        if let Some(value) = value {
+            println!("{key}={value}");
+        }
     }
     Ok(Outcome::SUCCESS)
 }
