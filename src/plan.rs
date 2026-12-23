@@ -220,8 +220,13 @@ impl Plan {
         let cache = (dirs.cache.as_deref()).filter(|p| !(purge && p.starts_with(&dirs.data)));
         let cache_dir = cache.filter(|p| is_present(p)).map(Path::to_path_buf);
         let private_cache_dir = cache.and_then(private_dir);
+        let log = (target.paths.log_file.clone())
+            .filter(|log| !log.starts_with(&dirs.data))
+            .filter(|log| log.exists() || platform::previous_log(log).exists());
         let has_data = data_dir.is_some() || private_data_dir.is_some() || config_dir.is_some();
-        let has_files = cache_dir.is_some() || private_cache_dir.is_some() || (purge && has_data);
+        let has_files = cache_dir.is_some()
+            || private_cache_dir.is_some()
+            || (purge && (has_data || log.is_some()));
         // This check comes before the package check, so that every binary reports NotInstalled.
         if state == RunState::NotInstalled && definition.is_none() && binary.is_none() && !has_files
         {
@@ -257,16 +262,12 @@ impl Plan {
                 runs.display()
             ));
         }
-        if state.is_known_installed() {
+        // Without an answer from the service manager, the stop must succeed before files go.
+        if state != RunState::NotInstalled {
             steps.push(Step::Stop);
             if manager.has_register_step() {
                 steps.push(Step::Unregister);
             }
-        } else if state == RunState::Unknown {
-            notes.push(format!(
-                "The service manager does not answer, so {} may stay registered.",
-                daemon.name
-            ));
         }
         if package.is_none() {
             notes.extend(manager.uninstall_notes(&target));
@@ -278,12 +279,6 @@ impl Plan {
         steps.extend(binary.map(|path| Step::RemoveBinary { path }));
         steps.extend(cache_dir.map(|path| Step::RemoveCacheDir { path }));
         steps.extend(private_cache_dir.map(|path| Step::RemoveCacheDir { path }));
-        let log = target
-            .paths
-            .log_file
-            .clone()
-            .filter(|log| !log.starts_with(&target.paths.dirs.data))
-            .filter(|log| log.exists() || platform::previous_log(log).exists());
         if purge {
             steps.extend(log.map(|path| Step::RemoveLog { path }));
             steps.extend(data_dir.map(|path| Step::RemoveDataDir { path }));
@@ -1537,7 +1532,7 @@ mod tests {
     }
 
     #[test]
-    fn uninstall_keeps_a_registration_it_cannot_see_and_says_so() {
+    fn uninstall_stops_a_service_the_manager_cannot_see_before_it_removes_files() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");
         let definition = dir.path().join("hello.service");
@@ -1546,12 +1541,8 @@ mod tests {
         let plan =
             Plan::uninstall(setup_target(&daemon, dir.path(), RunState::Unknown), false).unwrap();
 
-        assert_eq!(plan.steps(), [Step::RemoveDefinition { path: definition }]);
-        assert!(
-            plan.notes()
-                .iter()
-                .any(|note| note.contains("may stay registered"))
-        );
+        let remove = Step::RemoveDefinition { path: definition };
+        assert_eq!(plan.steps(), [Step::Stop, Step::Unregister, remove]);
     }
 
     #[test]
@@ -1701,16 +1692,19 @@ mod tests {
     }
 
     #[test]
-    fn uninstall_of_nothing_fails() {
+    fn a_lone_log_counts_as_installed_only_for_a_purge() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");
+        let mut target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
+        let log = dir.path().join("hello.log");
+        target.paths.log_file = Some(log.clone());
+        fs::write(&log, "line\n").unwrap();
 
-        let result = Plan::uninstall(
-            setup_target(&daemon, dir.path(), RunState::NotInstalled),
-            false,
-        );
+        let uninstall = Plan::uninstall(target.clone(), false);
+        let purge = Plan::uninstall(target, true).unwrap();
 
-        assert!(matches!(result, Err(Error::NotInstalled { .. })));
+        assert!(matches!(uninstall, Err(Error::NotInstalled { .. })));
+        assert_eq!(purge.steps(), [Step::RemoveLog { path: log }]);
     }
 
     #[test]
