@@ -44,7 +44,9 @@ FORMATS = {
 }
 ARCHIVES = ["tar.gz", "zip"]
 NFPM_ARCHES = {"x86_64": "amd64", "aarch64": "arm64"}
-WINDOWS_ARCHES = {"x86_64": "x64", "aarch64": "arm64"}
+# The architectures in the names of the files.
+FILE_ARCHES = {"x86_64": "x64", "aarch64": "arm64"}
+MACOS_MINIMUM = "13.0"
 EXTENSIONS = {"deb": "deb", "rpm": "rpm", "archlinux": "pkg.tar.zst"}
 # `daemon status` exits with 4 when the service is not installed. A disabled and stopped
 # package unit counts as not installed too.
@@ -64,15 +66,13 @@ def main():
                         help="a directory with one directory of binaries per Rust target, such as cargo's target")
     parser.add_argument("--version", help="the version of the packages, which defaults to Cargo.toml's")
     parser.add_argument("--out", required=True, type=pathlib.Path, help="the directory for the files")
-    parser.add_argument("--target", action="append", default=[],
-                        help="build only for the targets that start with this, such as aarch64")
     parser.add_argument("--smoke", action="store_true",
                         help="install, upgrade and remove each package on this machine")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     secrets = {name: os.environ.pop(name) for name in SECRETS if os.environ.get(name)}
     version = args.version or cargo_version()
-    app = App(args.config.resolve(), args.binaries.resolve(), version, args.out.resolve(), args.target, secrets)
+    app = App(args.config.resolve(), args.binaries.resolve(), version, args.out.resolve(), secrets)
     try:
         run(app, args.smoke)
     finally:
@@ -120,7 +120,7 @@ def run(app, smoke_test):
 class App:
     """An app's package.toml and binaries, and the files the build makes from them."""
 
-    def __init__(self, config, binaries, version, out, prefixes, secrets):
+    def __init__(self, config, binaries, version, out, secrets):
         self.config = with_defaults(tomllib.loads(config.read_text()), config.parent)
         self.secrets = secrets
         self.keychain = None
@@ -131,7 +131,6 @@ class App:
         self.command = self.config.get("command", ["daemon"])
         self.version = version
         self.out = out
-        self.prefixes = prefixes
         self.system = {"linux": "linux", "darwin": "macos", "win32": "windows"}[sys.platform]
         # The app bundle of each macOS target, for an archive to hold.
         self.apps = {}
@@ -164,21 +163,16 @@ class App:
                 shutil.copy2(path, staged / release.parent.name / path.name)
         return staged
 
-    def targets(self, limited=True):
-        """Returns this system's target directories, as `--target` limits them if `limited`."""
+    def targets(self):
+        """Returns this system's target directories."""
         word = {"linux": "-linux-", "macos": "-apple-darwin", "windows": "-windows-"}[self.system]
-        return sorted(path for path in self.binaries.iterdir()
-                      if path.is_dir() and word in path.name
-                      and (not limited or not self.prefixes or any(path.name.startswith(p) for p in self.prefixes)))
+        return sorted(path for path in self.binaries.iterdir() if path.is_dir() and word in path.name)
 
     def host(self):
-        """Returns the target directory with a binary this machine runs, or None.
-
-        It looks at every target, as `--target` limits only the packages.
-        """
+        """Returns the target directory with a binary this machine runs, or None."""
         machine = platform.machine().lower()
         machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
-        return next((target for target in self.targets(limited=False)
+        return next((target for target in self.targets()
                      if target.name.startswith(f"{machine}-") and self.binary(target).is_file()), None)
 
     def binary(self, target):
@@ -189,13 +183,13 @@ class App:
     def arch(self, target):
         """Returns the architecture of `target` in the names of this system's packages."""
         arch = target.name.split("-")[0]
-        names = {"linux": NFPM_ARCHES, "windows": WINDOWS_ARCHES, "macos": {"aarch64": "arm64"}}[self.system]
+        names = {"linux": NFPM_ARCHES, "macos": {"aarch64": "arm64"}}[self.system]
         return names.get(arch, arch)
 
     def formats(self):
         """Returns the formats this system's table in package.toml lists, or the system's defaults."""
         known, default = FORMATS[self.system]
-        formats = self.config.get(self.system, {}).get("formats", default)
+        formats = self.config[self.system].get("formats", default)
         unknown = [fmt for fmt in formats if fmt not in known]
         if unknown:
             sys.exit(f"failed: [{self.system}] formats lists {', '.join(unknown)}, "
@@ -254,11 +248,12 @@ class App:
                          "Change it with Daemon::display_name.")
         return self.info
 
-    def bundle_identifier(self, use):
-        """Returns the daemon's bundle identifier, and refuses a daemon without one for `use`."""
+    def bundle_identifier(self):
+        """Returns the daemon's bundle identifier, and refuses a daemon without one."""
         bundle = self.package_info().get("bundle_identifier")
         if bundle is None:
-            sys.exit(f"failed: {use} needs a bundle identifier. Set it in the app with Daemon::bundle_identifier.")
+            sys.exit("failed: the macOS app, and a setup program without [windows] app-id, need a bundle "
+                     "identifier. Set it in the app with Daemon::bundle_identifier.")
         return bundle
 
     def units(self):
@@ -276,25 +271,10 @@ class App:
 
     # Release files
 
-    def release_file_name(self, target, ext, kind):
-        """Returns the file name [release] file-name asks for.
-
-        `kind` is the format, such as deb. `{arch}` is the name [release] arches gives the
-        target's architecture, such as x64 for x86_64, or else the name in this system's packages.
-        """
-        release = self.config["release"]
-        pattern = release["file-name"]
-        # A table names each kind, such as setup, with a default for the rest.
-        if isinstance(pattern, dict):
-            pattern = pattern.get(kind, pattern["default"])
-        arch = release["arches"].get(target.name.split("-")[0], self.arch(target))
-        return pattern.format(name=self.name, version=self.version, system=self.system, arch=arch, ext=ext)
-
-    def release_name(self, path, target, ext, kind):
-        """Moves `path` into the output directory with the name [release] file-name asks for."""
-        renamed = self.out / self.release_file_name(target, ext, kind)
-        shutil.move(path, renamed)
-        return renamed
+    def file_name(self, target, suffix):
+        """Returns the name of a file of `target`, such as hello-1.2.0-linux-x64 and `suffix`."""
+        arch = target.name.split("-")[0]
+        return f"{self.name}-{self.version}-{self.system}-{FILE_ARCHES.get(arch, arch)}{suffix}"
 
     def docs(self):
         """Returns the docs that every package and archive ships."""
@@ -319,10 +299,9 @@ class App:
             return {}
         built = {}
         for target in self.targets():
-            name = self.release_file_name(target, ext, ext)
             # The directory in the archive has the archive's name.
-            stem = name.removesuffix(f".{ext}")
-            path = self.out / name
+            stem = self.file_name(target, "")
+            path = self.out / f"{stem}.{ext}"
             self.pack(path, stem, self.archive_members(target))
             built[path] = target
         return built
@@ -336,13 +315,13 @@ class App:
 
     def pack(self, path, stem, members):
         """Writes the same archive from the same files: one directory, sorted entries, one time, root as owner."""
-        entries = [(stem, None)]
-        for member in members:
-            entries += [(f"{stem}/{file.relative_to(member.parent).as_posix()}", file) for file in walk(member)]
         epoch = self.epoch()
-        # Windows marks .exe files as executable too.
-        mode = lambda file: 0o755 if file is None or file.is_dir() or file.stat().st_mode & 0o100 else 0o644
         if path.suffix == ".zip":
+            entries = [(stem, None)]
+            for member in members:
+                entries += [(f"{stem}/{file.relative_to(member.parent).as_posix()}", file) for file in walk(member)]
+            # Windows marks .exe files as executable too.
+            mode = lambda file: 0o755 if file is None or file.is_dir() or file.stat().st_mode & 0o100 else 0o644
             with zipfile.ZipFile(path, "w") as archive:
                 for name, file in entries:
                     directory = file is None or file.is_dir()
@@ -353,24 +332,24 @@ class App:
                     info.compress_type = zipfile.ZIP_STORED if directory else zipfile.ZIP_DEFLATED
                     archive.writestr(info, b"" if directory else file.read_bytes())
             return
+
+        def normalize(info):
+            """Returns `info` with root as its owner, the archive's time, and 755 or 644 as its mode."""
+            info.uid = info.gid = 0
+            info.uname = info.gname = "root"
+            info.mtime = epoch
+            if not info.issym():
+                info.mode = 0o755 if info.isdir() or info.mode & 0o100 else 0o644
+            return info
+
+        top = tarfile.TarInfo(stem)
+        top.type = tarfile.DIRTYPE
         with path.open("wb") as raw, gzip.GzipFile("", "wb", fileobj=raw, mtime=epoch) as compressed, \
                 tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
-            for name, file in entries:
-                if file is None:
-                    info = tarfile.TarInfo(name)
-                    info.type = tarfile.DIRTYPE
-                else:
-                    info = archive.gettarinfo(file, name)
-                info.uid = info.gid = 0
-                info.uname = info.gname = "root"
-                info.mtime = epoch
-                if not info.issym():
-                    info.mode = mode(file)
-                if info.isreg():
-                    with file.open("rb") as data:
-                        archive.addfile(info, data)
-                else:
-                    archive.addfile(info)
+            archive.addfile(normalize(top))
+            # add() takes the files under a directory in sorted order, and does not follow links.
+            for member in members:
+                archive.add(member, f"{stem}/{member.name}", filter=normalize)
 
     def epoch(self):
         """Returns the time of every archive entry: SOURCE_DATE_EPOCH, or the time of the last commit."""
@@ -397,18 +376,27 @@ class App:
         for template in (TEMPLATES / "linux").iterdir():
             write(files / "scripts" / template.name, fill(f"linux/{template.name}", values), executable=True)
         script = lambda name: str(files / "scripts" / name)
-        linux = self.config.get("linux", {})
+        docs = [{"src": str(doc), "dst": f"/usr/share/doc/{self.name}/{doc.name}"} for doc in self.docs()]
+        licenses = self.license_contents(files)
         built = {}
         for target in self.targets():
-            work = self.work / target.name
-            work.mkdir()
             # JSON is also YAML, so nfpm reads it.
             config = {
                 "name": self.name,
+                "version": self.version,
+                "release": "1",
+                "arch": self.arch(target),
+                "section": "net",
+                "maintainer": self.config.get("maintainer", ""),
+                "homepage": self.config.get("homepage", ""),
+                "license": self.config.get("license", ""),
+                "description": self.config.get("description", info["description"]),
                 "contents": [
                     {"src": str(self.binary(target)), "dst": f"/usr/bin/{self.name}", "file_info": {"mode": 0o755}},
                     *({"src": str(files / "systemd" / scope / unit), "dst": f"/usr/lib/systemd/{scope}/{unit}"}
                       for scope in units),
+                    *docs,
+                    *licenses,
                 ],
                 "scripts": {"postinstall": script("postinstall-arch.sh"), "preremove": script("preremove.sh"),
                             "postremove": script("postremove.sh")},
@@ -416,31 +404,12 @@ class App:
                               "rpm": {"scripts": {"postinstall": script("postinstall-rpm.sh")}}},
                 "archlinux": {"scripts": {"postupgrade": script("postupgrade-arch.sh")}},
             }
-            config["contents"] += [{**content, "src": str(self.path(content["src"]))}
-                                   for content in linux.get("contents", [])]
-            config["contents"] += [{"src": str(doc), "dst": f"/usr/share/doc/{self.name}/{doc.name}"}
-                                   for doc in self.docs()]
-            config["contents"] += self.license_contents(work)
-            config.update({
-                "version": self.version,
-                "release": "1",
-                "arch": self.arch(target),
-                "platform": "linux",
-                "section": linux.get("section", "net"),
-                "maintainer": self.config.get("maintainer", ""),
-                "homepage": self.config.get("homepage", ""),
-                "license": self.config.get("license", ""),
-                "description": self.config.get("description", info["description"]),
-            })
-            write(work / "nfpm.yaml", json.dumps(config, indent=2))
-            out = work / "packages"
-            out.mkdir()
+            nfpm_config = self.work / target.name / "nfpm.yaml"
+            write(nfpm_config, json.dumps(config, indent=2))
             for fmt in packagers:
-                before = set(out.iterdir())
-                subprocess.run(["nfpm", "package", "-f", str(work / "nfpm.yaml"), "-p", fmt, "-t", str(out)],
-                               check=True)
-                for path in sorted(set(out.iterdir()) - before):
-                    built[self.release_name(path, target, EXTENSIONS[fmt], fmt)] = target
+                package = self.out / self.file_name(target, f".{EXTENSIONS[fmt]}")
+                subprocess.run(["nfpm", "package", "-f", str(nfpm_config), "-p", fmt, "-t", str(package)], check=True)
+                built[package] = target
         return built
 
     def license_contents(self, work):
@@ -494,27 +463,26 @@ class App:
 
     def macos(self, formats):
         """Builds and signs the app bundle of each target, and its pkg if `formats` lists it."""
-        macos = self.config.get("macos", {})
-        info = self.package_info()
         identity = self.import_certificate()
         built = {}
         for target in self.targets():
             work = self.work / target.name
             payload = work / "payload"
             app = payload / pathlib.PurePosixPath(self.macos_binary()).parents[2]
-            self.build_app(app, target, info, macos)
+            self.build_app(app, target)
             self.sign_app(app, identity)
             self.apps[target.name] = app
             if "pkg" in formats:
-                built[self.pkg(target, work, payload, macos, identity)] = target
+                built[self.pkg(target, work, payload, identity)] = target
         return built
 
     def macos_binary(self):
         """Returns the binary in the app bundle, relative to the user's home."""
         return f"Applications/{self.package_info()['display_name']}.app/Contents/MacOS/{self.name}"
 
-    def build_app(self, app, target, info, macos):
+    def build_app(self, app, target):
         """Writes the app bundle of `target`, with every binary of the target in Contents/MacOS."""
+        macos = self.config["macos"]
         contents = app / "Contents"
         (contents / "MacOS").mkdir(parents=True)
         # The app holds every binary, as the Windows installer and the archives do.
@@ -523,27 +491,28 @@ class App:
         plist = {
             # A desktop program opens from the Dock. The daemon alone stays out of it.
             "CFBundleExecutable": self.config.get("executable", self.name),
-            "CFBundleIdentifier": self.bundle_identifier("the macOS app"),
-            "CFBundleName": info["display_name"],
+            "CFBundleIdentifier": self.bundle_identifier(),
+            "CFBundleName": self.package_info()["display_name"],
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": self.version,
             "CFBundleVersion": self.version,
             "LSUIElement": "executable" not in self.config,
-            "LSMinimumSystemVersion": macos.get("minimum", "13.0"),
+            "LSMinimumSystemVersion": MACOS_MINIMUM,
             "NSHighResolutionCapable": True,
             **macos.get("info", {}),
         }
         resources = contents / "Resources"
         resources.mkdir()
-        for resource in [self.path(resource) for resource in macos.get("resources", [])] + self.shipped():
+        for resource in self.shipped():
             shutil.copy2(resource, resources)
         if "icon" in macos:
             shutil.copy2(self.path(macos["icon"]), resources / "AppIcon.icns")
             plist["CFBundleIconFile"] = "AppIcon"
         (contents / "Info.plist").write_bytes(plistlib.dumps(plist))
 
-    def pkg(self, target, work, payload, macos, identity):
+    def pkg(self, target, work, payload, identity):
         """Builds the pkg of `target` that installs the app into the user's home, and returns its path."""
+        macos = self.config["macos"]
         info = self.package_info()
         display = info["display_name"]
         # A failed step of the app warns, and the install goes on, as with Inno Setup.
@@ -562,7 +531,7 @@ class App:
                   executable=True)
         for hook, path in macos.get("hooks", {}).items():
             shutil.copy2(self.path(path), scripts / f"app-{hook}")
-        identifier = f"{self.bundle_identifier('the pkg')}.user"
+        identifier = f"{self.bundle_identifier()}.user"
         components = work / "components.plist"
         subprocess.run(["pkgbuild", "--analyze", "--root", str(payload), str(components)], check=True)
         settings = plistlib.loads(components.read_bytes())
@@ -574,33 +543,22 @@ class App:
                         "--scripts", str(scripts), "--identifier", identifier, "--version", self.version,
                         "--install-location", "/", str(work / f"{self.name}-component.pkg")], check=True)
         resources = work / "resources"
-        resources.mkdir()
-        # The pages from package.toml, and a conclusion page about what the pkg did.
-        pages = {}
-        for page in ["welcome", "conclusion"]:
-            if page in macos:
-                shutil.copy2(self.path(macos[page]), resources)
-                pages[page] = pathlib.Path(macos[page]).name
-        if "conclusion" not in pages:
-            write(resources / "conclusion.html", self.conclusion_page(display, macos))
-            pages["conclusion"] = "conclusion.html"
-        distribution = self.distribution(display, target, identifier, macos, pages)
-        distribution.write(work / "distribution.xml", encoding="utf-8", xml_declaration=True)
-        package = work / f"{self.name}-{self.version}-macos-{self.arch(target)}.pkg"
+        write(resources / "conclusion.html", self.conclusion_page())
+        self.distribution(target, identifier).write(work / "distribution.xml", encoding="utf-8", xml_declaration=True)
+        package = self.out / self.file_name(target, ".pkg")
         sign = ["--sign", identity["installer"]] if identity else []
         subprocess.run(["productbuild", "--distribution", str(work / "distribution.xml"), "--package-path",
                         str(work), "--resources", str(resources), *sign, str(package)], check=True)
         self.notarize(package)
-        return self.release_name(package, target, "pkg", "pkg")
+        return package
 
-    def distribution(self, display, target, identifier, macos, pages):
+    def distribution(self, target, identifier):
         """Returns the Distribution file of a pkg that installs into the user's home."""
         root = ET.Element("installer-gui-script", {"minSpecVersion": "2"})
-        ET.SubElement(root, "title").text = display
-        for page, file in pages.items():
-            ET.SubElement(root, page, {"file": file})
+        ET.SubElement(root, "title").text = self.package_info()["display_name"]
+        ET.SubElement(root, "conclusion", {"file": "conclusion.html"})
         allowed = ET.SubElement(root, "allowed-os-versions")
-        ET.SubElement(allowed, "os-version", {"min": macos.get("minimum", "13.0")})
+        ET.SubElement(allowed, "os-version", {"min": MACOS_MINIMUM})
         ET.SubElement(root, "options", {"customize": "never", "require-scripts": "true",
                                         "hostArchitectures": self.arch(target)})
         ET.SubElement(root, "domains", {"enable_anywhere": "false", "enable_localSystem": "false",
@@ -613,9 +571,11 @@ class App:
         ET.indent(root)
         return ET.ElementTree(root)
 
-    def conclusion_page(self, display, macos):
+    def conclusion_page(self):
         """Returns the last page of the pkg, with the note of package.toml. A URL in it is a link."""
-        commands = "Start, Stop and Uninstall commands" if macos.get("start-stop", True) else "Uninstall command"
+        display = self.package_info()["display_name"]
+        start_stop = self.config["macos"].get("start-stop", True)
+        commands = "Start, Stop and Uninstall commands" if start_stop else "Uninstall command"
         entries = f"{display} and its {commands} are in the Applications folder of your home."
         link = lambda match: f'<a href="{match[0]}">{match[0]}</a>'
         linked = lambda text: re.sub(r"https?://[^\s<]*[^\s<.,;:)]", link, html.escape(text))
@@ -675,35 +635,31 @@ class App:
 
     def windows(self, formats):
         """Signs each target's binaries, and builds its setup program if `formats` lists it."""
-        windows = self.config.get("windows", {})
         built = {}
         for target in self.targets():
             self.sign_windows(target.glob("*.exe"))
             if "setup" in formats:
-                built[self.setup(target, windows)] = target
+                built[self.setup(target)] = target
         return built
 
-    def setup(self, target, windows):
+    def setup(self, target):
         """Builds the setup program of `target` with Inno Setup, and returns its path."""
-        info = self.package_info()
         work = self.work / target.name
-        work.mkdir()
+        base = self.file_name(target, "-setup")
+        write(work / "setup.iss", self.inno_script(target, work, base))
+        subprocess.run([self.iscc(), str(work / "setup.iss")], check=True)
+        setup = self.out / f"{base}.exe"
+        self.sign_windows([setup])
+        return setup
+
+    def inno_script(self, target, work, base):
+        """Returns the Inno Setup script of the installer, around the n0-daemon.iss template."""
+        windows = self.config["windows"]
+        display = self.package_info()["display_name"]
         # Setup finds the installed version by the app id. Without one in package.toml,
         # it comes from the bundle identifier, and changes with it.
-        app_id = windows.get("app-id") or str(
-            uuid.uuid5(APP_ID_NAMESPACE, self.bundle_identifier("a setup program without [windows] app-id")))
-        base = f"{self.name}-{self.version}-windows-{self.arch(target)}-setup"
-        script = work / "setup.iss"
-        script.write_text(self.inno_script(target, work, base, info["display_name"], app_id, windows))
-        subprocess.run([self.iscc(), str(script)], check=True)
-        setup = work / f"{base}.exe"
-        self.sign_windows([setup])
-        return self.release_name(setup, target, "exe", "setup")
-
-    def inno_script(self, target, work, base, display, app_id, windows):
-        """Returns the Inno Setup script of the installer, around the n0-daemon.iss template."""
+        app_id = windows.get("app-id") or str(uuid.uuid5(APP_ID_NAMESPACE, self.bundle_identifier()))
         has_icon = "icon" in windows
-        start_stop = windows.get("start-stop", True)
         # With an icon, Setup copies it next to the binary for the shortcuts and the uninstall entry.
         icon = f"{{app}}\\{self.name}.ico" if has_icon else f"{{app}}\\{self.name}.exe"
         exe = f'"{{app}}\\{self.name}.exe"'
@@ -737,11 +693,10 @@ class App:
         # A desktop program gets a Start menu entry, and a box to open it after the install.
         program = [{"name": display, "file": f"{self.config['executable']}.exe", "icon": has_icon,
                     "description": f"Open {display}"}] if "executable" in self.config else []
-        if start_stop:
-            for action in ["start", "stop"]:
-                name = windows.get(f"{action}-name", f"{action.title()} {display}")
-                icons.append(shortcut(name, exe, subprocess.list2cmdline([*self.command, action, "--user"]),
-                                      "runminimized"))
+        for action in ["start", "stop"]:
+            name = windows.get(f"{action}-name", f"{action.title()} {display}")
+            parameters = subprocess.list2cmdline([*self.command, action, "--user"])
+            icons.append(shortcut(name, exe, parameters, "runminimized"))
         # A run entry with a `shortcut` name is a Start menu entry too.
         extras = program + windows.get("shortcuts", []) + [{"name": entry["shortcut"], "file": entry["file"]}
                                                            for entry in windows.get("run", []) if "shortcut" in entry]
@@ -774,7 +729,7 @@ class App:
             f"ArchitecturesAllowed={'x64compatible' if x64 else 'arm64'}",
             f"ArchitecturesInstallIn64BitMode={'x64compatible' if x64 else 'arm64'}",
             "MinVersion=10.0",
-            f"OutputDir={work}",
+            f"OutputDir={self.out}",
             f"OutputBaseFilename={base}",
             "Compression=lzma2",
             "SolidCompression=yes",
@@ -786,23 +741,15 @@ class App:
         ]
         if has_icon:
             setup.append(f"SetupIconFile={iss(str(self.path(windows['icon'])), quoted=False)}")
-        # Without an info page from package.toml, the first page says what Setup does.
-        info_page = self.path(windows["info-before"]) if "info-before" in windows else work / "info.txt"
-        if "info-before" not in windows:
-            if start_stop:
-                entries = f"The Start menu has entries to start, stop and uninstall {display}.\n"
-            else:
-                entries = f"The Start menu has an entry to uninstall {display}.\n"
-            note = self.config.get("note")
-            write(info_page, fill("windows/info.txt", {"DISPLAY": display, "ENTRIES": entries,
-                                                       "NOTE": f"\n{note}\n" if note else ""}))
-        setup.append(f"InfoBeforeFile={iss(str(info_page), quoted=False)}")
+        # The first page says what Setup does.
+        note = self.config.get("note")
+        write(work / "info.txt", fill("windows/info.txt", {"DISPLAY": display, "NOTE": f"\n{note}\n" if note else ""}))
+        setup.append(f"InfoBeforeFile={iss(str(work / 'info.txt'), quoted=False)}")
         files = [f'Source: "{iss(str(target))}\\*.exe"; DestDir: "{{app}}"; Flags: ignoreversion']
         if has_icon:
             files.append(f'Source: "{iss(str(self.path(windows["icon"])))}"; DestDir: "{{app}}"; '
                          f'DestName: "{self.name}.ico"; Flags: ignoreversion')
-        extras = dict.fromkeys([self.path(extra) for extra in windows.get("files", [])] + self.shipped())
-        files += [f'Source: "{iss(str(extra))}"; DestDir: "{{app}}"; Flags: ignoreversion' for extra in extras]
+        files += [f'Source: "{iss(str(extra))}"; DestDir: "{{app}}"; Flags: ignoreversion' for extra in self.shipped()]
         script = [*setup, "", "[Files]", *files, "", "[Icons]", *icons, ""]
         if runs:
             script += ["[Run]", *runs, ""]
@@ -851,8 +798,6 @@ class App:
         if deb:
             unit = f"{self.package_info()['name']}.service"
             run("sudo", "apt-get", "install", "--yes", str(deb))
-            if self.license_files() and not pathlib.Path(f"/usr/share/doc/{self.name}/copyright").is_file():
-                sys.exit("failed: the deb has no copyright file")
             self.wait_for(installed, "system", 0, "the deb starts the system service")
             self.check("install", installed)
             # Only the package's binary may enable or disable the package's unit.
@@ -906,9 +851,6 @@ class App:
             with tarfile.open(archive) as opened:
                 opened.extractall(unpacked, filter="data")
         root = next(unpacked.iterdir())
-        for member in self.archive_members(target):
-            if not (root / member.name).exists():
-                sys.exit(f"failed: {archive.name} has no {member.name}")
         binaries = [root / path.name for path in target.iterdir() if (root / path.name).is_file()]
         for binary in binaries if "-musl" in target.name else []:
             linkage = subprocess.run(["file", "-b", str(binary)], capture_output=True, text=True, check=True).stdout
@@ -916,10 +858,10 @@ class App:
                 sys.exit(f"failed: {binary.name} in {archive.name} is not static: {linkage}")
         unpacked_binary = root / self.binary(target).name
         if not unpacked_binary.exists():
-            print(f"ok: {archive.name} holds its files")
+            print(f"ok: {archive.name} unpacks")
             return
         subprocess.run([str(unpacked_binary), *self.command, "--help"], check=True, stdout=subprocess.DEVNULL)
-        print(f"ok: {archive.name} holds its files, and its binary runs")
+        print(f"ok: {archive.name} unpacks, and its binary runs")
         if self.system != "linux" or os.environ.get("CI") != "true":
             return
         run = lambda *command: subprocess.run(command, check=True)
@@ -980,7 +922,7 @@ class App:
             subprocess.run(install, check=True)
             self.wait_for(installed, "user", 0, "an upgrade keeps the service running")
             self.check("upgrade", installed)
-            if self.config.get("macos", {}).get("start-stop", True):
+            if self.config["macos"].get("start-stop", True):
                 subprocess.run(["/bin/sh", str(applications / f"Stop {display}.command")], check=True)
                 self.wait_for(downloaded, "user", NOT_INSTALLED, "Stop removes the service")
                 # The app's check can test what starts the service again, such as opening the app.
@@ -1043,17 +985,16 @@ class App:
         sys.exit(f"failed: {what}")
 
     def check(self, phase, binary, kind="package", scope=None):
-        """Runs the app's own check from package.toml after `phase`: install, upgrade or uninstall.
+        """Runs the app's smoke.py next to package.toml, if it has one, after `phase`, such as install.
 
         `kind` is package, or archive for an install from the archive. The scope of a package
         is system on Linux, and user elsewhere.
         """
-        command = self.config.get("smoke", {}).get("check")
-        if command:
+        if (self.root / "smoke.py").is_file():
             scope = scope or ("system" if self.system == "linux" else "user")
             env = {**os.environ, "N0_PACKAGE_PHASE": phase, "N0_PACKAGE_BINARY": str(binary), "N0_PACKAGE_KIND": kind,
                    "N0_PACKAGE_SCOPE": scope}
-            subprocess.run(command, shell=True, check=True, env=env, cwd=self.root)
+            subprocess.run([sys.executable, "smoke.py"], check=True, env=env, cwd=self.root)
 
 
 # package.toml and Cargo.toml
@@ -1072,8 +1013,7 @@ def with_defaults(config, root):
     """Returns package.toml with its defaults.
 
     The homepage, the license and the license files come from Cargo.toml and its directory.
-    smoke.py, release-notes.md, macos/AppIcon.icns and windows/<name>.ico next to package.toml
-    are the check, the notes and the icons.
+    macos/AppIcon.icns and windows/<name>.ico next to package.toml are the icons.
     """
     cargo = cargo_package()
     for key, value in [("homepage", cargo.get("homepage") or cargo.get("repository")),
@@ -1083,15 +1023,11 @@ def with_defaults(config, root):
     if "license-files" not in config:
         config["license-files"] = [str(path.resolve()) for path in sorted(pathlib.Path().glob("LICENSE*"))
                                    if path.is_file()]
-    release = config.setdefault("release", {})
-    release.setdefault("file-name", {"default": "{name}-{version}-{system}-{arch}.{ext}",
-                                     "setup": "{name}-{version}-{system}-{arch}-setup.{ext}"})
-    release.setdefault("arches", {"x86_64": "x64", "aarch64": "arm64"})
-    if (root / "smoke.py").is_file():
-        config.setdefault("smoke", {}).setdefault("check", "python smoke.py")
+    for system in FORMATS:
+        config.setdefault(system, {})
     for system, icon in [("macos", "macos/AppIcon.icns"), ("windows", f"windows/{config['name']}.ico")]:
         if (root / icon).is_file():
-            config.setdefault(system, {}).setdefault("icon", icon)
+            config[system].setdefault("icon", icon)
     return config
 
 

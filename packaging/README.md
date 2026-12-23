@@ -42,17 +42,17 @@ Paths are relative to `package.toml`, and
 | `note` | A line for the installer pages and the release notes. |
 | `executable` | A desktop program of the app. The macOS app opens it, and Windows gets a Start menu entry for it. |
 | `after-install` | Commands of the binary to run after each install, such as `[["control", "pair-gui"]]`. |
-| `[linux]` `formats`, `section`, `contents` | `formats` defaults to `["tar.gz"]`. `contents` adds files to the packages, in nfpm's form. |
-| `[macos]` `formats`, `icon`, `info`, `resources`, `minimum` | `formats` defaults to `["pkg", "tar.gz"]`. `info` adds keys to `Info.plist`. The app must set `Daemon::bundle_identifier`. |
-| `[macos]` `start-stop`, `welcome`, `conclusion`, `hooks` | `start-stop = false` leaves out Start and Stop. `hooks` are the app's own `preinstall` and `postinstall` scripts. |
-| `[windows]` `formats`, `app-id`, `publisher`, `icon`, `files`, `info-before`, `extra` | `formats` defaults to `["setup", "zip"]`. Setup finds an installed version by `app-id`, so it never changes. It defaults to an id made from the bundle identifier. |
-| `[windows]` `start-stop`, `start-name`, `stop-name`, `shortcuts`, `run` | Start menu entries, and entries Setup offers to open after the install. A `run` entry with `shortcut = "<name>"` is also a Start menu entry. |
+| `[linux]` `formats` | `["tar.gz"]` by default. |
+| `[macos]` `formats`, `icon`, `info` | `formats` defaults to `["pkg", "tar.gz"]`. `info` adds keys to `Info.plist`. The app must set `Daemon::bundle_identifier`. |
+| `[macos]` `start-stop`, `hooks` | `start-stop = false` leaves out Start and Stop. `hooks` are the app's own `preinstall` and `postinstall` scripts. |
+| `[windows]` `formats`, `app-id`, `publisher`, `icon`, `extra` | `formats` defaults to `["setup", "zip"]`. Setup finds an installed version by `app-id`, so it never changes. It defaults to an id made from the bundle identifier. |
+| `[windows]` `start-name`, `stop-name`, `shortcuts`, `run` | Start menu entries, and entries Setup offers to open after the install. A `run` entry with `shortcut = "<name>"` is also a Start menu entry. |
 | `[archive]` `files` | More files for the archives. |
-| `[release]` `notes`, `file-name`, `arches` | The notes after the download section, and the names of the files. `file-name` can be a table by format, with a `default`. |
-| `[smoke]` `check` | A command to run after each smoke test step, with `N0_PACKAGE_PHASE`, `N0_PACKAGE_BINARY`, `N0_PACKAGE_KIND` and `N0_PACKAGE_SCOPE` set. |
 
-Next to `package.toml`, the build also picks up `smoke.py`, `release-notes.md`,
-`macos/AppIcon.icns` and `windows/<name>.ico`.
+Next to `package.toml`, the build also picks up `macos/AppIcon.icns`,
+`windows/<name>.ico`, `release-notes.md` for the release notes, and `smoke.py`.
+The smoke test runs `smoke.py` after each step, with `N0_PACKAGE_PHASE`,
+`N0_PACKAGE_BINARY`, `N0_PACKAGE_KIND` and `N0_PACKAGE_SCOPE` set.
 
 ## CI
 
