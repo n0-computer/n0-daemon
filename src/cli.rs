@@ -42,7 +42,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         ///
         /// A system service needs a binary only root can change.
         #[arg(long)]
-        inplace: bool,
+        in_place: bool,
         /// Replace a service of the same name from elsewhere, such as a package.
         #[arg(long = "override")]
         override_foreign: bool,
@@ -124,7 +124,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         scope: ScopeArgs,
         /// Run this binary where it is, and do not copy it.
         #[arg(long)]
-        inplace: bool,
+        in_place: bool,
         /// Run the binary at PATH, such as a package's /usr/bin/NAME, without local checks.
         ///
         /// It needs --system or --user, and an absolute PATH.
@@ -132,7 +132,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
             long,
             value_name = "PATH",
             requires = "scope",
-            conflicts_with_all = ["inplace", "override_foreign"]
+            conflicts_with_all = ["in_place", "override_foreign"]
         )]
         binary: Option<PathBuf>,
         /// Print the definition even if a service of the same name comes from elsewhere.
@@ -221,21 +221,21 @@ impl<A: clap::Args> DaemonCommand<A> {
             DaemonCommand::Install {
                 scope: flags,
                 manual: true,
-                inplace,
+                in_place,
                 override_foreign,
                 ..
             } => {
-                let daemon = &apply_install_flags(daemon, inplace, override_foreign);
+                let daemon = &apply_install_flags(daemon, in_place, override_foreign);
                 print_manual_install(daemon, flags.resolve(daemon)?, hooks)
             }
             DaemonCommand::Install {
                 scope: flags,
                 yes,
-                inplace,
+                in_place,
                 override_foreign,
                 ..
             } => {
-                let daemon = &apply_install_flags(daemon, inplace, override_foreign);
+                let daemon = &apply_install_flags(daemon, in_place, override_foreign);
                 let mut plan = daemon.install_plan(flags.resolve(daemon)?)?;
                 plan.add_notes(hooks.plan_notes(&plan));
                 run_plan(daemon, &plan, &flags, yes, hooks)
@@ -260,13 +260,13 @@ impl<A: clap::Args> DaemonCommand<A> {
             }
             DaemonCommand::Definition {
                 scope,
-                inplace,
+                in_place,
                 override_foreign,
                 binary,
                 output,
                 ..
             } => {
-                let daemon = &apply_install_flags(daemon, inplace, override_foreign);
+                let daemon = &apply_install_flags(daemon, in_place, override_foreign);
                 let scope = scope.resolve(daemon)?;
                 write_definition(daemon, scope, binary.as_deref(), output.as_deref())
             }
@@ -562,10 +562,10 @@ fn ask(yes: bool) -> Result<(), Error> {
 }
 
 /// Returns the daemon with the options the flags of `install` add.
-fn apply_install_flags(daemon: &Daemon, inplace: bool, override_foreign: bool) -> Daemon {
+fn apply_install_flags(daemon: &Daemon, in_place: bool, override_foreign: bool) -> Daemon {
     daemon
         .clone()
-        .in_place(daemon.in_place || inplace)
+        .in_place(daemon.in_place || in_place)
         .override_foreign(daemon.override_foreign || override_foreign)
 }
 
@@ -928,12 +928,12 @@ mod tests {
                 .map(|words| words.join(" "))
         };
 
-        let user = args("daemon install --manual --port 22 --inplace --override -y");
+        let user = args("daemon install --manual --port 22 --in-place --override -y");
         let system = args("--config c daemon install --manual --user");
 
         assert_eq!(
             line(user, Scope::User).as_deref(),
-            Some("/opt/x daemon definition --user -o /u/x.service --port 22 --inplace --override")
+            Some("/opt/x daemon definition --user -o /u/x.service --port 22 --in-place --override")
         );
         assert_eq!(
             line(system, Scope::System).as_deref(),

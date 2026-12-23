@@ -113,7 +113,7 @@ impl ServiceManager for Systemd {
             return Err(e!(Error::ManagerUnavailable {
                 hint: format!(
                     "NixOS declares its system services in its configuration, so {} cannot \
-                     install or remove itself as one. definition --inplace prints the unit \
+                     install or remove itself as one. definition --in-place prints the unit \
                      to declare there.",
                     target.daemon.name
                 )
