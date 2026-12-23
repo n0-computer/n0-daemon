@@ -17,7 +17,7 @@ env:
   RUSTDOCFLAGS: -Dwarnings
   MSRV: "1.89"
   NEXTEST_VERSION: "0.9.80"
-  # The lint job checks the code of each of these from Linux.
+  # The lint and MSRV jobs check the code of each of these from Linux.
   TARGETS: x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin
 
 # Default to read-only; jobs that need more grant it explicitly.
@@ -127,10 +127,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ env.MSRV }}
-
+          targets: x86_64-pc-windows-msvc, aarch64-apple-darwin
       - name: Check MSRV all features
         run: |
-          cargo +$MSRV check --locked --workspace --all-targets --all-features
+          for target in $TARGETS; do
+            cargo +$MSRV check --locked --all-targets --all-features --target "$target"
+          done
 
   # The end-to-end test of the Linux user service. Lingering starts the runner
   # user's systemd instance without a login session.
