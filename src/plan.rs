@@ -1327,8 +1327,7 @@ mod tests {
             "{script}"
         );
         if cfg!(unix) {
-            let create =
-                format!("# 1. Create the data directory {data_dir}\ninstall -d -m 0755 {quoted}\n");
+            let create = format!("# 1. Create the data directory {data_dir}\nmkdir -p {quoted}\n");
             assert!(script.contains(&create), "{script}");
             assert!(!script.contains("hello.copied"), "{script}");
             assert!(script.contains("<<'EOF'\ndefinition\nEOF\n"), "{script}");
