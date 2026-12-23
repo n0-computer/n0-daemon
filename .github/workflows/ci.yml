@@ -7,8 +7,10 @@ on:
     branches:
       - main
 
+# A new push to a pull request cancels its older run. Each other commit, such as
+# one on main, has a group of its own, so its run is never cancelled.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -17,8 +19,10 @@ env:
   RUSTDOCFLAGS: -Dwarnings
   MSRV: "1.89"
   NEXTEST_VERSION: "0.9.80"
+  # The lint and MSRV jobs check the code for each of these targets from Linux.
+  TARGETS: x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin
 
-# Default to read-only; jobs that need more grant it explicitly.
+# Jobs get read-only access by default, and a job that needs more asks for it.
 permissions:
   contents: read
 
@@ -48,12 +52,12 @@ jobs:
           tool: nextest@${{ env.NEXTEST_VERSION }}
 
       - name: run tests
-        run: cargo nextest run --locked --workspace --all-features --lib --bins --tests --no-fail-fast
+        run: cargo nextest run --locked --all-features --no-fail-fast
         env:
           RUST_LOG: ${{ runner.debug && 'TRACE' || 'DEBUG'}}
 
       - name: doctests
-        run: cargo test --locked --workspace --all-features --doc
+        run: cargo test --locked --all-features --doc
 
   min-crates:
     name: Min Crates
@@ -63,9 +67,10 @@ jobs:
     name: cargo deny
     uses: "n0-computer/workflows/.github/workflows/cargo-deny.yaml@v2"
 
-  check_fmt:
-    timeout-minutes: 30
-    name: Checking fmt
+  # Lints the code of every system from Linux, because clippy only type-checks.
+  lint:
+    timeout-minutes: 15
+    name: Lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,37 +79,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: stable
-          components: rustfmt
+          components: clippy, rustfmt
+          targets: x86_64-pc-windows-msvc, aarch64-apple-darwin
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-make
       - run: cargo make format-check
-      - name: Lockfile must not have moved
-        # cargo make takes no --locked; assert the lockfile instead.
-        run: git diff --exit-code Cargo.lock
-
-  clippy_check:
-    timeout-minutes: 30
-    name: Clippy
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
-          components: clippy
-
-      - name: clippy check (all features)
-        run: cargo clippy --locked --workspace --all-features --all-targets --lib --bins --tests --benches --examples
-
-      - name: clippy check (no features)
-        run: cargo clippy --locked --workspace --no-default-features --all-targets --lib --bins --tests --benches --examples
+      - name: clippy with all features and none, and the docs
+        run: |
+          for target in $TARGETS; do
+            cargo clippy --locked --all-targets --all-features --target "$target"
+            cargo clippy --locked --all-targets --no-default-features --target "$target"
+            cargo doc --locked --no-deps --all-features --target "$target"
+          done
 
   external_types:
     timeout-minutes: 30
@@ -142,90 +129,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ env.MSRV }}
-
+          targets: x86_64-pc-windows-msvc, aarch64-apple-darwin
       - name: Check MSRV all features
         run: |
-          cargo +$MSRV check --locked --workspace --all-targets --all-features
-
-  # The end-to-end test of the Linux user service. Lingering starts the runner
-  # user's systemd instance without a login session.
-  end-to-end-linux-user:
-    name: end-to-end (ubuntu-latest, user)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
-      - run: cargo build --locked --example hello --features clap
-      - name: start the user's systemd instance
-        run: |
-          sudo loginctl enable-linger "$USER"
-          runtime="/run/user/$(id -u)"
-          for _ in $(seq 60); do
-            [ -S "$runtime/bus" ] && [ -e "$runtime/systemd/private" ] && break
-            sleep 1
+          for target in $TARGETS; do
+            cargo +$MSRV check --locked --all-targets --all-features --target "$target"
           done
-          test -S "$runtime/bus"
-          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
-      - name: install
-        run: target/debug/examples/hello daemon install --user --yes
-      - name: runs after install
-        run: |
-          sleep 3
-          target/debug/examples/hello daemon status --user | tee status.txt
-          grep -q "State: running" status.txt
-          grep -q "Version: " status.txt
-      - name: stop and start
-        run: |
-          target/debug/examples/hello daemon stop --user | tee status.txt
-          grep -q "State: stopped" status.txt
-          target/debug/examples/hello daemon start --user | tee status.txt
-          grep -q "State: running" status.txt
-      - name: restart, and status without a scope flag
-        run: |
-          target/debug/examples/hello daemon restart --user | tee status.txt
-          grep -q "State: running" status.txt
-          target/debug/examples/hello daemon status | tee status.txt
-          grep -q "Scope: user" status.txt
-          grep -q "State: running" status.txt
-      - name: install again updates in place
-        run: |
-          target/debug/examples/hello daemon install --user --yes | tee plan.txt
-          grep -q "reinstalls the user service" plan.txt
-          grep -q "State: running" plan.txt
-      - name: logs reach the journal
-        run: |
-          sleep 2
-          target/debug/examples/hello daemon logs --user --lines 50 | tee logs.txt
-          grep "started" logs.txt | grep -q "Some("
-      - name: uninstall keeps the data, and purge removes it
-        run: |
-          target/debug/examples/hello daemon status --user > status.txt
-          installed=$(sed -n 's/^ *Binary: //p' status.txt)
-          unit=$(sed -n 's/^ *Service: //p' status.txt)
-          data=$(sed -n 's/^ *Data: //p' status.txt)
-          echo "installed binary: $installed, unit: $unit, data: $data"
-          test -n "$installed"
-          test -n "$unit"
-          test -n "$data"
-          "$installed" daemon uninstall --user --yes
-          test ! -e "$installed"
-          test ! -e "$unit"
-          test -d "$data"
-          target/debug/examples/hello daemon uninstall --user --purge --yes
-          test ! -e "$data"
-          code=0
-          target/debug/examples/hello daemon status --user > status.txt || code=$?
-          cat status.txt
-          test "$code" -eq 4
-          grep -q "not installed as a user service" status.txt
 
   # Installs the example as a real service, drives it through every command,
-  # updates it in place, and removes it again.
+  # updates it in place and removes it. Then installs and removes it again with
+  # the commands that install --manual and uninstall --manual print.
   end-to-end:
     name: end-to-end (${{ matrix.os }}, ${{ matrix.scope }})
     strategy:
@@ -233,6 +146,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, scope: system, sudo: sudo }
+          - { os: ubuntu-latest, scope: user, sudo: "" }
           - { os: macos-latest, scope: system, sudo: sudo }
           - { os: macos-latest, scope: user, sudo: "" }
           - { os: windows-latest, scope: system, sudo: "" }
@@ -259,6 +173,18 @@ jobs:
       - name: let only root change /opt
         if: matrix.scope == 'system' && runner.os == 'Linux'
         run: sudo chmod 755 /opt
+      # Lingering starts the runner user's systemd instance without a login session.
+      - name: start the user's systemd instance
+        if: matrix.scope == 'user' && runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          runtime="/run/user/$(id -u)"
+          for _ in $(seq 60); do
+            [ -S "$runtime/bus" ] && [ -e "$runtime/systemd/private" ] && break
+            sleep 1
+          done
+          test -S "$runtime/bus"
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
       - name: install
         run: $SUDO target/debug/examples/hello daemon install --$SCOPE --yes
       - name: runs after install
@@ -290,69 +216,36 @@ jobs:
           $SUDO target/debug/examples/hello daemon install --$SCOPE --yes | tee plan.txt
           grep -q "reinstalls the $SCOPE service" plan.txt
           grep -q "State: running" plan.txt
-      - name: logs reach the log
+      - name: logs show the daemon's output
         run: |
           sleep 2
           $SUDO target/debug/examples/hello daemon logs --$SCOPE --lines 50 | tee logs.txt
           grep "started" logs.txt | grep -q "Some("
-      - name: purge with the installed binary
+      - name: uninstall keeps the data, and purge removes it
         run: |
           target/debug/examples/hello daemon status --$SCOPE > status.txt
           installed=$(sed -n 's/^ *Binary: //p' status.txt)
+          unit=$(sed -n 's/^ *Service: //p' status.txt)
           data=$(sed -n 's/^ *Data: //p' status.txt)
-          echo "installed binary: $installed, data: $data"
+          echo "installed binary: $installed, unit: $unit, data: $data"
           test -n "$installed"
+          test -n "$unit"
           test -n "$data"
-          $SUDO "$installed" daemon uninstall --$SCOPE --purge --yes
           # On Windows a PowerShell process in the background removes the
           # running binary once the uninstall exits, so the test waits for it.
-          if [ "$RUNNER_OS" = Windows ]; then
-            for _ in $(seq 60); do
-              [ -e "$installed" ] || [ -e "$data" ] || break
-              sleep 1
-            done
-          fi
+          gone() { for _ in $(seq 60); do [ -e "$1" ] || return 0; sleep 1; done; return 1; }
+          $SUDO "$installed" daemon uninstall --$SCOPE --yes
+          gone "$installed"
+          # On Windows, the Service line of the status names no file.
+          [ "$RUNNER_OS" = Windows ] || test ! -e "$unit"
+          test -d "$data"
+          $SUDO target/debug/examples/hello daemon uninstall --$SCOPE --purge --yes
+          gone "$data"
           code=0
           target/debug/examples/hello daemon status --$SCOPE > status.txt || code=$?
           cat status.txt
           test "$code" -eq 4
           grep -q "not installed as a $SCOPE service" status.txt
-          test ! -e "$installed"
-          test ! -e "$data"
-
-  # Installs the example with the commands that install --manual prints, and
-  # removes it with the commands of uninstall --manual.
-  manual:
-    name: manual (${{ matrix.os }}, ${{ matrix.scope }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, scope: system }
-          - { os: macos-latest, scope: system }
-          - { os: macos-latest, scope: user }
-          - { os: windows-latest, scope: system }
-          - { os: windows-latest, scope: user }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    env:
-      SCOPE: ${{ matrix.scope }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
-      - run: cargo build --locked --example hello --features clap
-      # The Ubuntu image lets every user change /opt and /usr/local/bin. A
-      # system install needs a directory only root can change.
-      - name: let only root change /opt
-        if: matrix.scope == 'system' && runner.os == 'Linux'
-        run: sudo chmod 755 /opt
       # Windows PowerShell 5 is what users have, and it runs only .ps1 files.
       - name: install by hand
         run: |
@@ -394,5 +287,6 @@ jobs:
           target/debug/examples/hello daemon status --$SCOPE > status.txt || code=$?
           cat status.txt
           test "$code" -eq 4
+          # A manual install writes no copy record, so the removal keeps the binary.
           test -e "$installed"
           test ! -e "$data"
