@@ -180,24 +180,6 @@ pub enum Error {
     /// Confirmation was needed, but standard input is not a terminal.
     #[error("cannot ask for confirmation without a terminal")]
     NoTerminal,
-    /// A write of the launchd property list failed.
-    #[cfg(target_os = "macos")]
-    #[error("cannot write the launchd property list")]
-    Plist {
-        /// The cause.
-        #[error(std_err)]
-        source: plist::Error,
-    },
-    /// A call to the Windows service control manager failed.
-    #[cfg(windows)]
-    #[error("cannot {action}")]
-    Windows {
-        /// The failed action.
-        action: &'static str,
-        /// The cause.
-        #[error(std_err)]
-        source: windows_service::Error,
-    },
     /// The service control manager connected but never ran the service.
     #[cfg(windows)]
     #[error("the service control manager did not run the service")]

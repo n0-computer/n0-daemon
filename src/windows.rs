@@ -405,8 +405,8 @@ impl ServiceManager for WindowsService {
     fn observe(&self, target: &Target<'_>) -> Observation {
         let service = match open(target, ServiceAccess::QUERY_STATUS) {
             Ok(service) => service,
-            Err(Error::Windows { source, .. })
-                if is_code(&source, ERROR_SERVICE_DOES_NOT_EXIST) =>
+            Err(Error::Os { source, .. })
+                if source.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.cast_signed()) =>
             {
                 return RunState::NotInstalled.into();
             }
@@ -451,7 +451,13 @@ fn account(daemon: &Daemon) -> String {
 
 /// Returns a function that wraps an error of the service control manager.
 fn scm_error(action: &'static str) -> impl FnOnce(ServiceError) -> Error {
-    move |source| e!(Error::Windows { action, source })
+    move |err| {
+        let source = match err {
+            ServiceError::Winapi(source) => source,
+            err => io::Error::other(err),
+        };
+        e!(Error::Os { action, source })
+    }
 }
 
 /// Returns whether `err` is the Windows error `code`.
