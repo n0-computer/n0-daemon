@@ -419,7 +419,7 @@ impl Plan {
         self.action
     }
 
-    /// Returns whether [`Daemon::manual_install_plan`] made the plan.
+    /// Returns whether the plan is for an install by hand, as `install --manual` prints it.
     #[must_use]
     pub fn is_manual_install(&self) -> bool {
         self.is_manual_install

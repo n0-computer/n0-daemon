@@ -141,8 +141,8 @@ These `Daemon` options change what the service does:
 ## Without clap
 
 `Daemon` has the same operations as functions. `Daemon::install_plan` returns a
-`Plan` to show, and `Plan::apply` runs it. `Daemon::manual_install_plan` and
-`Plan::script` return the commands for an install by hand.
+`Plan` to show, and `Plan::apply` runs it. `Plan::script` returns the plan's
+commands, for the user to run by hand.
 
 ## Where files go
 

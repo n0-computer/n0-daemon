@@ -365,12 +365,8 @@ impl Daemon {
     /// Returns the plan to install the service in `scope` by hand, with [`Plan::script`].
     ///
     /// This needs neither rights nor a running service manager.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::InsecureDirectory`] if a system service would run a
-    /// binary a user other than root can replace.
-    pub fn manual_install_plan(&self, scope: Scope) -> Result<Plan, Error> {
+    #[cfg(feature = "clap")]
+    pub(crate) fn manual_install_plan(&self, scope: Scope) -> Result<Plan, Error> {
         Plan::install(self.target(scope)?, true)
     }
 
