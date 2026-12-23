@@ -206,6 +206,165 @@ packages them later. n0-daemon keeps the two apart:
   package's unit. The `uninstall` plan prints the command to start the package's
   unit again.
 
+### Packages and installers
+
+`packaging/build.py` builds an app's packages, installers and archives, one
+system at a time. It gets the units from `definition --binary /usr/bin/<name>`,
+and the names from the hidden `package-info` command, of a binary the machine
+runs. The scripts come from the templates in `packaging/templates`, and run the
+binary's own commands, so the service is the one `install` sets up:
+
+- Linux: the maintainer scripts. A fresh Debian install enables and starts the
+  system service. An rpm install follows the distribution's presets, and an
+  Arch install enables nothing. An upgrade restarts a running service, a
+  removal stops it, and a Debian purge also removes its data.
+- macOS: scripts that run `install --user --in-place` and the app's `hooks`,
+  and the Start, Stop and Uninstall commands.
+- Windows: `n0-daemon.iss`. It stops an older version before an upgrade,
+  installs the service after the files, and removes it before an uninstall.
+  To stop an older helper first, `#define N0DaemonBeforeStop` in the `extra`
+  file, and write `N0DaemonBeforeStop(): String`. It returns an empty string
+  to go on, or the reason to stop Setup.
+
+`stop --if-installed` and `uninstall --if-installed` let installers run them
+without a check first. The scripts use the binary's commands, so the build
+refuses a binary of another n0-daemon release: another minor release in 0.x,
+and from 1.0 on another major release or an older one.
+
+Run it from the app's repository on the system the files are for, after
+`cargo build --release --target <target>`:
+
+```sh
+python3 path/to/n0-daemon/packaging/build.py --config packaging/package.toml --binaries target --out dist
+```
+
+It needs Python 3.11 or newer, and for each format:
+
+| System | Formats | Tools |
+| --- | --- | --- |
+| Linux | `tar.gz`, `deb`, `rpm`, `archlinux` | nfpm for deb, rpm and archlinux |
+| macOS | `pkg`, `tar.gz` | pkgbuild, productbuild and codesign, from the Xcode command line tools |
+| Windows | `setup`, `zip` | Inno Setup 6 or 7 for setup |
+
+`--smoke` installs, upgrades and removes each package on the machine, so
+only CI runs it. `packaging/release.py` writes the release notes and publishes
+a GitHub release with `gh`.
+
+### Packages in CI
+
+The composite action `.github/actions/package` installs the tools and runs
+`build.py` for the runner's system, with built binaries, one directory per
+Rust target. With `smoke: true`, it then installs, upgrades and removes each
+package, and checks each archive. The `packages` job of this repository's CI
+runs it on the `hello` example:
+
+```yaml
+- uses: n0-computer/n0-daemon/.github/actions/package@<ref>
+  with:
+    config: packaging/package.toml
+    binaries: binaries
+    out: dist
+    smoke: true
+    macos-certificate: ${{ secrets.MACOS_CERTIFICATE }}
+```
+
+- `binaries` holds one directory of binaries per Rust target. It can also be
+  cargo's `target` directory after `cargo build --release --target <target>`.
+- `version` defaults to the version in `Cargo.toml`. On a tag build, the tag
+  must end in it, such as `v1.2.0`.
+- `targets` limits the build to the targets that start with one of its
+  words, such as `aarch64`.
+- The action writes every file into `out`, with no directories, and uploads
+  them as an artifact for the release action, unless `upload` is `false`.
+- A binary the runner can run gives the units and names for every target.
+  The Linux and Windows archives need no such binary, so a runner can pack the
+  archives of a target it cross-compiles. The smoke test skips the packages of
+  other architectures.
+- The smoke test also checks n0-daemon's own parts: the owner of the macOS
+  app, the Stop and Start commands, and the Windows startup entry. After each
+  uninstall and Stop, it waits until `status` reports the service as not
+  installed, so the service no longer runs. An app's `[smoke] check` tests
+  only the app.
+- The archive check unpacks the archive and looks for its files. The binaries
+  of a musl target must be static. On Linux in CI, the check also installs,
+  upgrades and uninstalls the service from the archive, and runs the
+  `[smoke] check` after each step. It does so in each scope where
+  `definition` works, as an app can refuse the system scope.
+- When the smoke test fails, it prints the end of the service's log.
+
+A release job publishes the files of every job with the composite action
+`.github/actions/release`, which runs `release.py`. It needs the `contents: write` permission, and no
+other step:
+
+```yaml
+- uses: n0-computer/n0-daemon/.github/actions/release@<ref>
+  with:
+    config: packaging/package.toml
+```
+
+- It checks out the directory of `config`, and downloads the artifacts that
+  `artifacts` names, `n0-packages-*` by default. A job of the app's own, such
+  as one that builds a Synology package, can upload its files as one more
+  such artifact.
+- It writes a `SHA256SUMS` file for the files, unless `checksums` is `false`.
+- The notes start with a download section, with one line for each kind of
+  file. The `[release] notes` file follows. A new release then also gets
+  GitHub's generated notes. They start at the last release with the same tag
+  prefix, such as `cli-v` in `cli-v1.2.0`.
+- On a release that exists, it uploads the files again.
+- With `publish: false`, it only writes the notes, to the file of its `notes`
+  output.
+
+pinact's `--verify-min-age` refuses pins to commits younger than a minimum
+age. A new n0-daemon commit is too young for it. To allow the pin, ignore
+n0-computer's own actions in `.github/pinact.yaml`, as this repository does:
+
+```yaml
+rules:
+  - ignore: true
+    conditions:
+      - expr: |
+          ActionRepoOwner == "n0-computer"
+```
+
+`package.toml` holds what the binary does not know. Its paths are relative to
+`package.toml`. The build reads `Cargo.toml` in the working directory for the
+defaults that the table names.
+
+| Key | What it is |
+| --- | --- |
+| `name`, `command` | The file name of the binary, and the arguments before n0-daemon's commands, such as `["daemon"]`. |
+| `maintainer`, `homepage`, `license`, `description` | The package's metadata. The homepage defaults to the homepage or repository in `Cargo.toml`, and the license to its license. The description defaults to the daemon's, and the units link to the homepage. |
+| `license-files` | The license texts, such as `["LICENSE-MIT", "LICENSE-APACHE"]`. They default to the `LICENSE` files next to `Cargo.toml`. Every package and archive ships them. The deb gets a Debian copyright file with each text. The name of a file names its license, such as `LICENSE-MIT` for MIT. |
+| `docs` | Documents that every package and archive ships, such as `["README.md"]`: in `/usr/share/doc/<name>` on Linux, in the app's `Contents/Resources` on macOS, and in the install directory on Windows. |
+| `note` | A line of the app's own for the installers and the release notes, such as what the app needs next. It follows n0-daemon's text: the install is for the user's account, needs no administrator rights, and starts the app at login. That text also says where the app and its commands are, and that Uninstall keeps the data. It names the system settings for the start at login. |
+| `executable` | A desktop program of the app, such as `"iroh-share-gui"`. On macOS, the app opens it and shows in the Dock. Without it, the app stays out of the Dock. On Windows, it gets a Start menu entry, and Setup offers to open it after the install. |
+| `after-install` | Commands of the binary to run after each install, such as `[["control", "pair-gui"]]`. |
+| `[linux]` `formats`, `section`, `contents` | The Linux files, the Debian section, and more files for the packages to ship. `formats` defaults to `["tar.gz"]`, and can add `deb`, `rpm` and `archlinux`. |
+| `[macos]` `formats` | The macOS files: `pkg` and `tar.gz` by default. Both hold the app bundle. |
+| `[macos]` `resources`, `icon`, `info`, `minimum` | The app bundle, with every binary in `Contents/MacOS`. `resources` go into `Contents/Resources`. The build sets `NSHighResolutionCapable` in `Info.plist`, and `info` adds more keys. The `icon` defaults to `macos/AppIcon.icns`, if that file is there. The bundle identifier is the daemon's, so the app sets `Daemon::bundle_identifier`. |
+| `[macos]` `start-stop`, `welcome`, `conclusion`, `hooks` | Start and Stop commands, installer pages, and `preinstall` and `postinstall` scripts of the app. `start-stop = false` leaves out Start and Stop. Without `conclusion`, the last page has n0-daemon's text and the `note`. Stop removes the service, so it stays off at the next login. On Windows, the service starts again at the next login. |
+| `[windows]` `formats` | The Windows files: `setup` and `zip` by default. |
+| `[windows]` `app-id`, `publisher`, `icon`, `files`, `info-before`, `extra` | The setup program. Setup finds the installed version by `app-id`, so it must never change. Without `app-id`, the build makes one from the bundle identifier, and it changes if the bundle identifier changes. An app that may rename its bundle identifier sets `app-id`. Without `info-before`, the first page has n0-daemon's text and the `note`. The `icon` defaults to `windows/<name>.ico`, if that file is there. It also goes into the install directory for the shortcuts and the uninstall entry. `extra` is Inno Setup code to include. |
+| `[windows]` `start-stop`, `start-name`, `stop-name` | Start menu entries that start and stop the service, and their names. `start-stop = false` leaves them out. |
+| `[windows]` `shortcuts` | More Start menu entries, each with a `name` and a `file` in the install directory or a URL. With `icon = true`, an entry has the app's icon. Without it, an entry for another .exe keeps that program's icon. |
+| `[windows]` `run` | Entries that Setup offers to open after the install, each with a `file` and a `description`. With `unchecked = true`, the box of an entry starts unticked. With `shortcut = "<name>"`, the entry is also a Start menu entry of that name. |
+| `[archive]` `files` | More files for the archives. An archive holds the binaries, the docs and the license files, and on macOS the app bundle. The same files give the same archive. The build sorts its entries and makes root their owner. They have the time of `SOURCE_DATE_EPOCH`, or of the last commit. |
+| `[release]` `notes` | A Markdown file for the release notes, after the download section. It defaults to `release-notes.md` next to `package.toml`, if that file is there. |
+| `[release]` `file-name`, `arches` | A name for every file. In a table, each kind of file gets its own name, with a `default` for the rest. The kinds are the formats: deb, rpm, archlinux, pkg, setup, tar.gz and zip. `arches` maps the architectures of Rust targets. The defaults name a file `{name}-{version}-{system}-{arch}.{ext}`, and a setup `{name}-{version}-{system}-{arch}-setup.{ext}`, with `x64` for x86_64 and `arm64` for aarch64. |
+| `[smoke]` `check` | A command to run after the install, the upgrade and the uninstall, and on macOS after Stop, as the phase `stop`. It defaults to `python smoke.py` if `smoke.py` is next to `package.toml`. It runs with `N0_PACKAGE_PHASE`, `N0_PACKAGE_BINARY`, `N0_PACKAGE_KIND` and `N0_PACKAGE_SCOPE` set. The kind is `package`, or `archive` for an install from the Linux archive. The scope of a package is `system` on Linux and `user` elsewhere. |
+
+Signing runs only if the caller passes these inputs:
+
+- `macos-certificate` and `macos-certificate-password`: a .p12 with the
+  Developer ID Application and Installer identities.
+- `apple-api-key`, `apple-api-key-id` and `apple-api-issuer`: an App Store
+  Connect API key, to notarize the pkg.
+- `windows-certificate` and `windows-certificate-password`: a .pfx to sign
+  the binaries and the installer.
+
+Without them, the build signs the macOS app ad hoc, and signs nothing else.
+
 ## Notes
 
 ### Rights and security
