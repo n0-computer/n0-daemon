@@ -634,6 +634,10 @@ impl Daemon {
 
     /// Returns the target of a plan, if its service manager can install the service.
     fn installable_target(&self, scope: Scope) -> Result<Target<'_>, Error> {
+        // Root cannot plan a user service, and the service manager's error would not say why.
+        if scope == Scope::User {
+            privilege::check(scope)?;
+        }
         let target = self.target(scope)?;
         target.manager.check_installable(&target)?;
         Ok(target)
