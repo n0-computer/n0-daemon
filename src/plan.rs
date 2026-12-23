@@ -445,11 +445,11 @@ impl Plan {
         let shell = Shell::new(self.scope);
         let target = self.target();
         let mut lines = vec![
-            shell.comment(&format!("This script {}.", self.summary())),
-            shell.comment("Nothing has run yet. Read the commands, then run them yourself."),
+            Shell::comment(&format!("This script {}.", self.summary())),
+            Shell::comment("Nothing has run yet. Read the commands, then run them yourself."),
         ];
         if let Some(text) = shell.where_to_run(self.scope) {
-            lines.push(shell.comment(text));
+            lines.push(Shell::comment(text));
         }
         // A saved PowerShell script then stops at the first error.
         if shell == Shell::PowerShell {
@@ -465,12 +465,12 @@ impl Plan {
         for (number, (step, commands)) in steps.enumerate() {
             lines.push(String::new());
             let text = step_text(step, &target);
-            lines.push(shell.comment(&format!("{}. {text}", number + 1)));
+            lines.push(Shell::comment(&format!("{}. {text}", number + 1)));
             lines.extend(commands);
         }
         for note in &self.notes {
             lines.push(String::new());
-            lines.push(shell.comment(&format!("Note: {note}")));
+            lines.push(Shell::comment(&format!("Note: {note}")));
         }
         lines.push(String::new());
         lines.join("\n")

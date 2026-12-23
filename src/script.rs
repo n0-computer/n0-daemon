@@ -42,13 +42,11 @@ impl Shell {
         }
     }
 
-    /// Returns `text` as a comment.
-    #[allow(
-        clippy::unused_self,
-        reason = "sh and PowerShell share the comment syntax"
-    )]
-    pub(crate) fn comment(self, text: &str) -> String {
-        format!("# {text}")
+    /// Returns `text` as a comment of sh and PowerShell, with each of its lines commented.
+    pub(crate) fn comment(text: &str) -> String {
+        // PowerShell also ends a line at a carriage return.
+        let lines = text.split(['\n', '\r']).map(|line| format!("# {line}"));
+        lines.collect::<Vec<_>>().join("\n")
     }
 
     /// Returns `word` quoted where it needs quotes.
@@ -83,6 +81,10 @@ impl Shell {
             line.push(' ');
             line.push_str(&self.quote(arg));
         }
+        // PowerShell 5 goes on after a program fails, whatever $ErrorActionPreference says.
+        if self == Shell::PowerShell {
+            line.push_str("; if ($LASTEXITCODE) { throw \"exit code $LASTEXITCODE\" }");
+        }
         line
     }
 
@@ -107,9 +109,6 @@ impl Shell {
                 self.command("chown", ["root", &path]),
                 self.command("chmod", ["0755", &path]),
             ];
-        }
-        if let Some(install) = self.install_with_dirs(&from.to_string_lossy(), to) {
-            return vec![install];
         }
         let mut commands = self.parent_dir(to);
         let old = binary::old_path(to);
@@ -152,15 +151,6 @@ impl Shell {
             format!("try {{ [System.IO.Directory]::Delete({dir}) }} catch {{}}")
         }));
         commands
-    }
-
-    /// Returns the `install` command to copy `from` to `to` and make its directories, if it can.
-    fn install_with_dirs(self, from: &str, to: &Path) -> Option<String> {
-        // GNU and busybox `install` make the directories with `-D`. The BSD one on macOS
-        // has no `-D`.
-        let to = to.to_string_lossy();
-        (cfg!(target_os = "linux") && self != Shell::PowerShell)
-            .then(|| self.command("install", ["-D", "-m", "0755", from, &to]))
     }
 
     /// Returns the commands to write `contents` to the file `path`.
@@ -266,6 +256,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn comment_comments_every_line() {
+        assert_eq!(Shell::comment("a\nb\rc"), "# a\n# b\n# c");
+    }
+
+    #[test]
     fn sh_commands_quote_words_and_add_sudo() {
         let user = Shell::Sh { is_sudo: false };
         let system = Shell::Sh { is_sudo: true };
@@ -316,14 +311,13 @@ mod tests {
 
         let copy = Shell::Sh { is_sudo: true }.copy_binary(Path::new("/tmp/x"), path);
 
-        if cfg!(target_os = "linux") {
-            assert_eq!(
-                copy,
-                ["sudo install -D -m 0755 /tmp/x /nonexistent-n0-daemon-test/x"]
-            );
-        } else {
-            assert_eq!(copy[0], "sudo mkdir -p /nonexistent-n0-daemon-test");
-        }
+        assert_eq!(
+            copy,
+            [
+                "sudo mkdir -p /nonexistent-n0-daemon-test",
+                "sudo install -m 0755 /tmp/x /nonexistent-n0-daemon-test/x"
+            ]
+        );
     }
 
     #[test]
@@ -350,7 +344,7 @@ mod tests {
                 "sc.exe",
                 ["config", "pigeons", "obj=", r"NT SERVICE\pigeons"]
             ),
-            r"sc.exe config pigeons obj= 'NT SERVICE\pigeons'"
+            r#"sc.exe config pigeons obj= 'NT SERVICE\pigeons'; if ($LASTEXITCODE) { throw "exit code $LASTEXITCODE" }"#
         );
         assert_eq!(
             shell.quote(r"C:\ProgramData\pigeons"),
