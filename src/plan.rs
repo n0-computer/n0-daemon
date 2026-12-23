@@ -48,6 +48,7 @@ pub enum Step {
     /// Stops the running service.
     Stop,
     /// Copies the binary into place, or with the same `from` and `to` gives it to root.
+    #[non_exhaustive]
     CopyBinary {
         /// The binary that runs now.
         from: PathBuf,
@@ -55,11 +56,13 @@ pub enum Step {
         to: PathBuf,
     },
     /// Creates the data directory.
+    #[non_exhaustive]
     CreateDataDir {
         /// The directory.
         path: PathBuf,
     },
     /// Writes the service definition, such as a systemd unit.
+    #[non_exhaustive]
     WriteDefinition {
         /// The definition file.
         path: PathBuf,
@@ -77,36 +80,43 @@ pub enum Step {
     /// Removes the Windows Firewall rules for the binary.
     RemoveFirewallRules,
     /// Removes the service definition.
+    #[non_exhaustive]
     RemoveDefinition {
         /// The definition file.
         path: PathBuf,
     },
     /// Removes the installed binary.
+    #[non_exhaustive]
     RemoveBinary {
         /// The binary.
         path: PathBuf,
     },
     /// Removes a record n0-daemon keeps in the data directory, such as the start record.
+    #[non_exhaustive]
     RemoveRecord {
         /// The file holding the record.
         path: PathBuf,
     },
     /// Removes a log file outside the data directory, and its rotated part.
+    #[non_exhaustive]
     RemoveLog {
         /// The log file.
         path: PathBuf,
     },
     /// Removes the data directory and everything in it.
+    #[non_exhaustive]
     RemoveDataDir {
         /// The directory.
         path: PathBuf,
     },
     /// Removes the config directory and everything in it.
+    #[non_exhaustive]
     RemoveConfigDir {
         /// The directory.
         path: PathBuf,
     },
     /// Removes the cache directory and everything in it.
+    #[non_exhaustive]
     RemoveCacheDir {
         /// The directory.
         path: PathBuf,
