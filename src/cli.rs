@@ -366,6 +366,7 @@ impl Hooks for () {}
 
 /// The result of a finished command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "the process should exit with the outcome's code"]
 pub struct Outcome {
     exit_code: i32,
 }
