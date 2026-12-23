@@ -144,7 +144,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         #[arg(short, long, value_name = "PATH")]
         output: Option<PathBuf>,
     },
-    /// Print the names a package's build needs, one `key=value` line each.
+    /// Print what a package's build needs to know, one `key=value` line each.
     #[command(hide = true)]
     #[non_exhaustive]
     PackageInfo {},
@@ -587,7 +587,7 @@ fn print_manual_install(
     Ok(Outcome::SUCCESS)
 }
 
-/// Prints the names of `daemon` and n0-daemon's version, one `key=value` line each.
+/// Prints the names and description of `daemon` and n0-daemon's version, one `key=value` line each.
 ///
 /// The bundle identifier has a line only if the daemon sets one.
 fn print_package_info(daemon: &Daemon) -> Result<Outcome, Error> {
