@@ -11,7 +11,7 @@ use n0_error::e;
 use tracing::debug;
 
 use crate::{
-    Dirs, Error, Paths, Plan, RunState, Status, files,
+    Dirs, Error, Paths, Plan, RunState, Status,
     manager::{self, ServiceManager},
     privilege,
     record::Record,
@@ -30,7 +30,7 @@ const START_CHECK_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Whether a distribution package built this binary, as `N0_DAEMON_PACKAGED` says.
 pub(crate) const IS_PACKAGED: bool =
-    matches!(option_env!("N0_DAEMON_PACKAGED"), Some(value) if !value.is_empty());
+    matches!(option_env!("N0_DAEMON_PACKAGED"), Some(value) if matches!(value.as_bytes(), b"1"));
 
 /// The users a daemon is installed for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, derive_more::Display)]
@@ -210,10 +210,11 @@ impl Daemon {
 
     /// Runs the Linux system service in a systemd sandbox.
     ///
-    /// The service can then write only its data and cache directories, and sees
-    /// no home directories. A daemon reading files such as SSH keys must not
-    /// use it. The service still runs as root unless [`Daemon::dynamic_user`]
-    /// is set. Its only capability is to bind ports below 1024.
+    /// The file system is then read-only for it, except its data and cache
+    /// directories and a private `/tmp`. It sees no home directories. A daemon
+    /// reading files such as SSH keys must not use it. As root, unless
+    /// [`Daemon::dynamic_user`] is set, it can still change the system through
+    /// other services' sockets. Its only capability is to bind ports below 1024.
     #[must_use]
     pub fn sandbox(mut self, enabled: bool) -> Self {
         self.sandbox = enabled;
@@ -331,14 +332,7 @@ impl Daemon {
     pub fn paths(&self, scope: Scope) -> Result<Paths, Error> {
         self.validate()?;
         let paths = Paths::new(self, scope)?;
-        for path in [paths.definition.as_ref(), paths.log_file.as_ref()]
-            .into_iter()
-            .flatten()
-            .chain(paths.dirs.cache.as_ref())
-            .chain([&paths.binary, &paths.dirs.data, &paths.dirs.config])
-        {
-            files::check_path(path)?;
-        }
+        paths.check()?;
         Ok(paths)
     }
 
@@ -378,7 +372,6 @@ impl Daemon {
     /// If the daemon fails [`Daemon::validate`], or `binary` is not an absolute
     /// path or holds a control character.
     pub fn definition(&self, scope: Scope, binary: &Path) -> Result<Option<String>, Error> {
-        files::check_path(binary)?;
         if !binary.is_absolute() {
             return Err(e!(Error::RelativePath {
                 path: binary.to_path_buf()
@@ -386,6 +379,7 @@ impl Daemon {
         }
         let mut target = self.target(scope)?;
         target.paths.binary = binary.to_path_buf();
+        target.paths.check()?;
         target.manager.definition(&target)
     }
 
@@ -687,12 +681,15 @@ impl Target<'_> {
         script::command_line(std::iter::once(binary.as_ref()).chain(args))
     }
 
-    /// Returns the copy of the binary an install made, as its copy record names it.
-    pub(crate) fn binary_copy(&self) -> Option<PathBuf> {
+    /// Returns where an install copied the binary, from its copy record.
+    pub(crate) fn binary_copy(&self) -> Option<&Path> {
         let text = std::fs::read_to_string(self.copy_record_file()).ok()?;
-        let path = PathBuf::from(text.strip_suffix('\n').unwrap_or(&text));
-        // A damaged record must not name another program to remove.
-        (path.file_name() == self.paths.binary.file_name()).then_some(path)
+        let recorded = Path::new(text.trim_end());
+        // The service can write the record, so it only picks a place an install copies to.
+        let places = std::iter::once(&self.paths.binary).chain(&self.paths.fallback_binary);
+        places
+            .map(PathBuf::as_path)
+            .find(|place| *place == recorded)
     }
 
     /// Returns the start record, if the daemon keeps one.

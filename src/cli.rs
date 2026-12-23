@@ -46,9 +46,6 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Replace a service of the same name from elsewhere, such as a package.
         #[arg(long = "override")]
         override_foreign: bool,
-        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
-        #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
-        elevated: Option<OsString>,
     },
     /// Stop and remove the service, and the binary an install copied. Data and config stay.
     #[non_exhaustive]
@@ -68,9 +65,6 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Do nothing and exit with 0 if the service is not installed.
         #[arg(long)]
         if_installed: bool,
-        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
-        #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
-        elevated: Option<OsString>,
     },
     /// Start the service.
     #[non_exhaustive]
@@ -78,9 +72,6 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
-        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
-        #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
-        elevated: Option<OsString>,
     },
     /// Stop the service until you start it again, or until the machine restarts.
     #[non_exhaustive]
@@ -91,9 +82,6 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// Do nothing and exit with 0 if the service is not installed.
         #[arg(long)]
         if_installed: bool,
-        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
-        #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
-        elevated: Option<OsString>,
     },
     /// Restart the service.
     #[non_exhaustive]
@@ -101,9 +89,6 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         /// The scope the command acts on.
         #[command(flatten)]
         scope: ScopeArgs,
-        /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
-        #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
-        elevated: Option<OsString>,
     },
     /// Show whether the service is installed and running.
     ///
@@ -146,7 +131,7 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         #[arg(
             long,
             value_name = "PATH",
-            requires = "ScopeArgs",
+            requires = "n0_daemon_scope",
             conflicts_with_all = ["inplace", "override_foreign"]
         )]
         binary: Option<PathBuf>,
@@ -195,16 +180,16 @@ impl<A: clap::Args> DaemonCommand<A> {
     }
 
     /// Returns the command's `--system` and `--user` flags.
-    fn scope_args(&self) -> ScopeArgs {
+    fn scope_args(&self) -> &ScopeArgs {
         match self {
             DaemonCommand::Install { scope, .. }
             | DaemonCommand::Uninstall { scope, .. }
-            | DaemonCommand::Start { scope, .. }
+            | DaemonCommand::Start { scope }
             | DaemonCommand::Stop { scope, .. }
-            | DaemonCommand::Restart { scope, .. }
+            | DaemonCommand::Restart { scope }
             | DaemonCommand::Status { scope }
             | DaemonCommand::Logs { scope, .. }
-            | DaemonCommand::Definition { scope, .. } => *scope,
+            | DaemonCommand::Definition { scope, .. } => scope,
         }
     }
 
@@ -229,6 +214,7 @@ impl<A: clap::Args> DaemonCommand<A> {
     /// process cannot get the rights, and [`Error::Cancelled`] if the user
     /// declines the plan.
     pub fn run_with(self, daemon: &Daemon, hooks: &impl Hooks) -> Result<Outcome, Error> {
+        send_output_to_first_run(self.scope_args())?;
         match self {
             DaemonCommand::Install {
                 scope: flags,
@@ -245,13 +231,12 @@ impl<A: clap::Args> DaemonCommand<A> {
                 yes,
                 inplace,
                 override_foreign,
-                elevated,
                 ..
             } => {
                 let daemon = &apply_install_flags(daemon, inplace, override_foreign);
                 let mut plan = daemon.install_plan(flags.resolve(daemon)?)?;
                 plan.add_notes(hooks.plan_notes(&plan));
-                run_plan(daemon, &plan, flags, yes, elevated.as_ref(), hooks)
+                run_plan(daemon, &plan, &flags, yes, hooks)
             }
             DaemonCommand::Uninstall {
                 scope: flags,
@@ -259,7 +244,6 @@ impl<A: clap::Args> DaemonCommand<A> {
                 purge,
                 manual,
                 if_installed,
-                elevated,
             } => {
                 let scope = flags.resolve(daemon)?;
                 let Some(mut plan) = uninstall_plan(daemon, scope, purge, if_installed)? else {
@@ -270,7 +254,7 @@ impl<A: clap::Args> DaemonCommand<A> {
                     print!("{}", plan.script());
                     return Ok(Outcome::SUCCESS);
                 }
-                run_plan(daemon, &plan, flags, yes, elevated.as_ref(), hooks)
+                run_plan(daemon, &plan, &flags, yes, hooks)
             }
             DaemonCommand::Definition {
                 scope,
@@ -284,41 +268,15 @@ impl<A: clap::Args> DaemonCommand<A> {
                 let scope = scope.resolve(daemon)?;
                 write_definition(daemon, scope, binary.as_deref(), output.as_deref())
             }
-            DaemonCommand::Start {
-                scope: flags,
-                elevated,
-            } => control(
-                daemon,
-                flags,
-                false,
-                elevated.as_ref(),
-                hooks,
-                Daemon::start,
-            ),
+            DaemonCommand::Start { scope } => control(daemon, &scope, false, hooks, Daemon::start),
             DaemonCommand::Stop {
-                scope: flags,
+                scope,
                 if_installed,
-                elevated,
-            } => control(
-                daemon,
-                flags,
-                if_installed,
-                elevated.as_ref(),
-                hooks,
-                Daemon::stop,
-            ),
-            DaemonCommand::Restart {
-                scope: flags,
-                elevated,
-            } => control(
-                daemon,
-                flags,
-                false,
-                elevated.as_ref(),
-                hooks,
-                Daemon::restart,
-            ),
-            DaemonCommand::Status { scope } => Ok(print_statuses(daemon, scope, hooks)),
+            } => control(daemon, &scope, if_installed, hooks, Daemon::stop),
+            DaemonCommand::Restart { scope } => {
+                control(daemon, &scope, false, hooks, Daemon::restart)
+            }
+            DaemonCommand::Status { scope } => Ok(print_statuses(daemon, &scope, hooks)),
             DaemonCommand::Logs {
                 scope,
                 lines,
@@ -335,21 +293,25 @@ impl<A: clap::Args> DaemonCommand<A> {
 #[derive(Debug, Clone, Copy, Default, clap::Args)]
 pub struct NoArgs {}
 
-/// The `--system` and `--user` flags.
-#[derive(Debug, Clone, Copy, Default, clap::Args)]
+/// The `--system` and `--user` flags, and the hidden flag of the second run with sudo or UAC.
+#[derive(Debug, Clone, Default, clap::Args)]
+#[group(skip)]
 pub struct ScopeArgs {
     /// Use the system-wide service. It runs as root, or as a Windows service account.
-    #[arg(long, conflicts_with = "user")]
+    #[arg(long, group = "n0_daemon_scope")]
     system: bool,
     /// Use the service of the current user.
-    #[arg(long)]
+    #[arg(long, group = "n0_daemon_scope")]
     user: bool,
+    /// The command adds this flag when it runs itself again with sudo or a UAC prompt.
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    elevated: Option<OsString>,
 }
 
 impl ScopeArgs {
     /// Returns the scope the flags ask for, if any.
     #[must_use]
-    pub fn scope(self) -> Option<Scope> {
+    pub fn scope(&self) -> Option<Scope> {
         match (self.system, self.user) {
             (true, _) => Some(Scope::System),
             (_, true) => Some(Scope::User),
@@ -363,7 +325,7 @@ impl ScopeArgs {
     ///
     /// Returns [`Error::AmbiguousScope`] if no flag is set and the daemon is
     /// installed in both scopes.
-    pub fn resolve(self, daemon: &Daemon) -> Result<Scope, Error> {
+    pub fn resolve(&self, daemon: &Daemon) -> Result<Scope, Error> {
         if let Some(scope) = self.scope() {
             return Ok(scope);
         }
@@ -427,13 +389,11 @@ impl Outcome {
 fn run_plan(
     daemon: &Daemon,
     plan: &Plan,
-    flags: ScopeArgs,
+    flags: &ScopeArgs,
     yes: bool,
-    elevated: Option<&OsString>,
     hooks: &impl Hooks,
 ) -> Result<Outcome, Error> {
-    let is_second_run = elevated.is_some();
-    send_output_to_first_run(elevated)?;
+    let is_second_run = flags.elevated.is_some();
     if !is_second_run {
         println!("{plan}");
         if !yes {
@@ -517,14 +477,12 @@ fn say(text: fmt::Arguments<'_>) {
 /// service.
 fn control(
     daemon: &Daemon,
-    flags: ScopeArgs,
+    flags: &ScopeArgs,
     if_installed: bool,
-    elevated: Option<&OsString>,
     hooks: &impl Hooks,
     change: fn(&Daemon, Scope) -> Result<(), Error>,
 ) -> Result<Outcome, Error> {
-    let is_second_run = elevated.is_some();
-    send_output_to_first_run(elevated)?;
+    let is_second_run = flags.elevated.is_some();
     let scope = flags.resolve(daemon)?;
     if if_installed
         && has_nothing_to_control(manager::is_present(scope), || daemon.status(scope).state)
@@ -548,18 +506,18 @@ fn control(
         reason = "only Windows sends the output to the first run"
     )
 )]
-fn send_output_to_first_run(elevated: Option<&OsString>) -> Result<(), Error> {
+fn send_output_to_first_run(flags: &ScopeArgs) -> Result<(), Error> {
     #[cfg(windows)]
-    if let Some(output) = elevated.filter(|output| !output.is_empty()) {
+    if let Some(output) = flags.elevated.as_ref().filter(|output| !output.is_empty()) {
         elevate::send_output_to(Path::new(output))?;
     }
     #[cfg(not(windows))]
-    let _ = elevated;
+    let _ = flags;
     Ok(())
 }
 
 /// Runs this command again with the rights of the system scope, and returns its outcome.
-fn rerun_elevated(daemon: &Daemon, flags: ScopeArgs) -> Result<Outcome, Error> {
+fn rerun_elevated(daemon: &Daemon, flags: &ScopeArgs) -> Result<Outcome, Error> {
     let mut extra: Vec<OsString> = Vec::new();
     if flags.scope().is_none() {
         extra.push("--system".into());
@@ -729,7 +687,7 @@ fn write_text(text: &str, output: Option<&Path>) -> Result<Outcome, Error> {
 }
 
 /// Prints the state of the daemon in the scope of `flags`, or in every scope it is installed in.
-fn print_statuses(daemon: &Daemon, flags: ScopeArgs, hooks: &impl Hooks) -> Outcome {
+fn print_statuses(daemon: &Daemon, flags: &ScopeArgs, hooks: &impl Hooks) -> Outcome {
     let name = daemon.name();
     let statuses: Vec<_> = match flags.scope() {
         Some(scope) => vec![daemon.status(scope)],
@@ -920,11 +878,15 @@ mod tests {
     }
 
     #[test]
-    fn definition_with_a_binary_needs_a_scope() {
+    fn definition_with_a_binary_needs_exactly_one_scope() {
         let without = parse(&["x", "definition", "--binary", "/usr/bin/x"]);
+        let elevated = parse(&["x", "definition", "--elevated", "--binary", "/usr/bin/x"]);
+        let both = parse(&["x", "definition", "--system", "--user", "--binary", "/x"]);
         let with = parse(&["x", "definition", "--system", "--binary", "/usr/bin/x"]);
 
         assert!(without.is_err());
+        assert!(elevated.is_err());
+        assert!(both.is_err());
         assert!(with.is_ok(), "{with:?}");
     }
 
@@ -934,7 +896,7 @@ mod tests {
 
         assert!(matches!(
             cli.command,
-            DaemonCommand::Restart { elevated: Some(output), .. } if output.is_empty()
+            DaemonCommand::Restart { scope: ScopeArgs { elevated: Some(output), .. } } if output.is_empty()
         ));
     }
 
@@ -966,6 +928,7 @@ mod tests {
         let path = |name: &str| dir.path().join(name);
         let paths = |name: &str| Paths {
             binary: path(name),
+            fallback_binary: None,
             definition: Some(path(&format!("{name}.service"))),
             dirs: Dirs {
                 data: path(&format!("{name}-data")),

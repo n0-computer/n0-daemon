@@ -496,6 +496,7 @@ mod tests {
             scope: Scope::User,
             paths: Paths {
                 binary: PathBuf::from(r"C:\Users\a\AppData\Local\Programs\x\iroh-share.exe"),
+                fallback_binary: None,
                 definition: None,
                 dirs: crate::Dirs {
                     data: PathBuf::from(r"C:\Users\a\AppData\Local\iroh-share"),

@@ -30,7 +30,7 @@ $ ~/Downloads/hello daemon install --manual --user
 # Nothing has run yet. Read the commands, then run them yourself.
 
 # 1. Copy /home/me/Downloads/hello to /home/me/.local/bin/hello
-install -D -m 0755 /home/me/Downloads/hello /home/me/.local/bin/hello
+install -m 0755 /home/me/Downloads/hello /home/me/.local/bin/hello
 
 # 2. Write /home/me/.config/systemd/user/hello.service to run `/home/me/.local/bin/hello run`
 /home/me/.local/bin/hello daemon definition --user -o /home/me/.config/systemd/user/hello.service
@@ -101,7 +101,7 @@ See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 | Command | What it does |
 | --- | --- |
 | `install` | Copies the binary into place, then installs and starts the service. From a newer binary, it updates the service. |
-| `uninstall` | Removes the service, its cache, and the binary if an install copied it. `--purge` also removes its data, config and log. |
+| `uninstall` | Removes the service, its cache, and the binary `install` copied, but not a binary copied by hand. `--purge` also removes its data, config and log. |
 | `start`, `stop`, `restart` | Controls the installed service. `stop --if-installed` succeeds if there is nothing to stop, as `uninstall --if-installed` does. |
 | `status` | Shows each installed scope like `systemctl status`. Exits with 3 when the service does not run, and 4 when it is not installed. |
 | `logs` | Prints the service's log. `-n N` prints the last lines, and `-f` keeps printing new ones. |
@@ -126,9 +126,9 @@ These `Daemon` options change what the service does:
 
 | Option | Effect |
 | --- | --- |
-| `start_record(true)` | The service records its version and arguments when it starts. `status` shows them, and an update plan names what it changes. |
+| `start_record(true)` | The service records its version and arguments when it starts. `status` shows the version, and an update plan names the arguments it changes. |
 | `after("sshd")` | The Linux system service starts after sshd. Other platforms and user services ignore it. |
-| `sandbox(true)` | The Linux system service runs in a systemd sandbox. It can write only its data and cache directories, and sees no home directories. |
+| `sandbox(true)` | The Linux system service runs in a systemd sandbox. The file system is read-only for it, except its data and cache directories and a private `/tmp`. It sees no home directories. As root it can still ask other services through their sockets to change the system, so pair it with `dynamic_user(true)` if the daemon can run as a temporary user. |
 | `dynamic_user(true)` | The Linux system service runs as a temporary user that systemd creates, and not as root. It can still bind ports below 1024. |
 | `cache(true)` | The daemon gets a cache directory, in `Dirs::cache`. Every uninstall removes it. |
 | `in_place(true)` | The service runs the binary where it is, as with `--inplace`. |
@@ -161,10 +161,10 @@ These `Daemon` options change what the service does:
 | user cache | `$XDG_CACHE_HOME/<name>` or `~/.cache/<name>` | `~/Library/Caches/<name>` | `%LOCALAPPDATA%\<name>\cache` |
 | user log | journal | `~/Library/Logs/<name>.log` | `%LOCALAPPDATA%\<name>\<name>.log` |
 
-An update keeps the binary where the first install copied it. The data
-directory exists when the service starts. The config and cache directories may
-not exist, and the app needs to create them before it writes there. Only a
-daemon with `cache(true)` has a cache directory.
+A system update keeps the binary in `/opt` if the first install copied it
+there. The data directory exists when the service starts. The config and
+cache directories may not exist, and the app needs to create them before it
+writes there. Only a daemon with `cache(true)` has a cache directory.
 
 ## Packaging
 
@@ -219,6 +219,8 @@ packages them later. n0-daemon keeps the two apart:
 
 - The script writes the service definition with `definition -o`. Run the
   command without `-o` to read the definition first.
+- The script keeps no record of the binary it copies, so an uninstall keeps the
+  binary. Remove it yourself.
 - On Windows the script is for PowerShell.
 
 ### Linux
@@ -228,6 +230,10 @@ packages them later. n0-daemon keeps the two apart:
   `Daemon::check_reachable` lets an app check first.
 - A user service needs the user's systemd instance. A shell from `su` or `sudo`
   cannot reach it.
+- A user service takes `XDG_STATE_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`
+  from the systemd user instance. Set them in `~/.config/environment.d`, and not
+  only in a shell profile, or the service and the commands use different
+  directories.
 - NixOS declares system services in its configuration, so a system install
   fails there. Put the output of `definition --inplace` into the configuration
   instead.

@@ -123,7 +123,7 @@ impl ServiceManager for Launchd {
     ) -> Vec<String> {
         std::iter::once(path)
             .chain(target.paths.log_file.as_deref().and_then(Path::parent))
-            .map(|dir| shell.make_dir(dir))
+            .filter_map(|dir| shell.make_dir(dir))
             .collect()
     }
 
@@ -344,6 +344,7 @@ mod tests {
         let home = Path::new("/Users/A & B");
         let paths = Paths {
             binary: home.join(".local/bin/pigeons"),
+            fallback_binary: None,
             definition: Some(home.join("Library/LaunchAgents/pigeons.plist")),
             dirs: Dirs {
                 data: home.join("Library/Application Support/pigeons"),
