@@ -83,7 +83,7 @@ match command {
 }
 
 async fn run(ctx: DaemonCtx) -> Result<()> {
-    ctx.shutdown().cancelled().await;
+    ctx.shutdown_token().cancelled().await;
     Ok(())
 }
 ```

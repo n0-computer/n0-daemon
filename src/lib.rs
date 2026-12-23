@@ -29,7 +29,7 @@
 //! }
 //!
 //! async fn run(ctx: DaemonCtx) -> Result<(), n0_daemon::Error> {
-//!     ctx.shutdown().cancelled().await;
+//!     ctx.shutdown_token().cancelled().await;
 //!     Ok(())
 //! }
 //!
