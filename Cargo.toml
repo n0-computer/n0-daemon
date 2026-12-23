@@ -8,6 +8,10 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/n0-computer/n0-daemon"
 keywords = ["daemon", "service", "systemd", "launchd", "windows-service"]
 categories = ["os", "command-line-utilities"]
+include = ["/src", "/examples", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = []
