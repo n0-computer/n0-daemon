@@ -1285,7 +1285,8 @@ mod tests {
 
         let script = Plan::install(target, true).unwrap().script();
 
-        let make_dir = "install -d -m 0755 /nonexistent-n0-daemon-test/bin\n";
+        let make_dir =
+            "install -d -m 0755 /nonexistent-n0-daemon-test /nonexistent-n0-daemon-test/bin\n";
         assert!(script.contains(make_dir), "{script}");
     }
 
@@ -1325,7 +1326,7 @@ mod tests {
         );
         if cfg!(unix) {
             let create =
-                format!("# 1. Create the data directory {data_dir}\n[ -d {quoted} ] || install");
+                format!("# 1. Create the data directory {data_dir}\ninstall -d -m 0755 {quoted}\n");
             assert!(script.contains(&create), "{script}");
             let record = format!("hello.copied <<'EOF'\n{binary}\nEOF\n");
             assert!(script.contains(&record), "{script}");

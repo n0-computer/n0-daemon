@@ -88,22 +88,28 @@ impl Shell {
         line
     }
 
-    /// Returns the command to create the directory `path` and its parents.
-    pub(crate) fn make_dir(self, path: &Path) -> String {
-        let path = path.to_string_lossy();
-        match self {
-            // `install -d` makes missing directories with mode 0755 under any umask, so no other
-            // user can change a system binary's directory. The test keeps an existing one's mode.
-            Shell::Sh { .. } => format!(
-                "[ -d {} ] || {}",
-                self.quote(&path),
-                self.command("install", ["-d", "-m", "0755", &path])
-            ),
+    /// Returns the command to create the directory `path` and its parents, if it is missing.
+    pub(crate) fn make_dir(self, path: &Path) -> Option<String> {
+        let missing = path
+            .ancestors()
+            .take_while(|dir| !dir.as_os_str().is_empty() && !dir.is_dir());
+        let mut missing: Vec<_> = missing.map(Path::to_string_lossy).collect();
+        missing.reverse();
+        let command = match self {
+            // Each missing directory gets mode 0755 under any umask, as a system binary's
+            // directory needs. Some `install -d` make the parents of the last from the umask.
+            Shell::Sh { .. } => {
+                let args = ["-d", "-m", "0755"]
+                    .into_iter()
+                    .chain(missing.iter().map(AsRef::as_ref));
+                self.command("install", args)
+            }
             Shell::PowerShell => format!(
                 "New-Item -ItemType Directory -Force -Path {} | Out-Null",
-                self.quote(&path)
+                self.quote(&path.to_string_lossy())
             ),
-        }
+        };
+        (!missing.is_empty()).then_some(command)
     }
 
     /// Returns the commands to copy the executable `from` to `to`.
@@ -214,10 +220,10 @@ impl Shell {
 
     /// Returns the command to create the directory of `path`, if it is missing.
     fn parent_dir(self, path: &Path) -> Vec<String> {
-        match path.parent() {
-            Some(dir) if !dir.as_os_str().is_empty() && !dir.is_dir() => vec![self.make_dir(dir)],
-            _ => Vec::new(),
-        }
+        path.parent()
+            .and_then(|dir| self.make_dir(dir))
+            .into_iter()
+            .collect()
     }
 }
 
@@ -278,9 +284,10 @@ mod tests {
             "systemctl --user enable 'a b.service'"
         );
         assert_eq!(
-            system.make_dir(Path::new("/Library/Application Support/x")),
-            "[ -d '/Library/Application Support/x' ] || \
-             sudo install -d -m 0755 '/Library/Application Support/x'"
+            system
+                .make_dir(Path::new("/nonexistent-n0-daemon-test/a b"))
+                .unwrap(),
+            "sudo install -d -m 0755 /nonexistent-n0-daemon-test '/nonexistent-n0-daemon-test/a b'"
         );
     }
 
@@ -313,7 +320,7 @@ mod tests {
         assert_eq!(commands.len(), 2);
         assert_eq!(
             commands[0],
-            "[ -d /nonexistent-n0-daemon-test ] || install -d -m 0755 /nonexistent-n0-daemon-test"
+            "install -d -m 0755 /nonexistent-n0-daemon-test"
         );
     }
 
@@ -326,8 +333,7 @@ mod tests {
         assert_eq!(
             copy,
             [
-                "[ -d /nonexistent-n0-daemon-test ] || \
-                 sudo install -d -m 0755 /nonexistent-n0-daemon-test",
+                "sudo install -d -m 0755 /nonexistent-n0-daemon-test",
                 "sudo install -m 0755 /tmp/x /nonexistent-n0-daemon-test/x"
             ]
         );

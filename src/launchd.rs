@@ -123,7 +123,7 @@ impl ServiceManager for Launchd {
     ) -> Vec<String> {
         std::iter::once(path)
             .chain(target.paths.log_file.as_deref().and_then(Path::parent))
-            .map(|dir| shell.make_dir(dir))
+            .filter_map(|dir| shell.make_dir(dir))
             .collect()
     }
 
