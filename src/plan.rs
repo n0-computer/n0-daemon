@@ -235,10 +235,12 @@ impl Plan {
                 scope: target.scope
             }));
         }
-        // Nothing on disk and no answer is an error, because a stop fails on a missing service.
+        // Without files on disk or an answer from the service manager, the plan fails,
+        // because a stop fails on a missing service.
         if has_nothing && state == RunState::Unknown {
             let hint = format!(
-                "the service manager does not say whether {} is installed",
+                "the service manager did not answer, and no files of {} are here. Check that the \
+                 service manager runs, then run the command again",
                 daemon.name
             );
             return Err(e!(Error::ManagerUnavailable { hint }));
