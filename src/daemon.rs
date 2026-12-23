@@ -346,12 +346,13 @@ impl Daemon {
     ///
     /// The service runs a copy in [`Paths::binary`] unless it runs
     /// [in place](Daemon::in_place), and an install over an existing one
-    /// replaces the binary and definition and restarts the service. This needs
-    /// no rights, and the plan changes nothing until [`Plan::apply`].
+    /// replaces the binary and definition and restarts the service. A system
+    /// plan needs no rights, and the plan changes nothing until [`Plan::apply`].
     ///
     /// # Errors
     ///
-    /// Returns [`Error::ManagerUnavailable`] without a running service manager.
+    /// Returns [`Error::ManagerUnavailable`] without a running service manager,
+    /// and [`Error::NotPrivileged`] for a user plan as root.
     pub fn install_plan(&self, scope: Scope) -> Result<Plan, Error> {
         Plan::install(self.installable_target(scope)?, false)
     }
@@ -389,7 +390,8 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotInstalled`] if nothing is installed in `scope`.
+    /// Returns [`Error::NotInstalled`] if nothing is installed in `scope`, and
+    /// [`Error::NotPrivileged`] for a user plan as root.
     pub fn uninstall_plan(&self, scope: Scope) -> Result<Plan, Error> {
         Plan::uninstall(self.installable_target(scope)?, false)
     }
@@ -399,7 +401,7 @@ impl Daemon {
     /// # Errors
     ///
     /// Returns [`Error::NotInstalled`] if neither the service nor its data is
-    /// in `scope`.
+    /// in `scope`, and [`Error::NotPrivileged`] for a user plan as root.
     pub fn purge_plan(&self, scope: Scope) -> Result<Plan, Error> {
         Plan::uninstall(self.installable_target(scope)?, true)
     }
@@ -617,7 +619,8 @@ impl Daemon {
 
     /// Returns the target of a plan, if its service manager can install the service.
     fn installable_target(&self, scope: Scope) -> Result<Target<'_>, Error> {
-        // Root cannot plan a user service, and the service manager's error would not say why.
+        // Root cannot plan a user service, and the service manager's error would not
+        // name the reason.
         if scope == Scope::User {
             privilege::check(scope)?;
         }

@@ -527,7 +527,7 @@ fn rerun_elevated(daemon: &Daemon, flags: &ScopeArgs) -> Result<Outcome, Error> 
     }
 }
 
-/// Asks on the terminal whether to continue unless `yes` is set, and fails without a yes.
+/// Asks on the terminal whether to continue, unless `yes` is set, and fails on any answer but yes.
 fn ask(yes: bool) -> Result<(), Error> {
     if yes {
         return Ok(());
