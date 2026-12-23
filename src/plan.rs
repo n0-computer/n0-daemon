@@ -41,6 +41,11 @@ const NIX_ROOT_PROFILES: [&str; 2] = [
     "/nix/var/nix/profiles/default/bin",
 ];
 
+const _: () = {
+    const fn assert_send_and_sync<T: Send + Sync>() {}
+    assert_send_and_sync::<Plan>();
+};
+
 /// A single change a [`Plan`] makes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
