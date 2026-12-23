@@ -77,8 +77,7 @@ impl Scope {
 )]
 pub struct Daemon {
     pub(crate) name: String,
-    pub(crate) label: Option<String>,
-    pub(crate) bundle_identifier: Option<String>,
+    pub(crate) identifier: Option<String>,
     pub(crate) display_name: Option<String>,
     pub(crate) description: Option<String>,
     pub(crate) version: Option<String>,
@@ -102,8 +101,7 @@ impl Daemon {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            label: None,
-            bundle_identifier: None,
+            identifier: None,
             display_name: None,
             description: None,
             version: None,
@@ -123,10 +121,13 @@ impl Daemon {
         }
     }
 
-    /// Sets the launchd label, such as `computer.n0.pigeons`. Defaults to the name.
+    /// Sets the app's reverse-DNS identifier, such as `computer.n0.pigeons`.
+    ///
+    /// macOS names the launchd job after it, in place of the daemon's name. A
+    /// service run from inside an app bundle is tied to the bundle of this id.
     #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
+    pub fn identifier(mut self, id: impl Into<String>) -> Self {
+        self.identifier = Some(id.into());
         self
     }
 
@@ -137,13 +138,6 @@ impl Daemon {
     #[must_use]
     pub fn display_name(mut self, name: impl Into<String>) -> Self {
         self.display_name = Some(name.into());
-        self
-    }
-
-    /// Ties the macOS service to the app bundle `id`, so Login Items show the app's name and icon.
-    #[must_use]
-    pub fn bundle_identifier(mut self, id: impl Into<String>) -> Self {
-        self.bundle_identifier = Some(id.into());
         self
     }
 
@@ -519,7 +513,7 @@ impl Daemon {
         serve::serve(self, main).await
     }
 
-    /// Checks that the name, label, texts and environment fit into a service definition.
+    /// Checks that the name, identifier, texts and environment fit into a service definition.
     ///
     /// # Errors
     ///
@@ -527,8 +521,7 @@ impl Daemon {
     /// value a definition cannot hold.
     pub fn validate(&self) -> Result<(), Error> {
         let names = std::iter::once((&self.name, 64))
-            .chain(self.label.iter().map(|label| (label, 128)))
-            .chain(self.bundle_identifier.iter().map(|id| (id, 128)))
+            .chain(self.identifier.iter().map(|id| (id, 128)))
             .chain(self.after.iter().map(|name| (name, 128)));
         for (name, max_len) in names {
             let is_plain = name
@@ -561,7 +554,6 @@ impl Daemon {
             .chain(self.env.iter().flat_map(|(k, v)| [k, v]))
             .chain(&self.description)
             .chain(&self.version)
-            .chain(&self.label)
             .chain(&self.display_name);
         for text in texts {
             if text.chars().any(char::is_control) {
@@ -590,10 +582,10 @@ impl Daemon {
         })
     }
 
-    /// Returns the launchd label.
+    /// Returns the launchd label: the identifier, or the name when none is set.
     #[cfg(target_os = "macos")]
     pub(crate) fn launchd_label(&self) -> &str {
-        self.label.as_deref().unwrap_or(&self.name)
+        self.identifier.as_deref().unwrap_or(&self.name)
     }
 
     /// Returns the display name, or the name when none is set.
@@ -786,12 +778,9 @@ mod tests {
             &"a".repeat(65),
         ]
         .map(Daemon::new);
-        let labels = [
-            Daemon::new("a").label("../../etc/x"),
-            Daemon::new("a").bundle_identifier("computer.n0.a/b"),
-        ];
+        let identifier = Daemon::new("a").identifier("../../etc/x");
 
-        for daemon in names.into_iter().chain(labels) {
+        for daemon in names.into_iter().chain([identifier]) {
             let err = daemon.validate().unwrap_err();
             assert!(
                 matches!(err, Error::InvalidName { .. }),

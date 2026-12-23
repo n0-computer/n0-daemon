@@ -32,7 +32,7 @@ enum Command {
 
 fn daemon() -> Daemon {
     Daemon::new("hello")
-        .label("computer.n0.hello")
+        .identifier("computer.n0.hello")
         .description("n0-daemon example that logs a line every ten seconds")
         .version(env!("CARGO_PKG_VERSION"))
         .start_record(true)
