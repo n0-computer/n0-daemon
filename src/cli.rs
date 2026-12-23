@@ -213,7 +213,8 @@ impl<A: clap::Args> DaemonCommand<A> {
     pub fn run_with(self, daemon: &Daemon, hooks: &impl Hooks) -> Result<Outcome, Error> {
         if let Some(flags) = self.scope_args() {
             send_output_to_first_run(flags)?;
-            // The other scope of Daemon::only_scope fails here, for every command.
+            // A flag for the scope `Daemon::only_scope` excludes fails here, for
+            // every command.
             if let Some(scope) = flags.scope() {
                 daemon.paths(scope)?;
             }

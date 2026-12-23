@@ -188,14 +188,15 @@ impl Daemon {
     /// Sets the scope a command uses when none is given. Defaults to [`Scope::User`].
     ///
     /// Root on Linux and macOS defaults to [`Scope::System`]. A scope from
-    /// [`Daemon::only_scope`] takes precedence over both, in either order of the calls.
+    /// [`Daemon::only_scope`] takes precedence over both, whatever the order of
+    /// the calls.
     #[must_use]
     pub fn default_scope(mut self, scope: Scope) -> Self {
         self.default_scope = scope;
         self
     }
 
-    /// Limits the daemon to `scope`, and takes precedence over [`Daemon::default_scope`].
+    /// Limits the daemon to `scope`, and overrides [`Daemon::default_scope`].
     ///
     /// The other scope then fails with [`Error::WrongScope`], and `status` skips it.
     #[must_use]
@@ -344,10 +345,10 @@ impl Daemon {
 
     /// Returns the plan to install this binary as a service in `scope`, or to update it.
     ///
-    /// The service runs a copy in [`Paths::binary`] unless it runs
-    /// [in place](Daemon::in_place), and an install over an existing one
-    /// replaces the binary and definition and restarts the service. A system
-    /// plan needs no rights, and the plan changes nothing until [`Plan::apply`].
+    /// The service runs a copy in [`Paths::binary`], unless it runs
+    /// [in place](Daemon::in_place). An install over an existing one replaces
+    /// the binary and definition, and restarts the service. A system plan needs
+    /// no rights to build, and it changes nothing until [`Plan::apply`].
     ///
     /// # Errors
     ///
