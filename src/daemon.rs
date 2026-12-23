@@ -596,13 +596,13 @@ impl Daemon {
     }
 
     /// Returns the launchd label.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", feature = "clap"))]
     pub(crate) fn launchd_label(&self) -> &str {
         self.label.as_deref().unwrap_or(&self.name)
     }
 
     /// Returns the bundle identifier, or the launchd label when none is set.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", feature = "clap"))]
     pub(crate) fn bundle_identifier_or_label(&self) -> &str {
         self.bundle_identifier
             .as_deref()
@@ -616,7 +616,7 @@ impl Daemon {
     }
 
     /// Returns the description, or the name when none is set.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", windows, feature = "clap"))]
     pub(crate) fn description_or_name(&self) -> &str {
         self.description.as_deref().unwrap_or(&self.name)
     }

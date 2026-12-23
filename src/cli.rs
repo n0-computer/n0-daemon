@@ -144,6 +144,10 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         #[arg(short, long, value_name = "PATH")]
         output: Option<PathBuf>,
     },
+    /// Print the names a package's build needs, one `key=value` line each.
+    #[command(hide = true)]
+    #[non_exhaustive]
+    PackageInfo {},
 }
 
 impl<A: clap::Args> DaemonCommand<A> {
@@ -163,6 +167,7 @@ impl<A: clap::Args> DaemonCommand<A> {
             self,
             DaemonCommand::Status { .. }
                 | DaemonCommand::Logs { .. }
+                | DaemonCommand::PackageInfo { .. }
                 | DaemonCommand::Definition { output: None, .. }
                 | DaemonCommand::Install { manual: true, .. }
                 | DaemonCommand::Uninstall { manual: true, .. }
@@ -178,12 +183,14 @@ impl<A: clap::Args> DaemonCommand<A> {
     /// Returns [`Error::AmbiguousScope`] if no flag is set and the daemon is
     /// installed in both scopes.
     pub fn scope(&self, daemon: &Daemon) -> Result<Option<Scope>, Error> {
-        self.scope_args().resolve(daemon).map(Some)
+        self.scope_args()
+            .map(|flags| flags.resolve(daemon))
+            .transpose()
     }
 
-    /// Returns the command's `--system` and `--user` flags.
-    fn scope_args(&self) -> &ScopeArgs {
-        match self {
+    /// Returns the command's `--system` and `--user` flags, if it has them.
+    fn scope_args(&self) -> Option<&ScopeArgs> {
+        let flags = match self {
             DaemonCommand::Install { scope, .. }
             | DaemonCommand::Uninstall { scope, .. }
             | DaemonCommand::Start { scope }
@@ -192,7 +199,9 @@ impl<A: clap::Args> DaemonCommand<A> {
             | DaemonCommand::Status { scope }
             | DaemonCommand::Logs { scope, .. }
             | DaemonCommand::Definition { scope, .. } => scope,
-        }
+            DaemonCommand::PackageInfo {} => return None,
+        };
+        Some(flags)
     }
 
     /// Runs the command like [`DaemonCommand::run_with`], without hooks.
@@ -287,6 +296,7 @@ impl<A: clap::Args> DaemonCommand<A> {
                 daemon.print_logs(scope.resolve(daemon)?, lines, follow)?;
                 Ok(Outcome::SUCCESS)
             }
+            DaemonCommand::PackageInfo {} => print_package_info(daemon),
         }
     }
 }
@@ -511,9 +521,11 @@ fn control(
         reason = "only Windows sends the output to the first run"
     )
 )]
-fn send_output_to_first_run(flags: &ScopeArgs) -> Result<(), Error> {
+fn send_output_to_first_run(flags: Option<&ScopeArgs>) -> Result<(), Error> {
     #[cfg(windows)]
-    if let Some(output) = flags.elevated.as_ref().filter(|output| !output.is_empty()) {
+    if let Some(output) =
+        (flags.and_then(|flags| flags.elevated.as_ref())).filter(|output| !output.is_empty())
+    {
         elevate::send_output_to(Path::new(output))?;
     }
     #[cfg(not(windows))]
@@ -582,6 +594,23 @@ fn print_manual_install(
     let definition = (paths.definition.as_deref())
         .and_then(|output| definition_command(args, scope, &paths.binary, output));
     print!("{}", plan.script_with(definition.as_deref()));
+    Ok(Outcome::SUCCESS)
+}
+
+/// Prints the names of `daemon` and n0-daemon's version, one `key=value` line each.
+fn print_package_info(daemon: &Daemon) -> Result<Outcome, Error> {
+    // A valid daemon's names hold no line break.
+    daemon.validate()?;
+    let lines = [
+        ("name", daemon.name()),
+        ("display_name", daemon.display_name_or_name()),
+        ("description", daemon.description_or_name()),
+        ("bundle_identifier", daemon.bundle_identifier_or_label()),
+        ("n0_daemon_version", env!("CARGO_PKG_VERSION")),
+    ];
+    for (key, value) in lines {
+        println!("{key}={value}");
+    }
     Ok(Outcome::SUCCESS)
 }
 
@@ -908,6 +937,16 @@ mod tests {
         assert!(elevated.is_err());
         assert!(both.is_err());
         assert!(with.is_ok(), "{with:?}");
+    }
+
+    #[test]
+    fn package_info_has_no_scope_and_changes_nothing() {
+        let cli = parse(&["x", "package-info"]).unwrap();
+        let with_scope = parse(&["x", "package-info", "--system"]);
+
+        assert_eq!(cli.command.scope(&Daemon::new("x")).unwrap(), None);
+        assert!(cli.command.is_read_only());
+        assert!(with_scope.is_err());
     }
 
     #[test]
