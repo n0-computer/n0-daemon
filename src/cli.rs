@@ -10,8 +10,8 @@ use std::{
 use n0_error::e;
 
 use crate::{
-    Daemon, Error, Plan, RunState, Scope, Status, Step, elevate, files, manager, plan::Action,
-    privilege,
+    Daemon, Error, Plan, RunState, Scope, Status, Step, daemon::Scopes, elevate, files, manager,
+    plan::Action, privilege,
 };
 
 /// A clap subcommand to install and control the daemon as a service.
@@ -278,7 +278,7 @@ impl<A: clap::Args> DaemonCommand<A> {
             DaemonCommand::Restart { scope } => {
                 control(daemon, &scope, false, hooks, Daemon::restart)
             }
-            DaemonCommand::Status { scope } => Ok(print_statuses(daemon, &scope, hooks)),
+            DaemonCommand::Status { scope } => print_statuses(daemon, &scope, hooks),
             DaemonCommand::Logs {
                 scope,
                 lines,
@@ -328,17 +328,18 @@ impl ScopeArgs {
     /// installed in both scopes.
     pub(crate) fn resolve(&self, daemon: &Daemon) -> Result<Scope, Error> {
         if let Some(scope) = self.scope() {
+            daemon.check_scope(scope)?;
             return Ok(scope);
         }
         let installed: Vec<_> = Scope::ALL
             .into_iter()
             .filter(|&scope| daemon.status(scope).is_installed())
             .collect();
-        match installed.as_slice() {
-            [scope] => Ok(*scope),
+        match (installed.as_slice(), daemon.scopes) {
+            ([scope], _) => Ok(*scope),
             // Root cannot manage a user service, so a root login gets the system scope.
-            [] if cfg!(unix) && privilege::is_elevated() => Ok(Scope::System),
-            [] => Ok(daemon.default_scope),
+            ([], Scopes::Both(_)) if cfg!(unix) && privilege::is_elevated() => Ok(Scope::System),
+            ([], Scopes::Both(scope) | Scopes::Only(scope)) => Ok(scope),
             _ => Err(e!(Error::AmbiguousScope {
                 name: daemon.name().to_string()
             })),
@@ -702,10 +703,14 @@ fn write_text(text: &str, output: Option<&Path>) -> Result<Outcome, Error> {
 }
 
 /// Prints the state of the daemon in the scope of `flags`, or in every scope it is installed in.
-fn print_statuses(daemon: &Daemon, flags: &ScopeArgs, hooks: &impl Hooks) -> Outcome {
+fn print_statuses(
+    daemon: &Daemon,
+    flags: &ScopeArgs,
+    hooks: &impl Hooks,
+) -> Result<Outcome, Error> {
     let name = daemon.name();
     let statuses: Vec<_> = match flags.scope() {
-        Some(scope) => vec![daemon.status(scope)],
+        Some(_) => vec![daemon.status(flags.resolve(daemon)?)],
         None => Scope::ALL
             .into_iter()
             .map(|scope| daemon.status(scope))
@@ -736,7 +741,7 @@ fn print_statuses(daemon: &Daemon, flags: &ScopeArgs, hooks: &impl Hooks) -> Out
     } else {
         0
     };
-    Outcome { exit_code }
+    Ok(Outcome { exit_code })
 }
 
 /// Prints a status block, with the lines `hooks` add.

@@ -67,6 +67,14 @@ pub enum Error {
         /// The daemon's name.
         name: String,
     },
+    /// The daemon installs only in the other scope.
+    #[error("{name} installs only as a {scope} service")]
+    WrongScope {
+        /// The daemon's name.
+        name: String,
+        /// The scope the daemon installs in.
+        scope: Scope,
+    },
     /// A directory is not safe to install into.
     #[error("cannot install into {}: {reason}", path.display())]
     InsecureDirectory {

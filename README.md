@@ -131,6 +131,7 @@ These `Daemon` options change what the service does:
 | `sandbox(true)` | The Linux system service runs in a systemd sandbox. The file system is read-only for it, except its data and cache directories and a private `/tmp`, and it sees no home directories. As root it can still ask other services through their sockets to change the system, so pair it with `dynamic_user(true)` where the daemon allows. |
 | `dynamic_user(true)` | The Linux system service runs as a temporary user that systemd creates, and not as root. It can still bind ports below 1024. |
 | `cache(true)` | The daemon gets a cache directory, in `Dirs::cache`. Every uninstall removes it. |
+| `only_scope(Scope::User)` | The daemon installs only as a user service. `--system` fails, and `status` shows only the user service. |
 | `in_place(true)` | The service runs the binary where it is, as with `--inplace`. |
 | `display_name("Iroh Share")` | Windows shows this name for the system service in the Services app, and as the name of the user service's sign-in entry. |
 | `bundle_identifier("computer.n0.app")` | On macOS, Login Items in System Settings shows the app's name and icon for the service. |
