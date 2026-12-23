@@ -46,7 +46,7 @@ pub(crate) fn write_file(path: &Path, contents: &str) -> Result<(), Error> {
     replace(path, |file| file.write_all(contents.as_bytes()))
 }
 
-/// Replaces `path` with a new file that `write` fills, through a hidden temporary file beside it.
+/// Replaces `path` with a new file from `write`, through a hidden temporary file beside it.
 pub(crate) fn replace(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> io::Result<()>,
