@@ -46,7 +46,7 @@ impl ServiceStep {
 }
 
 /// A service manager, such as systemd, and how a daemon is installed into it.
-pub(crate) trait ServiceManager: fmt::Debug {
+pub(crate) trait ServiceManager: fmt::Debug + Sync {
     /// Returns the contents of the service definition file, or `None` without one.
     fn definition(&self, target: &Target<'_>) -> Result<Option<String>, Error>;
 
