@@ -92,7 +92,13 @@ impl Shell {
     pub(crate) fn make_dir(self, path: &Path) -> String {
         let path = path.to_string_lossy();
         match self {
-            Shell::Sh { .. } => self.command("mkdir", ["-p", &path]),
+            // `install -d` makes missing directories with mode 0755 under any umask, so no other
+            // user can change a system binary's directory. The test keeps an existing one's mode.
+            Shell::Sh { .. } => format!(
+                "[ -d {} ] || {}",
+                self.quote(&path),
+                self.command("install", ["-d", "-m", "0755", &path])
+            ),
             Shell::PowerShell => format!(
                 "New-Item -ItemType Directory -Force -Path {} | Out-Null",
                 self.quote(&path)
@@ -114,11 +120,6 @@ impl Shell {
         let old = binary::old_path(to);
         let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
         match self {
-            // GNU and busybox `install -D` make the directories with mode 0755, whatever the
-            // umask of root is. The BSD one on macOS has no `-D`.
-            Shell::Sh { .. } if cfg!(target_os = "linux") => {
-                commands = vec![self.command("install", ["-D", "-m", "0755", &from, &to])];
-            }
             Shell::Sh { .. } => commands.push(self.command("install", ["-m", "0755", &from, &to])),
             Shell::PowerShell => {
                 let (from, to) = (self.quote(&from), self.quote(&to));
@@ -278,7 +279,8 @@ mod tests {
         );
         assert_eq!(
             system.make_dir(Path::new("/Library/Application Support/x")),
-            "sudo mkdir -p '/Library/Application Support/x'"
+            "[ -d '/Library/Application Support/x' ] || \
+             sudo install -d -m 0755 '/Library/Application Support/x'"
         );
     }
 
@@ -309,7 +311,10 @@ mod tests {
         let commands = Shell::Sh { is_sudo: false }.write_file(path, "a\n");
 
         assert_eq!(commands.len(), 2);
-        assert_eq!(commands[0], "mkdir -p /nonexistent-n0-daemon-test");
+        assert_eq!(
+            commands[0],
+            "[ -d /nonexistent-n0-daemon-test ] || install -d -m 0755 /nonexistent-n0-daemon-test"
+        );
     }
 
     #[test]
@@ -318,14 +323,14 @@ mod tests {
 
         let copy = Shell::Sh { is_sudo: true }.copy_binary(Path::new("/tmp/x"), path);
 
-        if cfg!(target_os = "linux") {
-            assert_eq!(
-                copy,
-                ["sudo install -D -m 0755 /tmp/x /nonexistent-n0-daemon-test/x"]
-            );
-        } else {
-            assert_eq!(copy[0], "sudo mkdir -p /nonexistent-n0-daemon-test");
-        }
+        assert_eq!(
+            copy,
+            [
+                "[ -d /nonexistent-n0-daemon-test ] || \
+                 sudo install -d -m 0755 /nonexistent-n0-daemon-test",
+                "sudo install -m 0755 /tmp/x /nonexistent-n0-daemon-test/x"
+            ]
+        );
     }
 
     #[test]

@@ -1276,6 +1276,21 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn manual_system_install_makes_the_fallback_directory_only_root_can_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello").in_place(false);
+        let mut target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
+        target.scope = Scope::System;
+        target.paths.fallback_binary = Some("/nonexistent-n0-daemon-test/bin/hello".into());
+
+        let script = Plan::install(target, true).unwrap().script();
+
+        let make_dir = "install -d -m 0755 /nonexistent-n0-daemon-test/bin\n";
+        assert!(script.contains(make_dir), "{script}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn system_install_in_place_refuses_a_binary_others_can_change() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello").in_place(true);
@@ -1309,7 +1324,8 @@ mod tests {
             "{script}"
         );
         if cfg!(unix) {
-            let create = format!("# 1. Create the data directory {data_dir}\nmkdir -p {quoted}\n");
+            let create =
+                format!("# 1. Create the data directory {data_dir}\n[ -d {quoted} ] || install");
             assert!(script.contains(&create), "{script}");
             let record = format!("hello.copied <<'EOF'\n{binary}\nEOF\n");
             assert!(script.contains(&record), "{script}");
