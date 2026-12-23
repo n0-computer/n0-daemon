@@ -88,7 +88,7 @@ pub use crate::{
     daemon::{Daemon, Scope},
     error::Error,
     paths::{Dirs, Paths},
-    plan::{Action, Plan, Step, confirm},
+    plan::{Action, Plan, Step},
     privilege::is_elevated,
     serve::DaemonCtx,
     status::{RunState, Status},

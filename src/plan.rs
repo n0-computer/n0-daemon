@@ -1,8 +1,7 @@
 //! The steps of an installation or removal, shown before they run.
 
 use std::{
-    env, fs,
-    io::{self, BufRead, IsTerminal, Write},
+    env, fs, io,
     path::{Path, PathBuf},
 };
 
@@ -969,29 +968,6 @@ fn args_text(args: &[String]) -> String {
 /// Returns whether `dir` is one of the directories in `PATH`.
 fn is_on_path(dir: &Path) -> bool {
     env::var_os("PATH").is_some_and(|paths| env::split_paths(&paths).any(|p| p == dir))
-}
-
-/// Asks a yes or no question on the terminal, and returns whether the answer was yes.
-///
-/// # Errors
-///
-/// Returns [`Error::NoTerminal`] if standard input is not a terminal.
-pub fn confirm(question: &str) -> Result<bool, Error> {
-    let stdin = io::stdin();
-    if !stdin.is_terminal() {
-        return Err(e!(Error::NoTerminal));
-    }
-    let os_error = |source| {
-        e!(Error::Os {
-            action: "read the answer",
-            source
-        })
-    };
-    eprint!("{question} [y/N] ");
-    io::stderr().flush().map_err(os_error)?;
-    let mut answer = String::new();
-    stdin.lock().read_line(&mut answer).map_err(os_error)?;
-    Ok(matches!(answer.trim(), "y" | "Y" | "yes" | "Yes" | "YES"))
 }
 
 #[cfg(test)]

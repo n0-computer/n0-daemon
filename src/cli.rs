@@ -3,15 +3,15 @@
 use std::{
     ffi::OsString,
     fmt,
-    io::{self, IsTerminal as _, Write as _},
+    io::{self, BufRead as _, IsTerminal as _, Write as _},
     path::{Path, PathBuf},
 };
 
 use n0_error::e;
 
 use crate::{
-    Daemon, Error, Plan, RunState, Scope, Status, Step, confirm, elevate, files, manager,
-    plan::Action, privilege,
+    Daemon, Error, Plan, RunState, Scope, Status, Step, elevate, files, manager, plan::Action,
+    privilege,
 };
 
 /// A clap subcommand to install and control the daemon as a service.
@@ -530,18 +530,29 @@ fn rerun_elevated(daemon: &Daemon, flags: &ScopeArgs) -> Result<Outcome, Error> 
     }
 }
 
-/// Asks for confirmation unless `yes` is set.
+/// Asks on the terminal whether to continue unless `yes` is set, and fails without a yes.
 fn ask(yes: bool) -> Result<(), Error> {
     if yes {
         return Ok(());
     }
-    match confirm("Continue?") {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(e!(Error::Cancelled)),
-        Err(err) => {
-            eprintln!("Pass --yes to skip the question.");
-            Err(err)
-        }
+    let stdin = io::stdin();
+    if !stdin.is_terminal() {
+        eprintln!("Pass --yes to skip the question.");
+        return Err(e!(Error::NoTerminal));
+    }
+    let os_error = |source| {
+        e!(Error::Os {
+            action: "read the answer",
+            source
+        })
+    };
+    eprint!("Continue? [y/N] ");
+    io::stderr().flush().map_err(os_error)?;
+    let mut answer = String::new();
+    stdin.lock().read_line(&mut answer).map_err(os_error)?;
+    match answer.trim() {
+        "y" | "Y" | "yes" | "Yes" | "YES" => Ok(()),
+        _ => Err(e!(Error::Cancelled)),
     }
 }
 
