@@ -13,6 +13,16 @@ include = ["/src", "/examples", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
 [package.metadata.docs.rs]
 all-features = true
 
+[package.metadata.cargo_check_external_types]
+allowed_external_types = [
+    "clap_builder::derive::Args",
+    "clap_builder::derive::FromArgMatches",
+    "clap_builder::derive::Subcommand",
+    "n0_error::error::StackError",
+    "n0_error::meta::Meta",
+    "tokio_util::sync::cancellation_token::CancellationToken",
+]
+
 [features]
 default = []
 clap = ["dep:clap"]
