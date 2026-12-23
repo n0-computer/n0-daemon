@@ -290,3 +290,60 @@ jobs:
           # A manual install writes no copy record, so the removal keeps the binary.
           test -e "$installed"
           test ! -e "$data"
+
+  # Builds and tests the hello example's packages with the packaging action, as apps do.
+  packages:
+    name: packages (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - run: cargo build --locked --release --example hello --features clap
+      - name: put the binary in the directory of its target
+        env:
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          target=$(rustc -vV | sed -n 's/^host: //p')
+          mkdir -p "binaries/$target"
+          cp "target/release/examples/hello$EXE" "binaries/$target/"
+      - uses: $/.github/actions/package
+        with:
+          config: examples/hello.package.toml
+          binaries: binaries
+          out: ${{ runner.temp }}/packages
+          smoke: true
+
+  # Writes the release notes and one SHA256SUMS over the packages of every
+  # system, as a release does, without publishing them.
+  release:
+    needs: packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: $/.github/actions/release
+        id: release
+        with:
+          config: examples/hello.package.toml
+          tag: v1.0.0
+          publish: false
+      - name: the notes link every file, and every file has a checksum
+        working-directory: ${{ steps.release.outputs.directory }}
+        env:
+          NOTES: ${{ steps.release.outputs.notes }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq "$(find . -type f ! -name SHA256SUMS | wc -l)"
+          for file in *; do grep -qF "[$file](" "$NOTES"; done

@@ -169,6 +169,10 @@ writes there. Only a daemon with `cache(true)` has a cache directory.
 
 ## Packaging
 
+The scripts in `packaging/` build an app's archives, Linux packages, macOS pkg
+and Windows setup program, locally or in CI. See
+[packaging/README.md](packaging/README.md).
+
 Most apps start with users who install them by hand, and a distribution
 packages them later. n0-daemon keeps the two apart:
 
