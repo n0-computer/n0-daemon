@@ -228,12 +228,20 @@ impl Plan {
             || private_cache_dir.is_some()
             || (purge && (has_data || log.is_some()));
         // This check comes before the package check, so that every binary reports NotInstalled.
-        if state == RunState::NotInstalled && definition.is_none() && binary.is_none() && !has_files
-        {
+        let has_nothing = definition.is_none() && binary.is_none() && !has_files;
+        if has_nothing && state == RunState::NotInstalled {
             return Err(e!(Error::NotInstalled {
                 name: daemon.name.clone(),
                 scope: target.scope
             }));
+        }
+        // Nothing on disk and no answer is an error, because a stop fails on a missing service.
+        if has_nothing && state == RunState::Unknown {
+            let hint = format!(
+                "the service manager does not say whether {} is installed",
+                daemon.name
+            );
+            return Err(e!(Error::ManagerUnavailable { hint }));
         }
         let package = package_to_disable(&target, &observation)?;
         let mut steps = Vec::new();
@@ -1546,11 +1554,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");
         let definition = dir.path().join("hello.service");
+        let target = || setup_target(&daemon, dir.path(), RunState::Unknown);
+
+        let nothing = Plan::uninstall(target(), false).unwrap_err();
         fs::write(&definition, "N0_DAEMON_SCOPE=user").unwrap();
+        let plan = Plan::uninstall(target(), false).unwrap();
 
-        let plan =
-            Plan::uninstall(setup_target(&daemon, dir.path(), RunState::Unknown), false).unwrap();
-
+        assert!(
+            matches!(nothing, Error::ManagerUnavailable { .. }),
+            "{nothing}"
+        );
         let remove = Step::RemoveDefinition { path: definition };
         assert_eq!(plan.steps(), [Step::Stop, Step::Unregister, remove]);
     }
