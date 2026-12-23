@@ -218,7 +218,7 @@ impl Daemon {
     ///
     /// A name without a suffix gets `.service`. Other platforms have no order.
     #[must_use]
-    pub fn after(mut self, name: impl Into<String>) -> Self {
+    pub fn start_after(mut self, name: impl Into<String>) -> Self {
         self.after.push(name.into());
         self
     }

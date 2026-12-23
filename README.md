@@ -127,7 +127,7 @@ These `Daemon` options change what the service does:
 | Option | Effect |
 | --- | --- |
 | `start_record(true)` | The service records its version and arguments when it starts. `status` shows the version, and an update plan names the arguments it changes. |
-| `after("sshd")` | The Linux system service starts after sshd. Other platforms and user services ignore it. |
+| `start_after("sshd")` | The Linux system service starts after sshd. Other platforms and user services ignore it. |
 | `sandbox(true)` | The Linux system service runs in a systemd sandbox. The file system is read-only for it, except its data and cache directories and a private `/tmp`, and it sees no home directories. As root it can still ask other services through their sockets to change the system, so pair it with `dynamic_user(true)` where the daemon allows. |
 | `dynamic_user(true)` | The Linux system service runs as a temporary user that systemd creates, and not as root. It can still bind ports below 1024. |
 | `cache(true)` | The daemon gets a cache directory, in `Dirs::cache`. Every uninstall removes it. |
