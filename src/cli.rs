@@ -169,7 +169,7 @@ impl<A: clap::Args> DaemonCommand<A> {
         )
     }
 
-    /// Returns the scope the command acts on, as [`ScopeArgs::resolve`] picks it.
+    /// Returns the scope the flags pick, else the only installed scope, else the default.
     ///
     /// # Errors
     ///
@@ -310,8 +310,7 @@ pub struct ScopeArgs {
 
 impl ScopeArgs {
     /// Returns the scope the flags ask for, if any.
-    #[must_use]
-    pub fn scope(&self) -> Option<Scope> {
+    pub(crate) fn scope(&self) -> Option<Scope> {
         match (self.system, self.user) {
             (true, _) => Some(Scope::System),
             (_, true) => Some(Scope::User),
@@ -325,7 +324,7 @@ impl ScopeArgs {
     ///
     /// Returns [`Error::AmbiguousScope`] if no flag is set and the daemon is
     /// installed in both scopes.
-    pub fn resolve(&self, daemon: &Daemon) -> Result<Scope, Error> {
+    pub(crate) fn resolve(&self, daemon: &Daemon) -> Result<Scope, Error> {
         if let Some(scope) = self.scope() {
             return Ok(scope);
         }
@@ -335,7 +334,9 @@ impl ScopeArgs {
             .collect();
         match installed.as_slice() {
             [scope] => Ok(*scope),
-            [] => Ok(daemon.scope_or_default(None)),
+            // Root cannot manage a user service, so a root login gets the system scope.
+            [] if cfg!(unix) && privilege::is_elevated() => Ok(Scope::System),
+            [] => Ok(daemon.default_scope),
             _ => Err(e!(Error::AmbiguousScope {
                 name: daemon.name().to_string()
             })),
