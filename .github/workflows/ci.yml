@@ -122,6 +122,81 @@ jobs:
         run: |
           cargo +$MSRV check --locked --workspace --all-targets --all-features
 
+  # The end-to-end test of the Linux user service. Lingering starts the runner
+  # user's systemd instance without a login session.
+  end-to-end-linux-user:
+    name: end-to-end (ubuntu-latest, user)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - run: cargo build --locked --example hello --features clap
+      - name: start the user's systemd instance
+        run: |
+          sudo loginctl enable-linger "$USER"
+          runtime="/run/user/$(id -u)"
+          for _ in $(seq 60); do
+            [ -S "$runtime/bus" ] && [ -e "$runtime/systemd/private" ] && break
+            sleep 1
+          done
+          test -S "$runtime/bus"
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+      - name: install
+        run: target/debug/examples/hello daemon install --user --yes
+      - name: runs after install
+        run: |
+          sleep 3
+          target/debug/examples/hello daemon status --user | tee status.txt
+          grep -q "State: running" status.txt
+          grep -q "Version: " status.txt
+      - name: stop and start
+        run: |
+          target/debug/examples/hello daemon stop --user | tee status.txt
+          grep -q "State: stopped" status.txt
+          target/debug/examples/hello daemon start --user | tee status.txt
+          grep -q "State: running" status.txt
+      - name: restart, and status without a scope flag
+        run: |
+          target/debug/examples/hello daemon restart --user | tee status.txt
+          grep -q "State: running" status.txt
+          target/debug/examples/hello daemon status | tee status.txt
+          grep -q "Scope: user" status.txt
+          grep -q "State: running" status.txt
+      - name: install again updates in place
+        run: |
+          target/debug/examples/hello daemon install --user --yes | tee plan.txt
+          grep -q "reinstalls the user service" plan.txt
+          grep -q "State: running" plan.txt
+      - name: logs reach the journal
+        run: |
+          sleep 2
+          target/debug/examples/hello daemon logs --user --lines 50 | tee logs.txt
+          grep "started" logs.txt | grep -q "Some("
+      - name: uninstall keeps the data, and purge removes it
+        run: |
+          target/debug/examples/hello daemon status --user > status.txt
+          installed=$(sed -n 's/^ *Binary: //p' status.txt)
+          unit=$(sed -n 's/^ *Service: //p' status.txt)
+          data=$(sed -n 's/^ *Data: //p' status.txt)
+          echo "installed binary: $installed, unit: $unit, data: $data"
+          test -n "$installed" && test -n "$unit" && test -n "$data"
+          "$installed" daemon uninstall --user --yes
+          test ! -e "$installed"
+          test ! -e "$unit"
+          test -d "$data"
+          target/debug/examples/hello daemon uninstall --user --purge --yes
+          test ! -e "$data"
+          code=0
+          target/debug/examples/hello daemon status --user > status.txt || code=$?
+          cat status.txt
+          test "$code" -eq 4
+          grep -q "not installed as a user service" status.txt
+
   # Installs the example as a real service, drives it through every command,
   # updates it in place, and removes it again.
   end-to-end:
