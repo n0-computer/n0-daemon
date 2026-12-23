@@ -19,5 +19,4 @@ formats = ["tar.gz", "deb", "rpm", "archlinux"]
 [windows]
 # The app id comes from the bundle identifier, as hello sets no app-id.
 publisher = "n0"
-shortcuts = [{ name = "hello's README", file = "https://github.com/n0-computer/n0-daemon#readme" }]
 run = [{ file = "https://github.com/n0-computer/n0-daemon", description = "Open n0-daemon's page", unchecked = true, shortcut = "n0-daemon" }]

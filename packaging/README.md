@@ -24,10 +24,10 @@ package on the machine, so only CI runs it.
 The packages run the binary's own commands. A fresh Debian install enables and
 starts the system service, rpm follows the distribution's presets, and Arch
 enables nothing. The macOS pkg and the Windows setup program install for the
-user. On Windows, the `extra` file can stop an older helper before Setup
-replaces the files, with `#define N0DaemonBeforeStop` and a function
-`N0DaemonBeforeStop(): String`. The function returns `''` to go on, or the
-reason to stop Setup.
+user. The macOS tar.gz holds the binaries without the app. On Windows,
+`n0-daemon.iss` handles Setup's events with event attributes, so the `extra`
+file can handle them too, such as a `PrepareToInstall` that stops an older
+helper.
 
 ## package.toml
 
@@ -46,13 +46,13 @@ Paths are relative to `package.toml`, and
 | `[macos]` `formats`, `icon`, `info` | `formats` defaults to `["pkg", "tar.gz"]`. `info` adds keys to `Info.plist`. The app must set `Daemon::bundle_identifier`. |
 | `[macos]` `start-stop`, `hooks` | `start-stop = false` leaves out Start and Stop. `hooks` are the app's own `preinstall` and `postinstall` scripts. |
 | `[windows]` `formats`, `app-id`, `publisher`, `icon`, `extra` | `formats` defaults to `["setup", "zip"]`. Setup finds an installed version by `app-id`, so it never changes. It defaults to an id made from the bundle identifier. |
-| `[windows]` `start-name`, `stop-name`, `shortcuts`, `run` | Start menu entries, and entries Setup offers to open after the install. A `run` entry with `shortcut = "<name>"` is also a Start menu entry. |
+| `[windows]` `start-name`, `stop-name`, `run` | The Start and Stop entries of the Start menu, and entries Setup offers to open after the install. A `run` entry with `shortcut = "<name>"` is also a Start menu entry. |
 | `[archive]` `files` | More files for the archives. |
 
 Next to `package.toml`, the build also picks up `macos/AppIcon.icns`,
-`windows/<name>.ico`, `release-notes.md` for the release notes, and `smoke.py`.
-The smoke test runs `smoke.py` after each step, with `N0_PACKAGE_PHASE`,
-`N0_PACKAGE_BINARY`, `N0_PACKAGE_KIND` and `N0_PACKAGE_SCOPE` set.
+`windows/<name>.ico` and `smoke.py`. The smoke test runs `smoke.py` after each
+step, with `N0_PACKAGE_PHASE`, `N0_PACKAGE_BINARY` and `N0_PACKAGE_KIND` set.
+The version of the packages is the one in `Cargo.toml`.
 
 ## CI
 

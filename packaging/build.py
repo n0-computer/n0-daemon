@@ -64,15 +64,13 @@ def main():
     parser.add_argument("--config", required=True, type=pathlib.Path, help="the app's package.toml")
     parser.add_argument("--binaries", required=True, type=pathlib.Path,
                         help="a directory with one directory of binaries per Rust target, such as cargo's target")
-    parser.add_argument("--version", help="the version of the packages, which defaults to Cargo.toml's")
     parser.add_argument("--out", required=True, type=pathlib.Path, help="the directory for the files")
     parser.add_argument("--smoke", action="store_true",
                         help="install, upgrade and remove each package on this machine")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     secrets = {name: os.environ.pop(name) for name in SECRETS if os.environ.get(name)}
-    version = args.version or cargo_version()
-    app = App(args.config.resolve(), args.binaries.resolve(), version, args.out.resolve(), secrets)
+    app = App(args.config.resolve(), args.binaries.resolve(), cargo_version(), args.out.resolve(), secrets)
     try:
         run(app, args.smoke)
     finally:
@@ -82,8 +80,7 @@ def main():
 def run(app, smoke_test):
     """Builds the formats of this system, and runs the smoke test on them if `smoke_test`."""
     if not app.targets():
-        print(f"::notice::{app.binaries} has no binaries for this runner's targets, so the build makes nothing.")
-        return
+        sys.exit(f"failed: {app.binaries} has no binaries for this runner's system")
     # The action uploads the files as an artifact with a name of their own.
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
@@ -132,8 +129,6 @@ class App:
         self.version = version
         self.out = out
         self.system = {"linux": "linux", "darwin": "macos", "win32": "windows"}[sys.platform]
-        # The app bundle of each macOS target, for an archive to hold.
-        self.apps = {}
         self.work = pathlib.Path(tempfile.mkdtemp(prefix="n0-daemon-package-"))
         self.binaries = self.staged(binaries)
         # Artifacts lose the executable bit on their way between jobs.
@@ -257,17 +252,9 @@ class App:
         return bundle
 
     def units(self):
-        """Returns the system and user units of the binary in /usr/bin, which link to the homepage."""
-        units = {}
-        for scope in ["system", "user"]:
-            unit = self.run_binary("definition", f"--{scope}", "--binary", f"/usr/bin/{self.name}")
-            # systemd expands `%` in a unit, so a URL doubles it.
-            if self.config.get("homepage"):
-                documentation = f"Documentation={self.config['homepage'].replace('%', '%%')}\n"
-                unit = re.sub(r"^(Description=.*\n)", lambda match: match[1] + documentation, unit, count=1,
-                              flags=re.M)
-            units[scope] = unit
-        return units
+        """Returns the system and user units of the binary in /usr/bin."""
+        return {scope: self.run_binary("definition", f"--{scope}", "--binary", f"/usr/bin/{self.name}")
+                for scope in ["system", "user"]}
 
     # Release files
 
@@ -291,8 +278,7 @@ class App:
     def archives(self, formats):
         """Packs each target's binaries, the docs, the license files and the [archive] files.
 
-        It packs nothing unless `formats` lists this system's archive. On macOS, the archive
-        also holds the app bundle that the pkg holds.
+        It packs nothing unless `formats` lists this system's archive.
         """
         ext = next((fmt for fmt in formats if fmt in ARCHIVES), None)
         if ext is None:
@@ -308,8 +294,7 @@ class App:
 
     def archive_members(self, target):
         """Returns the files and directories at the top of the archive of `target`."""
-        members = [self.apps[target.name]] if self.system == "macos" else []
-        members += sorted(target.iterdir())
+        members = sorted(target.iterdir())
         members += [self.path(file) for file in self.config.get("archive", {}).get("files", [])] + self.shipped()
         return sorted(set(members), key=lambda member: member.name)
 
@@ -413,67 +398,25 @@ class App:
         return built
 
     def license_contents(self, work):
-        """Returns the nfpm contents of the license files.
-
-        The deb gets a Debian copyright file, and rpm and Arch Linux get the files in /usr/share/licenses.
-        """
+        """Returns the nfpm contents of the license files, in /usr/share/licenses and in the deb's copyright file."""
         files = self.license_files()
         if not files:
             return []
-        (work / "copyright").write_text(self.debian_copyright(files))
-        contents = [{"src": str(work / "copyright"), "dst": f"/usr/share/doc/{self.name}/copyright", "packager": "deb"}]
-        for file in files:
-            for packager in ["rpm", "archlinux"]:
-                contents.append({"src": str(file), "dst": f"/usr/share/licenses/{self.name}/{file.name}",
-                                 "packager": packager})
-        return contents
-
-    def debian_copyright(self, files):
-        """Returns Debian's machine-readable copyright file, with the text of each license.
-
-        The name of a license file names its license, such as LICENSE-MIT for MIT.
-        """
-        license = self.config.get("license")
-        if not license:
-            sys.exit("failed: license-files needs the license, such as \"MIT OR Apache-2.0\"")
-        ids = [word for word in re.findall(r"[\w.+-]+", license) if word not in ("OR", "AND", "WITH")]
-        # Debian calls the MIT license Expat.
-        debian = lambda text: re.sub(r"\bMIT\b", "Expat", text.replace(" OR ", " or ").replace(" AND ", " and "))
-        texts = [file.read_text() for file in files]
-        holder = next((line.removeprefix("Copyright").strip() for text in texts for line in text.splitlines()
-                       if line.startswith("Copyright ") and "[" not in line), self.config.get("maintainer", self.name))
-        fields = {"Format": "https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/",
-                  "Upstream-Name": self.name, "Upstream-Contact": self.config.get("maintainer"),
-                  "Source": self.config.get("homepage")}
-        lines = [f"{key}: {value}" for key, value in fields.items() if value]
-        lines += ["Comment: The binaries hold Rust crates under their own licenses.",
-                  " Cargo.lock in the source lists them.", "", "Files: *", f"Copyright: {holder}",
-                  f"License: {debian(license)}"]
-        for spdx in ids:
-            word = re.split(r"[-.]", spdx)[0].lower()
-            text = texts[0] if len(ids) == len(files) == 1 else \
-                next((text for file, text in zip(files, texts) if word in file.name.lower()), None)
-            if text is None:
-                sys.exit(f"failed: license-files has no file for {spdx}, with {word} in its name")
-            body = [f" {line}" if line.strip() else " ." for line in text.strip().splitlines()]
-            lines += ["", f"License: {debian(spdx)}", *body]
-        return "\n".join(lines) + "\n"
+        # Debian policy asks for the license texts in /usr/share/doc/<name>/copyright.
+        (work / "copyright").write_text("\n\n".join(file.read_text().strip() for file in files) + "\n")
+        return [{"src": str(work / "copyright"), "dst": f"/usr/share/doc/{self.name}/copyright", "packager": "deb"},
+                *({"src": str(file), "dst": f"/usr/share/licenses/{self.name}/{file.name}"} for file in files)]
 
     # macOS
 
     def macos(self, formats):
-        """Builds and signs the app bundle of each target, and its pkg if `formats` lists it."""
+        """Signs each target's binaries, and builds its pkg if `formats` lists it."""
         identity = self.import_certificate()
         built = {}
         for target in self.targets():
-            work = self.work / target.name
-            payload = work / "payload"
-            app = payload / pathlib.PurePosixPath(self.macos_binary()).parents[2]
-            self.build_app(app, target)
-            self.sign_app(app, identity)
-            self.apps[target.name] = app
+            self.sign_macos(sorted(path for path in target.iterdir() if path.is_file()), identity)
             if "pkg" in formats:
-                built[self.pkg(target, work, payload, identity)] = target
+                built[self.pkg(target, identity)] = target
         return built
 
     def macos_binary(self):
@@ -510,9 +453,14 @@ class App:
             plist["CFBundleIconFile"] = "AppIcon"
         (contents / "Info.plist").write_bytes(plistlib.dumps(plist))
 
-    def pkg(self, target, work, payload, identity):
+    def pkg(self, target, identity):
         """Builds the pkg of `target` that installs the app into the user's home, and returns its path."""
         macos = self.config["macos"]
+        work = self.work / target.name
+        payload = work / "payload"
+        app = payload / pathlib.PurePosixPath(self.macos_binary()).parents[2]
+        self.build_app(app, target)
+        self.sign_macos([app], identity)
         info = self.package_info()
         display = info["display_name"]
         # A failed step of the app warns, and the install goes on, as with Inno Setup.
@@ -607,13 +555,13 @@ class App:
         security("list-keychains", "-d", "user", "-s", keychain, "login.keychain")
         return {"application": "Developer ID Application", "installer": "Developer ID Installer"}
 
-    def sign_app(self, app, identity):
-        """Signs the app with the Developer ID, or ad hoc without one."""
+    def sign_macos(self, paths, identity):
+        """Signs the binaries or app bundles `paths` with the Developer ID, or ad hoc without one."""
         if identity:
             sign = ["--options", "runtime", "--timestamp", "--sign", identity["application"]]
         else:
             sign = ["--sign", "-"]
-        subprocess.run(["codesign", "--force", "--deep", *sign, str(app)], check=True)
+        subprocess.run(["codesign", "--force", "--deep", *sign, *map(str, paths)], check=True)
 
     def notarize(self, package):
         """Notarizes the pkg and staples the ticket, if the caller passed an App Store Connect key."""
@@ -665,25 +613,16 @@ class App:
         exe = f'"{{app}}\\{self.name}.exe"'
         x64 = "x86_64" in target.name
 
-        def shortcut(name, file, parameters="", flags="", icon_file=icon if has_icon else None):
-            """Returns the [Icons] line of a Start menu entry."""
+        def shortcut(name, file, parameters="", flags=""):
+            """Returns the [Icons] line of a Start menu entry, with the app's icon if it has one."""
             parts = [f'Name: "{{group}}\\{iss(name)}"', f"Filename: {file}"]
             if parameters:
                 parts.append(f'Parameters: "{iss(parameters)}"')
             if flags:
                 parts.append(f"Flags: {flags}")
-            if icon_file:
-                parts.append(f'IconFilename: "{icon_file}"')
+            if has_icon:
+                parts.append(f'IconFilename: "{icon}"')
             return "; ".join(parts)
-
-        def shortcut_icon(extra):
-            """Returns the icon of an extra shortcut: the app's icon if it asks for it, or else its file's own."""
-            if extra.get("icon", False):
-                if not has_icon:
-                    sys.exit(f"failed: shortcut {extra['name']!r} asks for the app's icon, but [windows] has no icon")
-                return icon
-            # A shortcut to another program keeps that program's own icon.
-            return icon if has_icon and not extra["file"].endswith(".exe") else None
 
         def app_file(file):
             """Returns a file in the install directory, or a URL, quoted for Inno Setup."""
@@ -691,16 +630,16 @@ class App:
 
         icons = [shortcut(f"Uninstall {display}", '"{uninstallexe}"')]
         # A desktop program gets a Start menu entry, and a box to open it after the install.
-        program = [{"name": display, "file": f"{self.config['executable']}.exe", "icon": has_icon,
+        program = [{"name": display, "file": f"{self.config['executable']}.exe",
                     "description": f"Open {display}"}] if "executable" in self.config else []
         for action in ["start", "stop"]:
             name = windows.get(f"{action}-name", f"{action.title()} {display}")
             parameters = subprocess.list2cmdline([*self.command, action, "--user"])
             icons.append(shortcut(name, exe, parameters, "runminimized"))
         # A run entry with a `shortcut` name is a Start menu entry too.
-        extras = program + windows.get("shortcuts", []) + [{"name": entry["shortcut"], "file": entry["file"]}
-                                                           for entry in windows.get("run", []) if "shortcut" in entry]
-        icons += [shortcut(extra["name"], app_file(extra["file"]), icon_file=shortcut_icon(extra)) for extra in extras]
+        extras = program + [{"name": entry["shortcut"], "file": entry["file"]}
+                            for entry in windows.get("run", []) if "shortcut" in entry]
+        icons += [shortcut(extra["name"], app_file(extra["file"])) for extra in extras]
         runs = []
         for entry in program + windows.get("run", []):
             parts = [f"Filename: {app_file(entry['file'])}", f'Description: "{iss(entry["description"])}"']
@@ -881,10 +820,10 @@ class App:
                 run(*sudo, str(unpacked_binary), *self.command, "install", f"--{scope}", "--yes")
                 self.wait_for(unpacked_binary, scope, 0, f"the {phase} from the archive runs the {scope} service")
                 installed = self.installed_binary(unpacked_binary, scope)
-                self.check(phase, installed, "archive", scope)
+                self.check(phase, installed, "archive")
             run(*sudo, str(installed), *self.command, "uninstall", f"--{scope}", "--yes")
             self.wait_for(unpacked_binary, scope, NOT_INSTALLED, f"the uninstall removes the {scope} service")
-            self.check("uninstall", installed, "archive", scope)
+            self.check("uninstall", installed, "archive")
 
     def installed_binary(self, binary, scope):
         """Returns the binary of the installed service, as `status` shows it."""
@@ -984,16 +923,13 @@ class App:
         subprocess.run(command)
         sys.exit(f"failed: {what}")
 
-    def check(self, phase, binary, kind="package", scope=None):
+    def check(self, phase, binary, kind="package"):
         """Runs the app's smoke.py next to package.toml, if it has one, after `phase`, such as install.
 
-        `kind` is package, or archive for an install from the archive. The scope of a package
-        is system on Linux, and user elsewhere.
+        `kind` is package, or archive for an install from the archive.
         """
         if (self.root / "smoke.py").is_file():
-            scope = scope or ("system" if self.system == "linux" else "user")
-            env = {**os.environ, "N0_PACKAGE_PHASE": phase, "N0_PACKAGE_BINARY": str(binary), "N0_PACKAGE_KIND": kind,
-                   "N0_PACKAGE_SCOPE": scope}
+            env = {**os.environ, "N0_PACKAGE_PHASE": phase, "N0_PACKAGE_BINARY": str(binary), "N0_PACKAGE_KIND": kind}
             subprocess.run([sys.executable, "smoke.py"], check=True, env=env, cwd=self.root)
 
 
@@ -1038,7 +974,7 @@ def cargo_version():
     """
     version = cargo_package().get("version")
     if not isinstance(version, str):
-        sys.exit("failed: no version in Cargo.toml in the working directory, so the packages need the version input")
+        sys.exit("failed: Cargo.toml in the working directory has no version")
     tag = os.environ.get("GITHUB_REF_NAME", "")
     if os.environ.get("GITHUB_REF_TYPE") == "tag" and not re.fullmatch(rf"(.*[^0-9.])?{re.escape(version)}", tag):
         sys.exit(f"failed: the tag {tag} is not for version {version} in Cargo.toml")
