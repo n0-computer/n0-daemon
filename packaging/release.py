@@ -1,9 +1,10 @@
 """Writes the release notes of an n0-daemon app, and publishes its files as a GitHub release.
 
-The notes start with a download section, with one line for each kind of file.
-The app's [release] notes file follows. A new release then also gets GitHub's
-generated notes. They start at the last release with the same tag prefix, such
-as cli-v in cli-v1.2.0.
+It writes a SHA256SUMS file for the files. The notes start with a download
+section, with one line for each kind of file. release-notes.md next to
+package.toml follows. A new release then also gets GitHub's generated notes.
+They start at the last release with the same tag prefix, such as cli-v in
+cli-v1.2.0.
 """
 
 import argparse
@@ -19,7 +20,7 @@ import tomllib
 # The lines of the download section, each with the endings of its files.
 KINDS = [
     ("macOS", (".pkg",)),
-    ("Windows", (".exe", ".msi")),
+    ("Windows", (".exe",)),
     ("Linux", (".deb", ".rpm", ".pkg.tar.zst")),
     ("Synology NAS", (".spk",)),
     ("Archives", (".tar.gz", ".zip")),
@@ -32,18 +33,16 @@ def main():
     parser.add_argument("--directory", required=True, type=pathlib.Path, help="the release's files")
     parser.add_argument("--tag", required=True)
     parser.add_argument("--notes", required=True, type=pathlib.Path, help="the file to write the notes to")
-    parser.add_argument("--checksums", action="store_true", help="write a SHA256SUMS file for the files first")
     parser.add_argument("--publish", action="store_true", help="create the release, or add the files to it")
     args = parser.parse_args()
     config = tomllib.loads(args.config.read_text())
     files = sorted(path for path in args.directory.iterdir() if path.is_file())
     if not files:
         sys.exit(f"failed: {args.directory} has no files to release")
-    if args.checksums:
-        files = [path for path in files if path.name != "SHA256SUMS"]
-        sums = args.directory / "SHA256SUMS"
-        sums.write_text("".join(f"{digest(path)}  {path.name}\n" for path in files))
-        files.append(sums)
+    files = [path for path in files if path.name != "SHA256SUMS"]
+    sums = args.directory / "SHA256SUMS"
+    sums.write_text("".join(f"{digest(path)}  {path.name}\n" for path in files))
+    files.append(sums)
     repo = os.environ["GH_REPO"]
     base = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/releases/download/{args.tag}"
     notes = downloads(base, [path.name for path in files])
@@ -53,10 +52,9 @@ def main():
                   "The app starts at login, and Uninstall keeps your data.\n")
     if config.get("note"):
         notes += f"\n{config['note']}\n"
-    # The notes file defaults to release-notes.md next to package.toml, if it is there.
-    named = config.get("release", {}).get("notes")
-    extra = args.config.parent / (named or "release-notes.md")
-    if named or extra.is_file():
+    # The app's own notes are release-notes.md next to package.toml, if it is there.
+    extra = args.config.parent / "release-notes.md"
+    if extra.is_file():
         notes += "\n" + extra.read_text()
     args.notes.write_text(notes)
     print(notes)

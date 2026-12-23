@@ -8,22 +8,11 @@ inputs:
   config:
     description: >-
       The path of the app's package.toml in the repository. The action checks out its directory.
-      The notes file of [release] follows the download section.
+      Its release-notes.md, if it has one, follows the download section.
     required: true
-  artifacts:
-    description: A pattern for the artifacts to download into the directory. If empty, the action downloads none.
-    default: n0-packages-*
-  directory:
-    description: >-
-      The directory with the release's files. Files in its subdirectories do not count. Defaults
-      to n0-release in the runner's temporary directory.
-    default: ""
   tag:
     description: The release's tag. Defaults to the tag of the run.
     default: ${{ github.ref_name }}
-  checksums:
-    description: Whether to write a SHA256SUMS file for the files first.
-    default: "true"
   publish:
     description: Whether to publish the release. If false, the action only writes the notes.
     default: "true"
@@ -47,10 +36,9 @@ runs:
       shell: bash
       env:
         N0_CONFIG: ${{ inputs.config }}
-        N0_DIRECTORY: ${{ inputs.directory }}
       run: |
         echo "directory=$(dirname "$N0_CONFIG")" >> "$GITHUB_OUTPUT"
-        echo "files=${N0_DIRECTORY:-$RUNNER_TEMP/n0-release}" >> "$GITHUB_OUTPUT"
+        echo "files=$RUNNER_TEMP/n0-release" >> "$GITHUB_OUTPUT"
     # The action checks out into a directory of its own, so the caller's checkout stays as it is.
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -58,9 +46,8 @@ runs:
         persist-credentials: false
         sparse-checkout: ${{ steps.config.outputs.directory }}
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      if: inputs.artifacts != ''
       with:
-        pattern: ${{ inputs.artifacts }}
+        pattern: n0-packages-*
         path: ${{ steps.config.outputs.files }}
         merge-multiple: true
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -77,12 +64,10 @@ runs:
         N0_CONFIG: .n0-release/${{ inputs.config }}
         N0_DIRECTORY: ${{ steps.config.outputs.files }}
         N0_TAG: ${{ inputs.tag }}
-        N0_CHECKSUMS: ${{ inputs.checksums }}
         N0_PUBLISH: ${{ inputs.publish }}
       run: |
         set -euo pipefail
         extra=()
-        if [ "$N0_CHECKSUMS" = true ]; then extra+=(--checksums); fi
         if [ "$N0_PUBLISH" = true ]; then extra+=(--publish); fi
         "$N0_PYTHON" "$GITHUB_ACTION_PATH/../../../packaging/release.py" --config "$N0_CONFIG" --directory "$N0_DIRECTORY" \
           --tag "$N0_TAG" --notes "$RUNNER_TEMP/release-notes.md" "${extra[@]}"

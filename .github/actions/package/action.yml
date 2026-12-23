@@ -3,7 +3,7 @@ description: >-
   Builds the files of an n0-daemon app for the runner's system with
   packaging/build.py, which also runs outside GitHub Actions. The formats lists
   of package.toml pick the archives, packages and installers. It can test each
-  file, and uploads the files as an artifact.
+  file, and uploads the files as an n0-packages- artifact for the release action.
 
 inputs:
   config:
@@ -22,19 +22,9 @@ inputs:
   out:
     description: The directory for the packages.
     default: dist/packages
-  targets:
-    description: >-
-      Words such as "aarch64", separated by spaces. The action builds only for the targets that
-      start with one of them.
-    default: ""
   smoke:
     description: Whether to install, upgrade and remove each package after the build.
     default: "false"
-  upload:
-    description: >-
-      Whether to upload the files as an artifact for the release action. The artifact's name is
-      n0-packages- with the system and the targets.
-    default: "true"
   macos-certificate:
     description: A base64 .p12 with the Developer ID Application and Installer identities. Without it, the app is signed ad hoc.
     default: ""
@@ -103,7 +93,6 @@ runs:
         N0_VERSION: ${{ inputs.version }}
         N0_OUT: ${{ inputs.out }}
         N0_SMOKE: ${{ inputs.smoke }}
-        N0_TARGETS: ${{ inputs.targets }}
         N0_MACOS_CERTIFICATE: ${{ inputs.macos-certificate }}
         N0_MACOS_CERTIFICATE_PASSWORD: ${{ inputs.macos-certificate-password }}
         N0_APPLE_API_KEY: ${{ inputs.apple-api-key }}
@@ -116,11 +105,10 @@ runs:
         extra=()
         if [ -n "$N0_VERSION" ]; then extra+=(--version "$N0_VERSION"); fi
         if [ "$N0_SMOKE" = true ]; then extra+=(--smoke); fi
-        for target in $N0_TARGETS; do extra+=(--target "$target"); done
         "$N0_PYTHON" "$GITHUB_ACTION_PATH/../../../packaging/build.py" --config "$N0_CONFIG" --binaries "$N0_BINARIES" \
           --out "$N0_OUT" "${extra[@]}"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      if: inputs.upload == 'true' && steps.build.outputs.artifact != ''
+      if: steps.build.outputs.artifact != ''
       with:
         name: ${{ steps.build.outputs.artifact }}
         path: ${{ inputs.out }}
