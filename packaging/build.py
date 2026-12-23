@@ -5,18 +5,9 @@ after a release build of each target:
 
     python3 packaging/build.py --config packaging/package.toml --binaries target --out dist
 
-Each system builds the formats its table in package.toml lists:
-
-- Linux: tar.gz, and deb, rpm and archlinux with nfpm.
-- macOS: pkg, with pkgbuild and productbuild from the Xcode command line tools,
-  and tar.gz.
-- Windows: setup, with Inno Setup 6 or 7, and zip.
-
-The app's binary gives what only it knows: its systemd units, from
-`definition --binary`, and its names, from its hidden `package-info` command.
-The scripts and pages of the packages come from the templates next to this
-file. With `--smoke`, the build installs, upgrades and removes each package on
-this machine, so run it only on a CI runner or a machine set up for the test.
+README.md next to this file lists the formats, the tools each system needs and
+the keys of package.toml. The scripts and pages of the packages come from the
+templates next to this file.
 """
 
 import argparse
