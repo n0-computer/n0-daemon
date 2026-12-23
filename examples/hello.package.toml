@@ -1,6 +1,6 @@
 # The packages of the hello example. CI builds and tests them on every push.
 # The homepage, the license and the LICENSE files come from Cargo.toml. smoke.py
-# and release-notes.md next to this file are the smoke check and the notes.
+# next to this file is the smoke check.
 
 # The file name of the binary.
 name = "hello"

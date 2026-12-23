@@ -14,11 +14,6 @@ inputs:
       A directory with a directory of binaries for each Rust target, such as
       x86_64-unknown-linux-musl. Cargo's target directory after a build with --target also works.
     required: true
-  version:
-    description: >-
-      The version of the packages. Defaults to the version in Cargo.toml. On a tag build, the tag
-      must end in that version.
-    default: ""
   out:
     description: The directory for the packages.
     default: dist/packages
@@ -90,7 +85,6 @@ runs:
         N0_PYTHON: ${{ steps.python.outputs.python-path }}
         N0_CONFIG: ${{ inputs.config }}
         N0_BINARIES: ${{ inputs.binaries }}
-        N0_VERSION: ${{ inputs.version }}
         N0_OUT: ${{ inputs.out }}
         N0_SMOKE: ${{ inputs.smoke }}
         N0_MACOS_CERTIFICATE: ${{ inputs.macos-certificate }}
@@ -103,7 +97,6 @@ runs:
       run: |
         set -euo pipefail
         extra=()
-        if [ -n "$N0_VERSION" ]; then extra+=(--version "$N0_VERSION"); fi
         if [ "$N0_SMOKE" = true ]; then extra+=(--smoke); fi
         "$N0_PYTHON" "$GITHUB_ACTION_PATH/../../../packaging/build.py" --config "$N0_CONFIG" --binaries "$N0_BINARIES" \
           --out "$N0_OUT" "${extra[@]}"

@@ -1,10 +1,9 @@
 """Writes the release notes of an n0-daemon app, and publishes its files as a GitHub release.
 
 It writes a SHA256SUMS file for the files. The notes start with a download
-section, with one line for each kind of file. release-notes.md next to
-package.toml follows. A new release then also gets GitHub's generated notes.
-They start at the last release with the same tag prefix, such as cli-v in
-cli-v1.2.0.
+section, with one line for each kind of file, and the note of package.toml. A
+new release then also gets GitHub's generated notes. They start at the last
+release with the same tag prefix, such as cli-v in cli-v1.2.0.
 """
 
 import argparse
@@ -52,10 +51,6 @@ def main():
                   "The app starts at login, and Uninstall keeps your data.\n")
     if config.get("note"):
         notes += f"\n{config['note']}\n"
-    # The app's own notes are release-notes.md next to package.toml, if it is there.
-    extra = args.config.parent / "release-notes.md"
-    if extra.is_file():
-        notes += "\n" + extra.read_text()
     args.notes.write_text(notes)
     print(notes)
     if args.publish:
