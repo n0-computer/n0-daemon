@@ -17,6 +17,8 @@ env:
   RUSTDOCFLAGS: -Dwarnings
   MSRV: "1.89"
   NEXTEST_VERSION: "0.9.80"
+  # The lint job checks the code of each of these from Linux.
+  TARGETS: x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin
 
 # Default to read-only; jobs that need more grant it explicitly.
 permissions:
@@ -63,9 +65,10 @@ jobs:
     name: cargo deny
     uses: "n0-computer/workflows/.github/workflows/cargo-deny.yaml@v2"
 
-  check_fmt:
-    timeout-minutes: 30
-    name: Checking fmt
+  # Lints the code of every system from Linux, as clippy only type-checks.
+  lint:
+    timeout-minutes: 15
+    name: Lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,37 +77,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: stable
-          components: rustfmt
+          components: clippy, rustfmt
+          targets: x86_64-pc-windows-msvc, aarch64-apple-darwin
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-make
       - run: cargo make format-check
-      - name: Lockfile must not have moved
-        # cargo make takes no --locked; assert the lockfile instead.
-        run: git diff --exit-code Cargo.lock
-
-  clippy_check:
-    timeout-minutes: 30
-    name: Clippy
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
-          components: clippy
-
-      - name: clippy check (all features)
-        run: cargo clippy --locked --workspace --all-features --all-targets --lib --bins --tests --benches --examples
-
-      - name: clippy check (no features)
-        run: cargo clippy --locked --workspace --no-default-features --all-targets --lib --bins --tests --benches --examples
+      - name: clippy with all features and none
+        run: |
+          for target in $TARGETS; do
+            cargo clippy --locked --all-targets --all-features --target "$target"
+            cargo clippy --locked --all-targets --no-default-features --target "$target"
+          done
+      - run: cargo doc --locked --no-deps --all-features
 
   external_types:
     timeout-minutes: 30
