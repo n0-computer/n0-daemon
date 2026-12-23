@@ -85,13 +85,13 @@ jobs:
         with:
           tool: cargo-make
       - run: cargo make format-check
-      - name: clippy with all features and none
+      - name: clippy with all features and none, and the docs
         run: |
           for target in $TARGETS; do
             cargo clippy --locked --all-targets --all-features --target "$target"
             cargo clippy --locked --all-targets --no-default-features --target "$target"
+            cargo doc --locked --no-deps --all-features --target "$target"
           done
-      - run: cargo doc --locked --no-deps --all-features
 
   external_types:
     timeout-minutes: 30
