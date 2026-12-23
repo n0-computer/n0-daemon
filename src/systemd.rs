@@ -611,6 +611,7 @@ mod tests {
     fn paths() -> Paths {
         Paths {
             binary: PathBuf::from("/usr/local/bin/pigeons"),
+            fallback_binary: None,
             definition: Some(PathBuf::from("/etc/systemd/system/pigeons.service")),
             dirs: Dirs {
                 data: PathBuf::from("/var/lib/pigeons"),
@@ -716,6 +717,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths {
             binary: PathBuf::from("/bin/true"),
+            fallback_binary: None,
             definition: None,
             dirs: Dirs {
                 data: dir.path().to_path_buf(),

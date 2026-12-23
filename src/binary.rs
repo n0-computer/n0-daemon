@@ -33,28 +33,16 @@ pub(crate) fn is_same(a: &Path, b: &Path) -> bool {
 /// Copies the binary at `from` to `to`, and replaces the binary there even if it runs.
 #[cfg(unix)]
 pub(crate) fn install(from: &Path, to: &Path) -> Result<(), Error> {
-    let dir = to.parent().unwrap_or(Path::new("/"));
-    files::create_dir(dir)?;
-    let file_name = to.file_name().unwrap_or_default().to_string_lossy();
-    let temp = dir.join(format!(".{file_name}.n0-daemon.tmp"));
-    let copied = files::create_new(&temp)
-        .and_then(|mut file| {
-            std::io::copy(&mut fs::File::open(from)?, &mut file)?;
-            file.set_permissions(fs::Permissions::from_mode(0o755))
-        })
-        .map_err(files::io_error("copy the binary to", &temp));
-    #[cfg(target_os = "macos")]
-    if copied.is_ok() {
-        unquarantine(&temp);
-    }
+    files::create_dir(to.parent().unwrap_or(Path::new("/")))?;
     // A rename replaces the directory entry, so a running copy of the old
     // binary keeps its file.
-    let installed =
-        copied.and_then(|()| fs::rename(&temp, to).map_err(files::io_error("replace", to)));
-    if installed.is_err() {
-        files::remove_file(&temp).ok();
-    }
-    installed
+    files::replace(to, |file| {
+        std::io::copy(&mut fs::File::open(from)?, file)?;
+        file.set_permissions(fs::Permissions::from_mode(0o755))
+    })?;
+    #[cfg(target_os = "macos")]
+    unquarantine(to);
+    Ok(())
 }
 
 /// Copies the binary at `from` to `to`, and replaces the binary there even if it runs.
@@ -66,23 +54,20 @@ pub(crate) fn install(from: &Path, to: &Path) -> Result<(), Error> {
     }
     let old = old_path(to);
     files::remove_file(&old).ok();
-    let moved_aside = to.exists();
-    if moved_aside {
+    if to.exists() {
         fs::rename(to, &old).map_err(files::io_error("move aside", to))?;
     }
-    if let Err(source) = fs::copy(from, to) {
-        if moved_aside {
-            fs::rename(&old, to).ok();
-        }
-        return Err(files::io_error("copy the binary to", to)(source));
+    // A copy of the contents has no mark of the web, so Windows does not warn when
+    // a downloaded program starts. On macOS, `unquarantine` does the same job.
+    let installed = files::replace(to, |file| {
+        std::io::copy(&mut fs::File::open(from)?, file).map(drop)
+    });
+    if installed.is_ok() {
+        files::remove_file(&old).ok();
+    } else {
+        fs::rename(&old, to).ok();
     }
-    files::remove_file(&old).ok();
-    // A copy of a download keeps the mark of the web, and Windows can warn when a
-    // marked program starts. On macOS, `unquarantine` does the same job.
-    let mut mark = to.as_os_str().to_owned();
-    mark.push(":Zone.Identifier");
-    files::remove_file(Path::new(&mark)).ok();
-    Ok(())
+    installed
 }
 
 /// Returns where [`install`] moves a running binary aside on Windows.
@@ -159,7 +144,7 @@ fn unquarantine(path: &Path) {
     debug!(?removed, "removed the quarantine attribute");
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
 
@@ -175,6 +160,7 @@ mod tests {
         install(&from, &to).unwrap();
 
         assert_eq!(fs::read(&to).unwrap(), b"new");
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(&to).unwrap().permissions().mode() & 0o777,
             0o755
@@ -192,6 +178,7 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path().join("bin")).unwrap().count(), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn is_same_follows_symlinks() {
         let dir = tempfile::tempdir().unwrap();

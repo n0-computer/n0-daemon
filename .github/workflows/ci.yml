@@ -347,6 +347,9 @@ jobs:
           diff definition.txt "$(sed -n 's/^ *Service: //p' status.txt)"
       - name: remove by hand
         run: |
+          installed=$(sed -n 's/^ *Binary: //p' status.txt)
+          data=$(sed -n 's/^ *Data: //p' status.txt)
+          test -n "$installed"
           target/debug/examples/hello daemon uninstall --manual --purge --$SCOPE > uninstall.script
           cat uninstall.script
           if [ "$RUNNER_OS" = Windows ]; then
@@ -360,3 +363,5 @@ jobs:
           target/debug/examples/hello daemon status --$SCOPE > status.txt || code=$?
           cat status.txt
           test "$code" -eq 4
+          test ! -e "$installed"
+          test ! -e "$data"

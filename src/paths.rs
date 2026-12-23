@@ -7,14 +7,16 @@ use windows_sys::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_RoamingAppData,
 };
 
-use crate::{Daemon, Error, Scope};
+use crate::{Daemon, Error, Scope, files};
 
 /// The files of a daemon in one scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Paths {
-    /// Where an install copies the binary, unless an earlier install chose another place.
+    /// Where an install copies the binary, unless an earlier install chose the fallback.
     pub binary: PathBuf,
+    /// Where a system install copies the binary if a user other than root can change its directory.
+    pub(crate) fallback_binary: Option<PathBuf>,
     /// The service definition, such as a systemd unit, or `None` on Windows.
     pub definition: Option<PathBuf>,
     /// The directories for the daemon's data and configuration.
@@ -24,9 +26,13 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// Returns where a system service's binary goes if another user can change the usual place.
-    pub(crate) fn opt_binary(name: &str) -> PathBuf {
-        PathBuf::from("/opt").join(name).join("bin").join(name)
+    /// Checks that no path holds a control character, so each fits into a definition or a script.
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        let required = [&self.binary, &self.dirs.data, &self.dirs.config];
+        let optional = [&self.fallback_binary, &self.definition, &self.log_file];
+        let optional = optional.into_iter().chain([&self.dirs.cache]).flatten();
+        let mut paths = required.into_iter().chain(optional);
+        paths.try_for_each(|path| files::check_path(path))
     }
 
     /// Returns the paths of `daemon` in `scope` on this platform.
@@ -37,6 +43,7 @@ impl Paths {
         let paths = match scope {
             Scope::System => Self {
                 binary: PathBuf::from("/usr/local/bin").join(name),
+                fallback_binary: Some(Path::new("/opt").join(name).join("bin").join(name)),
                 definition: Some(PathBuf::from("/etc/systemd/system").join(unit)),
                 dirs: Dirs {
                     data: PathBuf::from("/var/lib").join(name),
@@ -51,6 +58,7 @@ impl Paths {
                 let config = xdg_dir("XDG_CONFIG_HOME", ".config")?;
                 Self {
                     binary: xdg_dir("XDG_BIN_HOME", ".local/bin")?.join(name),
+                    fallback_binary: None,
                     definition: Some(config.join("systemd/user").join(unit)),
                     dirs: Dirs::user(daemon, xdg_dir)?,
                     log_file: None,
@@ -73,6 +81,7 @@ impl Paths {
                 let data = PathBuf::from("/Library/Application Support").join(name);
                 Self {
                     binary: PathBuf::from("/usr/local/bin").join(name),
+                    fallback_binary: Some(Path::new("/opt").join(name).join("bin").join(name)),
                     definition: Some(PathBuf::from("/Library/LaunchDaemons").join(plist)),
                     dirs: Dirs::same(data.clone()).with_cache(daemon, data.join("Caches")),
                     log_file: Some(PathBuf::from("/var/log").join(log)),
@@ -82,6 +91,7 @@ impl Paths {
                 let home = home_dir()?;
                 Self {
                     binary: home.join(".local/bin").join(name),
+                    fallback_binary: None,
                     definition: Some(home.join("Library/LaunchAgents").join(plist)),
                     dirs: Dirs::user(daemon, &home),
                     log_file: Some(home.join("Library/Logs").join(log)),
@@ -110,6 +120,7 @@ impl Paths {
         let dirs = dirs.with_cache_in_data(daemon);
         Ok(Self {
             binary: programs.join(name).join(exe),
+            fallback_binary: None,
             definition: None,
             log_file: Some(dirs.data.join(format!("{name}.log"))),
             dirs,

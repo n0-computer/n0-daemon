@@ -43,15 +43,24 @@ pub(crate) fn write_file(path: &Path, contents: &str) -> Result<(), Error> {
     if let Some(parent) = path.parent() {
         create_dir(parent)?;
     }
-    let temp = path.with_extension("n0-daemon.tmp");
-    let written = create_new(&temp)
-        .and_then(|mut file| file.write_all(contents.as_bytes()))
+    replace(path, |file| file.write_all(contents.as_bytes()))
+}
+
+/// Replaces `path` with a new file that `write` fills, through a hidden temporary file beside it.
+pub(crate) fn replace(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> Result<(), Error> {
+    let name = path.file_name().unwrap_or_default().display();
+    let temp = path.with_file_name(format!(".{name}.n0-daemon.tmp"));
+    let replaced = create_new(&temp)
+        .and_then(|mut file| write(&mut file))
         .map_err(io_error("write", &temp))
         .and_then(|()| fs::rename(&temp, path).map_err(io_error("replace", path)));
-    if written.is_err() {
+    if replaced.is_err() {
         remove_file(&temp).ok();
     }
-    written
+    replaced
 }
 
 /// Creates a new file, readable by everyone, after it removes an old one or a planted link.

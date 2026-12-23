@@ -161,8 +161,8 @@ These `Daemon` options change what the service does:
 | user cache | `$XDG_CACHE_HOME/<name>` or `~/.cache/<name>` | `~/Library/Caches/<name>` | `%LOCALAPPDATA%\<name>\cache` |
 | user log | journal | `~/Library/Logs/<name>.log` | `%LOCALAPPDATA%\<name>\<name>.log` |
 
-An update keeps the binary where the first install copied it. The data
-directory exists when the service starts. The config and cache directories may
+A system update keeps the binary in `/opt` if the first install copied it
+there. The data directory exists when the service starts. The config and cache directories may
 not exist, and the app needs to create them before it writes there. Only a
 daemon with `cache(true)` has a cache directory.
 

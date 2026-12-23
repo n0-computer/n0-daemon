@@ -87,7 +87,7 @@ pub enum Step {
         /// The binary.
         path: PathBuf,
     },
-    /// Removes the record of the version and arguments the service started with.
+    /// Removes a record n0-daemon keeps in the data directory, such as the start record.
     RemoveRecord {
         /// The file holding the record.
         path: PathBuf,
@@ -158,9 +158,7 @@ impl Plan {
         if is_manual && manager.has_stop_before_update() && state.is_known_installed() {
             steps.push(Step::Stop);
         }
-        if let Some(from) = source {
-            steps.push(Step::CopyBinary { from, to: binary });
-        }
+        // The data directory gets its access rules before the copy writes its record there.
         let needs_data_dir = is_manual || !target.paths.dirs.data.is_dir();
         if manager.has_data_dir_permissions(&target)
             || (!manager.creates_data_dir(&target) && needs_data_dir)
@@ -168,6 +166,9 @@ impl Plan {
             steps.push(Step::CreateDataDir {
                 path: target.paths.dirs.data.clone(),
             });
+        }
+        if let Some(from) = source {
+            steps.push(Step::CopyBinary { from, to: binary });
         }
         // The service runs until the restart, because the plan's session may run through it.
         let has_stop = !is_manual && manager.has_stop_before_start() && state.is_known_installed();
@@ -191,7 +192,7 @@ impl Plan {
         // With the fallback, the user still runs their own binary from the PATH.
         notes.extend(moved.or_else(|| path_note(&target)));
         let action = install_action(state, &target);
-        let mut plan = Self::new(target, action, steps, notes);
+        let mut plan = Self::new(target, action, steps, notes)?;
         plan.is_manual_install = is_manual;
         Ok(plan)
     }
@@ -203,7 +204,7 @@ impl Plan {
         let observation = manager.observe(&target);
         let state = observation.install_state();
         let definition = target.paths.definition.clone().filter(|p| p.exists());
-        let copy = target.binary_copy();
+        let copy = target.binary_copy().map(Path::to_path_buf);
         let binary = copy.clone().filter(|p| p.exists());
         let dirs = &target.paths.dirs;
         // A link counts even if its target is hidden, as for a temporary user without root.
@@ -289,10 +290,9 @@ impl Plan {
             steps.extend(private_data_dir.map(|path| Step::RemoveDataDir { path }));
             steps.extend(config_dir.map(|path| Step::RemoveConfigDir { path }));
         } else {
-            let record_file = target.record_file();
-            if record_file.exists() {
-                steps.push(Step::RemoveRecord { path: record_file });
-            }
+            let records = [target.record_file(), target.copy_record_file()];
+            let records = records.into_iter().filter(|path| path.exists());
+            steps.extend(records.map(|path| Step::RemoveRecord { path }));
             notes.extend(kept_note(data_dir.as_deref(), config_dir.as_deref()));
         }
         // The plan names the package's files, for an app's hooks to read.
@@ -300,11 +300,18 @@ impl Plan {
             target.paths.binary = runs;
             target.paths.definition = Some(package.path);
         }
-        Ok(Self::new(target, Action::Uninstall, steps, notes))
+        Self::new(target, Action::Uninstall, steps, notes)
     }
 
-    fn new(target: Target<'_>, action: Action, steps: Vec<Step>, notes: Vec<String>) -> Self {
-        Self {
+    fn new(
+        target: Target<'_>,
+        action: Action,
+        steps: Vec<Step>,
+        notes: Vec<String>,
+    ) -> Result<Self, Error> {
+        // Definitions and scripts take their paths from the plan.
+        target.paths.check()?;
+        let plan = Self {
             daemon: target.daemon.clone(),
             scope: target.scope,
             action,
@@ -314,7 +321,8 @@ impl Plan {
             steps,
             notes,
             is_manual_install: false,
-        }
+        };
+        Ok(plan)
     }
 
     /// Returns the plan to enable a package's service of the daemon, or `None` without one.
@@ -356,7 +364,7 @@ impl Plan {
             package.path.display()
         ));
         let action = install_action(state, &target);
-        let mut plan = Self::new(target, action, steps, notes);
+        let mut plan = Self::new(target, action, steps, notes)?;
         plan.is_manual_install = is_manual;
         Ok(Some(plan))
     }
@@ -642,23 +650,25 @@ fn service_binary(target: &Target<'_>) -> Result<(PathBuf, Option<PathBuf>), Err
         }
         return Ok((current, None));
     }
-    let installed = install_path(target, &Paths::opt_binary(&target.daemon.name))?;
+    let installed = install_path(target)?;
     // An installed binary a user other than root can change gets a copy step, and
-    // the step gives the binary to root.
+    // the step gives the binary to root. Only administrators can change Program Files.
     let is_same = binary::is_same(&current, &installed);
-    let is_installed = is_same && (!is_system || is_protected(&current, &installed));
+    #[cfg(unix)]
+    let is_installed = is_same && (!is_system || files::check_root_only(&current).is_ok());
+    #[cfg(not(unix))]
+    let is_installed = is_same;
     let from = if is_same { installed.clone() } else { current };
     Ok((installed, (!is_installed).then_some(from)))
 }
 
-/// Returns where the service's copy of the binary goes, with `fallback` for an unsafe directory.
+/// Returns where the binary's copy goes: the fallback if others can change the usual place.
 #[cfg_attr(
     not(unix),
     allow(clippy::unnecessary_wraps, reason = "only Unix checks the directory")
 )]
-fn install_path(target: &Target<'_>, fallback: &Path) -> Result<PathBuf, Error> {
-    let usual = &target.paths.binary;
-    let copy = target.binary_copy();
+fn install_path(target: &Target<'_>) -> Result<PathBuf, Error> {
+    let (usual, copy) = (&target.paths.binary, target.binary_copy());
     #[cfg(unix)]
     if target.scope == Scope::System {
         let is_safe = |path: &Path| {
@@ -666,23 +676,22 @@ fn install_path(target: &Target<'_>, fallback: &Path) -> Result<PathBuf, Error> 
                 .is_none_or(|dir| files::check_root_only(dir).is_ok())
         };
         if let Some(copy) = copy.filter(|path| is_safe(path)) {
-            return Ok(copy);
+            return Ok(copy.to_path_buf());
         }
         let dir = usual.parent().unwrap_or(Path::new("/"));
-        return match files::check_root_only(dir) {
-            Ok(()) => Ok(usual.clone()),
-            Err(_) if is_safe(fallback) => Ok(fallback.to_path_buf()),
-            Err(err) => Err(err),
+        return match (files::check_root_only(dir), &target.paths.fallback_binary) {
+            (Ok(()), _) => Ok(usual.clone()),
+            (Err(_), Some(fallback)) if is_safe(fallback) => Ok(fallback.clone()),
+            (Err(err), _) => Err(err),
         };
     }
-    let _ = fallback;
-    Ok(copy.unwrap_or_else(|| usual.clone()))
+    Ok(copy.unwrap_or(usual).to_path_buf())
 }
 
 /// Returns a note if a system service runs its copy from the fallback directory.
 fn fallback_note(target: &Target<'_>, binary: &Path) -> Option<String> {
     let dir = target.paths.binary.parent()?;
-    let is_fallback = *binary == Paths::opt_binary(&target.daemon.name);
+    let is_fallback = target.paths.fallback_binary.as_deref() == Some(binary);
     #[cfg(unix)]
     let is_fallback = is_fallback && files::check_root_only(dir).is_err();
     is_fallback.then(|| {
@@ -839,7 +848,16 @@ fn step_commands(
     let manager = target.manager;
     match step {
         Step::Stop => manager.step_commands(ServiceStep::Stop, target, shell),
-        Step::CopyBinary { from, to } => shell.copy_binary(from, to),
+        Step::CopyBinary { from, to } => {
+            // As in `run_step`, an uninstall keeps a binary the user put in place.
+            let record = (from != to).then(|| format!("{}\n", to.display()));
+            let record = record.map(|text| shell.write_file(&target.copy_record_file(), &text));
+            [shell.copy_binary(from, to)]
+                .into_iter()
+                .chain(record)
+                .flatten()
+                .collect()
+        }
         Step::CreateDataDir { path } => manager.create_data_dir_commands(target, path, shell),
         Step::WriteDefinition { path, contents } => match definition {
             Some([program, args @ ..]) => {
@@ -857,11 +875,7 @@ fn step_commands(
             manager.step_commands(ServiceStep::RemoveFirewallRules, target, shell)
         }
         Step::RemoveDefinition { path } => manager.remove_definition_commands(target, path, shell),
-        Step::RemoveBinary { path } => {
-            let mut commands = shell.remove_binary(path);
-            commands.push(shell.remove_file(&target.copy_record_file()));
-            commands
-        }
+        Step::RemoveBinary { path } => shell.remove_binary(path),
         Step::RemoveRecord { path } => vec![shell.remove_file(path)],
         Step::RemoveLog { path } => {
             let previous = platform::previous_log(path);
@@ -913,13 +927,13 @@ fn run_step(step: &Step, target: &Target<'_>) -> Result<(), Error> {
         Step::RemoveDefinition { path } => manager.remove_definition(target, path),
         Step::RemoveBinary { path } => {
             binary::remove(path)?;
-            // The directories an install made under /opt go too, if nothing else is in them.
-            if *path == Paths::opt_binary(&target.daemon.name) {
+            // The directories an install made for the fallback go too, if nothing else is in them.
+            if target.paths.fallback_binary.as_ref() == Some(path) {
                 for dir in path.ancestors().skip(1).take(2) {
                     fs::remove_dir(dir).ok();
                 }
             }
-            files::remove_file(&target.copy_record_file())
+            Ok(())
         }
         Step::RemoveRecord { path } => files::remove_file(path),
         Step::RemoveLog { path } => {
@@ -947,19 +961,6 @@ fn kept_note(data_dir: Option<&Path>, config_dir: Option<&Path>) -> Option<Strin
         (None, None) => return None,
     };
     Some(note)
-}
-
-/// Returns whether only root can replace `binary`, or on Windows whether it is `installed`.
-fn is_protected(binary: &Path, installed: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        let _ = installed;
-        files::check_root_only(binary).is_ok()
-    }
-    #[cfg(not(unix))]
-    {
-        binary::is_same(binary, installed)
-    }
 }
 
 /// Returns the arguments quoted for the user to read.
@@ -1107,6 +1108,7 @@ mod tests {
             scope: Scope::User,
             paths: Paths {
                 binary: dir.join("bin").join("hello"),
+                fallback_binary: None,
                 definition: Some(dir.join("hello.service")),
                 dirs: Dirs {
                     data: dir.join("data"),
@@ -1122,7 +1124,7 @@ mod tests {
     #[test]
     fn install_over_a_running_service_restarts_it_last() {
         let dir = tempfile::tempdir().unwrap();
-        let daemon = Daemon::new("hello").version("1.2.0");
+        let daemon = Daemon::new("hello").version("1.2.0").in_place(false);
         let target = setup_target(&daemon, dir.path(), RunState::Running);
         let paths = target.paths.clone();
 
@@ -1131,12 +1133,12 @@ mod tests {
         assert_eq!(
             plan.steps(),
             [
+                Step::CreateDataDir {
+                    path: paths.dirs.data.clone(),
+                },
                 Step::CopyBinary {
                     from: env::current_exe().unwrap(),
                     to: paths.binary,
-                },
-                Step::CreateDataDir {
-                    path: paths.dirs.data.clone(),
                 },
                 Step::WriteDefinition {
                     path: dir.path().join("hello.service"),
@@ -1206,10 +1208,6 @@ mod tests {
         let plan =
             Plan::install(setup_target(&daemon, dir.path(), RunState::Unknown), false).unwrap();
 
-        assert!(matches!(
-            plan.steps().first(),
-            Some(Step::CopyBinary { .. })
-        ));
         assert!(!plan.steps().contains(&Step::Stop));
         assert!(!plan.is_manual_install());
     }
@@ -1217,7 +1215,7 @@ mod tests {
     #[test]
     fn manual_install_copies_this_binary() {
         let dir = tempfile::tempdir().unwrap();
-        let daemon = Daemon::new("hello");
+        let daemon = Daemon::new("hello").in_place(false);
         let target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
         let (binary, data_dir) = (target.paths.binary.clone(), target.paths.dirs.data.clone());
         let current = env::current_exe().unwrap();
@@ -1227,11 +1225,11 @@ mod tests {
         assert_eq!(
             plan.steps(),
             [
+                Step::CreateDataDir { path: data_dir },
                 Step::CopyBinary {
                     from: current,
                     to: binary.clone(),
                 },
-                Step::CreateDataDir { path: data_dir },
                 Step::WriteDefinition {
                     path: dir.path().join("hello.service"),
                     contents: "definition".into(),
@@ -1268,20 +1266,17 @@ mod tests {
     #[test]
     fn manual_system_install_copies_a_binary_others_can_change() {
         let dir = tempfile::tempdir().unwrap();
-        let daemon = Daemon::new("hello");
+        let daemon = Daemon::new("hello").in_place(false);
         let mut target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
         target.scope = Scope::System;
         target.paths.binary = PathBuf::from("/usr/bin/n0-daemon-test-hello");
 
         let plan = Plan::install(target, true).unwrap();
 
-        assert_eq!(
-            plan.steps().first(),
-            Some(&Step::CopyBinary {
-                from: env::current_exe().unwrap(),
-                to: PathBuf::from("/usr/bin/n0-daemon-test-hello"),
-            })
-        );
+        assert!(plan.steps().contains(&Step::CopyBinary {
+            from: env::current_exe().unwrap(),
+            to: PathBuf::from("/usr/bin/n0-daemon-test-hello"),
+        }));
     }
 
     #[cfg(unix)]
@@ -1300,10 +1295,11 @@ mod tests {
     #[test]
     fn script_lists_each_step_with_its_commands() {
         let dir = tempfile::tempdir().unwrap();
-        let daemon = Daemon::new("hello").version("1.2.0");
+        let daemon = Daemon::new("hello").version("1.2.0").in_place(false);
         let target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
         let data_dir = target.paths.dirs.data.to_string_lossy().into_owned();
         let quoted = Shell::new(Scope::User).quote(&data_dir);
+        let binary = target.paths.binary.display().to_string();
 
         let script = Plan::install(target, true).unwrap().script();
 
@@ -1311,15 +1307,17 @@ mod tests {
             script.starts_with("# This script installs hello 1.2.0 as a user service.\n"),
             "{script}"
         );
-        assert!(script.contains("\n# 1. Copy "), "{script}");
+        assert!(script.contains("\n# 2. Copy "), "{script}");
         assert!(script.contains("\n# 3. Write "), "{script}");
         assert!(
             script.contains("\n# 4. Register the service\nfake Register\n"),
             "{script}"
         );
         if cfg!(unix) {
-            let create = format!("# 2. Create the data directory {data_dir}\nmkdir -p {quoted}\n");
+            let create = format!("# 1. Create the data directory {data_dir}\nmkdir -p {quoted}\n");
             assert!(script.contains(&create), "{script}");
+            let record = format!("hello.copied <<'EOF'\n{binary}\nEOF\n");
+            assert!(script.contains(&record), "{script}");
             assert!(script.contains("<<'EOF'\ndefinition\nEOF\n"), "{script}");
         }
     }
@@ -1734,8 +1732,9 @@ mod tests {
     fn uninstall_removes_the_binary_its_copy_record_names() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");
-        let target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
+        let mut target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
         let (binary, record) = (dir.path().join("opt/hello"), target.copy_record_file());
+        target.paths.fallback_binary = Some(binary.clone());
         fs::create_dir_all(binary.parent().unwrap()).unwrap();
         fs::write(&binary, "binary").unwrap();
         fs::create_dir_all(record.parent().unwrap()).unwrap();
@@ -1744,14 +1743,25 @@ mod tests {
         let plan = Plan::uninstall(target, false).unwrap();
         plan.apply_with(|_, _| {}).unwrap();
 
-        assert_eq!(
-            plan.steps(),
-            [Step::RemoveBinary {
-                path: binary.clone()
-            }]
-        );
         assert!(!binary.exists());
         assert!(!record.exists());
+    }
+
+    #[test]
+    fn uninstall_removes_a_copy_record_whose_binary_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let target = setup_target(&daemon, dir.path(), RunState::Stopped);
+        let record = target.copy_record_file();
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(&record, format!("{}\n", target.paths.binary.display())).unwrap();
+
+        let plan = Plan::uninstall(target, false).unwrap();
+
+        assert!(
+            plan.steps()
+                .ends_with(&[Step::RemoveRecord { path: record }])
+        );
     }
 
     #[cfg(unix)]
@@ -1761,9 +1771,10 @@ mod tests {
         let daemon = Daemon::new("hello");
         let mut target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
         target.scope = Scope::System;
-        let fallback = Path::new("/usr/bin/n0-daemon-test-hello");
+        let fallback = PathBuf::from("/usr/bin/n0-daemon-test-hello");
+        target.paths.fallback_binary = Some(fallback.clone());
 
-        assert_eq!(install_path(&target, fallback).unwrap(), fallback);
+        assert_eq!(install_path(&target).unwrap(), fallback);
     }
 
     #[cfg(unix)]
@@ -1774,23 +1785,28 @@ mod tests {
         let mut target = setup_target(&daemon, dir.path(), RunState::Stopped);
         target.scope = Scope::System;
         target.paths.binary = PathBuf::from("/usr/local/bin/n0-daemon-test-hello");
-        let copy = Path::new("/usr/bin/n0-daemon-test-hello");
+        let copy = PathBuf::from("/usr/bin/n0-daemon-test-hello");
+        target.paths.fallback_binary = Some(copy.clone());
         fs::create_dir_all(&target.paths.dirs.data).unwrap();
         fs::write(target.copy_record_file(), format!("{}\n", copy.display())).unwrap();
 
-        let fallback = Path::new("/nonexistent-fallback/n0-daemon-test-hello");
-        assert_eq!(install_path(&target, fallback).unwrap(), copy);
+        assert_eq!(install_path(&target).unwrap(), copy);
     }
 
     #[test]
-    fn binary_copy_skips_a_record_of_another_program() {
+    fn binary_copy_skips_a_record_outside_the_places_an_install_copies_to() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");
         let target = setup_target(&daemon, dir.path(), RunState::Stopped);
         fs::create_dir_all(&target.paths.dirs.data).unwrap();
-        fs::write(target.copy_record_file(), "/usr/bin/sudo\n").unwrap();
+        let record = |path: &str| fs::write(target.copy_record_file(), path).unwrap();
 
-        assert_eq!(target.binary_copy(), None);
+        record("/etc/cron.daily/hello\n");
+        let elsewhere = target.binary_copy().map(Path::to_path_buf);
+        record(&format!("{}\r\n", target.paths.binary.display()));
+
+        assert_eq!(elsewhere, None);
+        assert_eq!(target.binary_copy(), Some(target.paths.binary.as_path()));
     }
 
     #[test]

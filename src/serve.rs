@@ -193,6 +193,7 @@ mod tests {
             scope: Some(Scope::User),
             paths: Some(Paths {
                 binary: dir.join("hello"),
+                fallback_binary: None,
                 definition: None,
                 dirs: Dirs {
                     data: dir.to_path_buf(),

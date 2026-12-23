@@ -966,6 +966,7 @@ mod tests {
         let path = |name: &str| dir.path().join(name);
         let paths = |name: &str| Paths {
             binary: path(name),
+            fallback_binary: None,
             definition: Some(path(&format!("{name}.service"))),
             dirs: Dirs {
                 data: path(&format!("{name}-data")),

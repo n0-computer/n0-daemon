@@ -344,6 +344,7 @@ mod tests {
         let home = Path::new("/Users/A & B");
         let paths = Paths {
             binary: home.join(".local/bin/pigeons"),
+            fallback_binary: None,
             definition: Some(home.join("Library/LaunchAgents/pigeons.plist")),
             dirs: Dirs {
                 data: home.join("Library/Application Support/pigeons"),
