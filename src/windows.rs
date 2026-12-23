@@ -199,7 +199,7 @@ impl ServiceManager for WindowsService {
     }
 
     /// Creates or checks the system data directory, so only administrators can change it.
-    fn create_data_dir(&self, _target: &Target<'_>, path: &Path) -> Result<(), Error> {
+    fn create_data_dir(&self, target: &Target<'_>, path: &Path) -> Result<(), Error> {
         if let Some(parent) = path.parent() {
             files::create_dir(parent)?;
         }
@@ -211,14 +211,20 @@ impl ServiceManager for WindowsService {
         }
         check_trust(path)?;
         descriptor.set(path)?;
-        check_contents(path)
+        check_contents(path)?;
+        // The account of an installed service keeps its access, because the service keeps
+        // running until the restart. Windows knows the account only once the service exists.
+        if let Ok(sid) = account_sid(&account(target.daemon)) {
+            grant_modify(path, &sid)?;
+        }
+        Ok(())
     }
 
     fn create_data_dir_commands(
         &self,
-        _target: &Target<'_>,
+        target: &Target<'_>,
         path: &Path,
-        _shell: Shell,
+        shell: Shell,
     ) -> Vec<String> {
         // PowerShell reads a method's argument as an expression, so the path must be
         // a quoted string.
@@ -244,7 +250,10 @@ impl ServiceManager for WindowsService {
             format!(
                 "if ($untrusted) {{ throw \"$($untrusted.FullName) is a link, or belongs to a \
                  user who is not an administrator. Remove it first.\" }} \
-                 else {{ Set-Acl -LiteralPath {dir} -AclObject $acl }}"
+                 else {{ Set-Acl -LiteralPath {dir} -AclObject $acl; if (Get-Service -Name {name} \
+                 -ErrorAction SilentlyContinue) {{ {grant} }} }}",
+                name = shell.quote(&target.daemon.name),
+                grant = grant_command(target, shell)
             ),
         ]
     }
@@ -548,8 +557,6 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
         .collect::<Vec<_>>()
         .join("/");
     let reset = FAILURE_RESET_PERIOD.as_secs().to_string();
-    let grant = format!("{account}:(OI)(CI)M");
-    let data_dir = target.paths.dirs.data.to_string_lossy();
     commands.extend([
         shell.command(
             "sc.exe",
@@ -572,9 +579,16 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
         ),
         shell.command("sc.exe", ["failureflag", name, "1"]),
         environment_command(daemon, shell),
-        shell.command("icacls.exe", [data_dir.as_ref(), "/grant", &grant]),
+        grant_command(target, shell),
     ]);
     commands
+}
+
+/// Returns the PowerShell command to let the service's account change its data directory.
+fn grant_command(target: &Target<'_>, shell: Shell) -> String {
+    let grant = format!("{}:(OI)(CI)M", account(target.daemon));
+    let data_dir = target.paths.dirs.data.to_string_lossy();
+    shell.command("icacls.exe", [data_dir.as_ref(), "/grant", &grant])
 }
 
 /// Returns the PowerShell command for what [`set_environment`] does.

@@ -228,6 +228,7 @@ jobs:
           data=$(sed -n 's/^ *Data: //p' status.txt)
           echo "installed binary: $installed, unit: $unit, data: $data"
           test -n "$installed"
+          test -n "$unit"
           test -n "$data"
           # On Windows a PowerShell process in the background removes the
           # running binary once the uninstall exits, so the test waits for it.
@@ -285,5 +286,6 @@ jobs:
           target/debug/examples/hello daemon status --$SCOPE > status.txt || code=$?
           cat status.txt
           test "$code" -eq 4
-          test ! -e "$installed"
+          # A manual install writes no copy record, so the removal keeps the binary.
+          test -e "$installed"
           test ! -e "$data"

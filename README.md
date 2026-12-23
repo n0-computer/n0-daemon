@@ -101,7 +101,7 @@ See [`examples/hello.rs`](examples/hello.rs) for a complete program.
 | Command | What it does |
 | --- | --- |
 | `install` | Copies the binary into place, then installs and starts the service. From a newer binary, it updates the service. |
-| `uninstall` | Removes the service, its cache, and the binary if an install copied it. `--purge` also removes its data, config and log. |
+| `uninstall` | Removes the service, its cache, and the binary `install` copied, but not a binary copied by hand. `--purge` also removes its data, config and log. |
 | `start`, `stop`, `restart` | Controls the installed service. `stop --if-installed` succeeds if there is nothing to stop, as `uninstall --if-installed` does. |
 | `status` | Shows each installed scope like `systemctl status`. Exits with 3 when the service does not run, and 4 when it is not installed. |
 | `logs` | Prints the service's log. `-n N` prints the last lines, and `-f` keeps printing new ones. |
@@ -128,7 +128,7 @@ These `Daemon` options change what the service does:
 | --- | --- |
 | `start_record(true)` | The service records its version and arguments when it starts. `status` shows the version, and an update plan names the arguments it changes. |
 | `start_after("sshd")` | The Linux system service starts after sshd. Other platforms and user services ignore it. |
-| `sandbox(true)` | The Linux system service runs in a systemd sandbox. The file system is read-only for it, except its data and cache directories and a private `/tmp`, and it sees no home directories. As root it can still ask other services through their sockets to change the system, so pair it with `dynamic_user(true)` if the daemon can run as a temporary user. |
+| `sandbox(true)` | The Linux system service runs in a systemd sandbox. The file system is read-only for it, except its data and cache directories and a private `/tmp`. It sees no home directories. As root it can still ask other services through their sockets to change the system, so pair it with `dynamic_user(true)` if the daemon can run as a temporary user. |
 | `dynamic_user(true)` | The Linux system service runs as a temporary user that systemd creates, and not as root. It can still bind ports below 1024. |
 | `cache(true)` | The daemon gets a cache directory, in `Dirs::cache`. Every uninstall removes it. |
 | `only_scope(Scope::User)` | The daemon installs only as a user service. `--system` fails, and `status` shows only the user service. |
@@ -220,6 +220,8 @@ packages them later. n0-daemon keeps the two apart:
 
 - The script writes the service definition with `definition -o`. Run the
   command without `-o` to read the definition first.
+- The script keeps no record of the binary it copies, so an uninstall keeps the
+  binary. Remove it yourself.
 - On Windows the script is for PowerShell.
 
 ### Linux

@@ -606,7 +606,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::Dirs;
+    use crate::{Dirs, script::Runner};
 
     fn paths() -> Paths {
         Paths {
@@ -887,13 +887,12 @@ mod tests {
         let user = setup_target(&daemon, Scope::User);
         let system = setup_target(&daemon, Scope::System);
 
-        let register =
-            Systemd.step_commands(ServiceStep::Register, &user, Shell::Sh { is_sudo: false });
-        let start = Systemd.step_commands(ServiceStep::Start, &system, Shell::Sh { is_sudo: true });
+        let register = Systemd.step_commands(ServiceStep::Register, &user, Shell::Sh(Runner::User));
+        let start = Systemd.step_commands(ServiceStep::Start, &system, Shell::Sh(Runner::Sudo));
         let remove = Systemd.remove_definition_commands(
             &system,
             Path::new("/etc/systemd/system/pigeons.service"),
-            Shell::Sh { is_sudo: true },
+            Shell::Sh(Runner::Sudo),
         );
 
         assert_eq!(

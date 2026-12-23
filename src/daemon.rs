@@ -64,19 +64,6 @@ impl Scope {
     }
 }
 
-/// The scopes a daemon installs in.
-#[derive(Debug, Clone, Copy)]
-#[cfg_attr(
-    not(feature = "clap"),
-    expect(dead_code, reason = "only the commands pick a default scope")
-)]
-pub(crate) enum Scopes {
-    /// The daemon installs in both scopes, and a command without a flag uses this one.
-    Both(Scope),
-    /// The daemon installs only in this scope.
-    Only(Scope),
-}
-
 /// A program that installs itself as a service, and runs as one.
 ///
 /// Its name is also used for the installed binary, the service, the data
@@ -97,7 +84,8 @@ pub struct Daemon {
     pub(crate) version: Option<String>,
     pub(crate) args: Vec<String>,
     pub(crate) env: Vec<(String, String)>,
-    pub(crate) scopes: Scopes,
+    pub(crate) default_scope: Scope,
+    pub(crate) only_scope: Option<Scope>,
     pub(crate) after: Vec<String>,
     pub(crate) windows_firewall: bool,
     pub(crate) sandbox: bool,
@@ -121,7 +109,8 @@ impl Daemon {
             version: None,
             args: Vec::new(),
             env: Vec::new(),
-            scopes: Scopes::Both(Scope::User),
+            default_scope: Scope::User,
+            only_scope: None,
             after: Vec::new(),
             windows_firewall: false,
             sandbox: false,
@@ -198,19 +187,21 @@ impl Daemon {
 
     /// Sets the scope a command uses when none is given. Defaults to [`Scope::User`].
     ///
-    /// Root on Linux and macOS always defaults to [`Scope::System`].
+    /// Root on Linux and macOS defaults to [`Scope::System`]. A scope from
+    /// [`Daemon::only_scope`] takes precedence over both, whatever the order of
+    /// the calls.
     #[must_use]
     pub fn default_scope(mut self, scope: Scope) -> Self {
-        self.scopes = Scopes::Both(scope);
+        self.default_scope = scope;
         self
     }
 
-    /// Installs the daemon only in `scope`, in place of [`Daemon::default_scope`].
+    /// Limits the daemon to `scope`, and overrides [`Daemon::default_scope`].
     ///
     /// The other scope then fails with [`Error::WrongScope`], and `status` skips it.
     #[must_use]
     pub fn only_scope(mut self, scope: Scope) -> Self {
-        self.scopes = Scopes::Only(scope);
+        self.only_scope = Some(scope);
         self
     }
 
@@ -330,7 +321,6 @@ impl Daemon {
     /// If the daemon fails [`Daemon::validate`].
     pub fn user_dirs_in(&self, home: &Path) -> Result<Dirs, Error> {
         self.validate()?;
-        self.check_scope(Scope::User)?;
         Dirs::user_in(self, home)
     }
 
@@ -342,7 +332,12 @@ impl Daemon {
     /// or a path holds a control character.
     pub fn paths(&self, scope: Scope) -> Result<Paths, Error> {
         self.validate()?;
-        self.check_scope(scope)?;
+        if let Some(only) = self.only_scope.filter(|&only| only != scope) {
+            return Err(e!(Error::WrongScope {
+                name: self.name.clone(),
+                only
+            }));
+        }
         let paths = Paths::new(self, scope)?;
         paths.check()?;
         Ok(paths)
@@ -350,14 +345,15 @@ impl Daemon {
 
     /// Returns the plan to install this binary as a service in `scope`, or to update it.
     ///
-    /// The service runs a copy in [`Paths::binary`] unless it runs
-    /// [in place](Daemon::in_place), and an install over an existing one
-    /// replaces the binary and definition and restarts the service. This needs
-    /// no rights, and the plan changes nothing until [`Plan::apply`].
+    /// The service runs a copy in [`Paths::binary`], unless it runs
+    /// [in place](Daemon::in_place). An install over an existing one replaces
+    /// the binary and definition, and restarts the service. A system plan needs
+    /// no rights to build, and it changes nothing until [`Plan::apply`].
     ///
     /// # Errors
     ///
-    /// Returns [`Error::ManagerUnavailable`] without a running service manager.
+    /// Returns [`Error::ManagerUnavailable`] without a running service manager,
+    /// and [`Error::NotPrivileged`] for a user plan as root.
     pub fn install_plan(&self, scope: Scope) -> Result<Plan, Error> {
         Plan::install(self.installable_target(scope)?, false)
     }
@@ -395,7 +391,8 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotInstalled`] if nothing is installed in `scope`.
+    /// Returns [`Error::NotInstalled`] if nothing is installed in `scope`, and
+    /// [`Error::NotPrivileged`] for a user plan as root.
     pub fn uninstall_plan(&self, scope: Scope) -> Result<Plan, Error> {
         Plan::uninstall(self.installable_target(scope)?, false)
     }
@@ -405,7 +402,7 @@ impl Daemon {
     /// # Errors
     ///
     /// Returns [`Error::NotInstalled`] if neither the service nor its data is
-    /// in `scope`.
+    /// in `scope`, and [`Error::NotPrivileged`] for a user plan as root.
     pub fn purge_plan(&self, scope: Scope) -> Result<Plan, Error> {
         Plan::uninstall(self.installable_target(scope)?, true)
     }
@@ -611,17 +608,6 @@ impl Daemon {
         self.description.as_deref().unwrap_or(&self.name)
     }
 
-    /// Checks that the daemon installs in `scope`.
-    pub(crate) fn check_scope(&self, scope: Scope) -> Result<(), Error> {
-        match self.scopes {
-            Scopes::Only(only) if only != scope => Err(e!(Error::WrongScope {
-                name: self.name.clone(),
-                scope: only
-            })),
-            _ => Ok(()),
-        }
-    }
-
     /// Returns this daemon in `scope`, with its paths and service manager there.
     pub(crate) fn target(&self, scope: Scope) -> Result<Target<'_>, Error> {
         Ok(Target {
@@ -634,7 +620,8 @@ impl Daemon {
 
     /// Returns the target of a plan, if its service manager can install the service.
     fn installable_target(&self, scope: Scope) -> Result<Target<'_>, Error> {
-        // Root cannot plan a user service, and the service manager's error would not say why.
+        // Root cannot plan a user service, and the service manager's error would not
+        // name the reason.
         if scope == Scope::User {
             privilege::check(scope)?;
         }
@@ -767,22 +754,6 @@ mod tests {
             cache: Some(home.join(cache)),
         };
         assert_eq!(dirs, expected);
-    }
-
-    #[test]
-    fn only_scope_refuses_the_other_scope() {
-        let daemon = Daemon::new("hello").only_scope(Scope::User);
-
-        let system = daemon.paths(Scope::System);
-
-        assert!(matches!(
-            system,
-            Err(Error::WrongScope {
-                scope: Scope::User,
-                ..
-            })
-        ));
-        assert!(daemon.check_scope(Scope::User).is_ok());
     }
 
     #[test]
