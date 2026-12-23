@@ -1,12 +1,11 @@
 [Code]
-// n0-daemon wrote this file for the package.
-// The section header comes first, so that the file starts the same in
-// any section. Include it after [Setup] with: #include "n0-daemon.iss"
-// It handles PrepareToInstall, CurStepChanged and InitializeUninstall, so the
-// app's script must not. To stop an older helper first, #define N0DaemonBeforeStop
-// and write a function N0DaemonBeforeStop(): String before the include. It
-// returns '' to go on, or the reason to stop Setup.
-// The build defines N0Binary, N0Command, N0Display and N0AfterInstall before the include.
+// n0-daemon wrote this file for the package. The section header comes first,
+// so that the file starts the same after any section. The build defines
+// N0Binary, N0Command, N0Display and N0AfterInstall before it includes this file.
+// Event attributes let the app's own script handle the same events.
+#if Ver < EncodeVer(6, 0, 0)
+  #error n0-daemon.iss needs Inno Setup 6 or newer, for event attributes
+#endif
 
 function N0DaemonRun(const Params: String): Boolean;
 var
@@ -27,14 +26,10 @@ begin
 end;
 
 // Stops an older version before Setup replaces its files.
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+<event('PrepareToInstall')>
+function N0DaemonPrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-#ifdef N0DaemonBeforeStop
-  Result := N0DaemonBeforeStop();
-  if Result <> '' then
-    Exit;
-#endif
   if FileExists(ExpandConstant('{app}\{#N0Binary}')) then
     if N0DaemonHasStop() then
       if not N0DaemonRun('{#N0Command} stop --user --if-installed') then
@@ -42,7 +37,8 @@ begin
 end;
 
 // Installs the service from the installed binary, then runs the app's own steps.
-procedure CurStepChanged(CurStep: TSetupStep);
+<event('CurStepChanged')>
+procedure N0DaemonCurStepChanged(CurStep: TSetupStep);
 var
   Done: Boolean;
 begin
@@ -56,7 +52,8 @@ begin
 end;
 
 // Removes the service before Setup removes the files.
-function InitializeUninstall(): Boolean;
+<event('InitializeUninstall')>
+function N0DaemonInitializeUninstall(): Boolean;
 begin
   Result := N0DaemonRun('{#N0Command} uninstall --user --yes --if-installed');
   if not Result then
