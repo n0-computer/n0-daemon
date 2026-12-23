@@ -172,9 +172,11 @@ impl Shell {
                 };
                 format!("{writer} <<'{delimiter}'\n{contents}{delimiter}")
             }
+            // A method reads its argument as an expression, so the path is a string literal.
             // A here-string ends at a line starting with `'@`, and drops the newline before it.
             Shell::PowerShell => {
-                format!("[IO.File]::WriteAllText({quoted}, @'\n{contents}\n'@)")
+                let path = literal(&path.to_string_lossy());
+                format!("[IO.File]::WriteAllText({path}, @'\n{contents}\n'@)")
             }
         });
         commands
@@ -375,7 +377,7 @@ mod tests {
             commands,
             [format!(
                 "[IO.File]::WriteAllText({}, @'\nversion=1\n\n'@)",
-                Shell::PowerShell.quote(&path.to_string_lossy())
+                literal(&path.to_string_lossy())
             )]
         );
     }
