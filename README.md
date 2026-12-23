@@ -30,7 +30,7 @@ $ ~/Downloads/hello daemon install --manual --user
 # Nothing has run yet. Read the commands, then run them yourself.
 
 # 1. Copy /home/me/Downloads/hello to /home/me/.local/bin/hello
-install -m 0755 /home/me/Downloads/hello /home/me/.local/bin/hello
+install -D -m 0755 /home/me/Downloads/hello /home/me/.local/bin/hello
 
 # 2. Write /home/me/.config/systemd/user/hello.service to run `/home/me/.local/bin/hello run`
 /home/me/.local/bin/hello daemon definition --user -o /home/me/.config/systemd/user/hello.service

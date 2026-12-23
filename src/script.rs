@@ -114,6 +114,11 @@ impl Shell {
         let old = binary::old_path(to);
         let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
         match self {
+            // GNU and busybox `install -D` make the directories with mode 0755, whatever the
+            // umask of root is. The BSD one on macOS has no `-D`.
+            Shell::Sh { .. } if cfg!(target_os = "linux") => {
+                commands = vec![self.command("install", ["-D", "-m", "0755", &from, &to])];
+            }
             Shell::Sh { .. } => commands.push(self.command("install", ["-m", "0755", &from, &to])),
             Shell::PowerShell => {
                 let (from, to) = (self.quote(&from), self.quote(&to));
@@ -313,13 +318,14 @@ mod tests {
 
         let copy = Shell::Sh { is_sudo: true }.copy_binary(Path::new("/tmp/x"), path);
 
-        assert_eq!(
-            copy,
-            [
-                "sudo mkdir -p /nonexistent-n0-daemon-test",
-                "sudo install -m 0755 /tmp/x /nonexistent-n0-daemon-test/x"
-            ]
-        );
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                copy,
+                ["sudo install -D -m 0755 /tmp/x /nonexistent-n0-daemon-test/x"]
+            );
+        } else {
+            assert_eq!(copy[0], "sudo mkdir -p /nonexistent-n0-daemon-test");
+        }
     }
 
     #[test]
