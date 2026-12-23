@@ -43,7 +43,7 @@ Paths are relative to `package.toml`, and
 | `executable` | A desktop program of the app. The macOS app opens it, and Windows gets a Start menu entry for it. |
 | `after-install` | Commands of the binary to run after each install, such as `[["control", "pair-gui"]]`. |
 | `[linux]` `formats` | `["tar.gz"]` by default. |
-| `[macos]` `formats`, `icon`, `info` | `formats` defaults to `["pkg", "tar.gz"]`. `info` adds keys to `Info.plist`. The app must set `Daemon::bundle_identifier`. |
+| `[macos]` `formats`, `icon`, `info` | `formats` defaults to `["pkg", "tar.gz"]`. `info` adds keys to `Info.plist`. The app must set `Daemon::identifier`, which is also the app's bundle id. |
 | `[macos]` `start-stop`, `hooks` | `start-stop = false` leaves out Start and Stop. `hooks` are the app's own `preinstall` and `postinstall` scripts. |
 | `[windows]` `formats`, `app-id`, `publisher`, `icon`, `extra` | `formats` defaults to `["setup", "zip"]`. The setup program needs `app-id`, a GUID. Setup finds an installed version by it, so it must never change. |
 | `[windows]` `start-name`, `stop-name`, `run` | The Start and Stop entries of the Start menu, and entries Setup offers to open after the install. A `run` entry with `shortcut = "<name>"` is also a Start menu entry. |

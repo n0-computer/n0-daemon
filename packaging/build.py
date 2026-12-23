@@ -240,13 +240,12 @@ class App:
                          "Change it with Daemon::display_name.")
         return self.info
 
-    def bundle_identifier(self):
-        """Returns the daemon's bundle identifier, and refuses a daemon without one."""
-        bundle = self.package_info().get("bundle_identifier")
-        if bundle is None:
-            sys.exit("failed: the macOS app needs a bundle identifier. Set it in the app with "
-                     "Daemon::bundle_identifier.")
-        return bundle
+    def identifier(self):
+        """Returns the daemon's identifier, the bundle id of the macOS app, and refuses a daemon without one."""
+        identifier = self.package_info().get("identifier")
+        if identifier is None:
+            sys.exit("failed: the macOS pkg needs an identifier. Set it in the app with Daemon::identifier.")
+        return identifier
 
     def units(self):
         """Returns the system and user units of the binary in /usr/bin."""
@@ -431,7 +430,7 @@ class App:
         plist = {
             # A desktop program opens from the Dock. The daemon alone stays out of it.
             "CFBundleExecutable": self.config.get("executable", self.name),
-            "CFBundleIdentifier": self.bundle_identifier(),
+            "CFBundleIdentifier": self.identifier(),
             "CFBundleName": self.package_info()["display_name"],
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": self.version,
@@ -476,7 +475,7 @@ class App:
                   executable=True)
         for hook, path in macos.get("hooks", {}).items():
             shutil.copy2(self.path(path), scripts / f"app-{hook}")
-        identifier = f"{self.bundle_identifier()}.user"
+        identifier = f"{self.identifier()}.user"
         components = work / "components.plist"
         subprocess.run(["pkgbuild", "--analyze", "--root", str(payload), str(components)], check=True)
         settings = plistlib.loads(components.read_bytes())
