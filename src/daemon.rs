@@ -233,8 +233,8 @@ impl Daemon {
     /// Runs the Linux system service in a systemd sandbox.
     ///
     /// The file system is then read-only for it, except its data and cache
-    /// directories and a private `/tmp`, and it sees no home directories. A
-    /// daemon reading files such as SSH keys must not use it. As root, unless
+    /// directories and a private `/tmp`. It sees no home directories. A daemon
+    /// reading files such as SSH keys must not use it. As root, unless
     /// [`Daemon::dynamic_user`] is set, it can still change the system through
     /// other services' sockets. Its only capability is to bind ports below 1024.
     #[must_use]
@@ -634,6 +634,10 @@ impl Daemon {
 
     /// Returns the target of a plan, if its service manager can install the service.
     fn installable_target(&self, scope: Scope) -> Result<Target<'_>, Error> {
+        // Root cannot plan a user service, and the service manager's error would not say why.
+        if scope == Scope::User {
+            privilege::check(scope)?;
+        }
         let target = self.target(scope)?;
         target.manager.check_installable(&target)?;
         Ok(target)

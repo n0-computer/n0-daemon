@@ -97,7 +97,8 @@ impl Shell {
         missing.reverse();
         let command = match self {
             // Each missing directory gets mode 0755 under any umask, as a system binary's
-            // directory needs. Some `install -d` make the parents of the last from the umask.
+            // directory needs. Some `install -d` give the parents of the last directory the
+            // umask's mode, so the command names every missing directory.
             Shell::Sh { .. } => {
                 let args = ["-d", "-m", "0755"]
                     .into_iter()
