@@ -1692,6 +1692,18 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_refuses_a_cache_that_holds_the_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello");
+        let mut target = setup_target(&daemon, dir.path(), RunState::Stopped);
+        target.paths.dirs.cache = Some(dir.path().to_path_buf());
+
+        let err = Plan::uninstall(target, false).unwrap_err();
+
+        assert!(matches!(err, Error::InsecureDirectory { .. }), "{err}");
+    }
+
+    #[test]
     fn a_lone_log_counts_as_installed_only_for_a_purge() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello");

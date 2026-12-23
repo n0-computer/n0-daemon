@@ -26,11 +26,19 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// Checks that no path holds a control character, so each fits into a definition or a script.
+    /// Checks that the paths fit into definitions, and that the cache holds no data or config.
     pub(crate) fn check(&self) -> Result<(), Error> {
-        let required = [&self.binary, &self.dirs.data, &self.dirs.config];
+        let dirs = &self.dirs;
+        // Every uninstall removes the cache, so it must not hold the data or the config.
+        if let Some(cache) = &dirs.cache
+            && (dirs.data.starts_with(cache) || dirs.config.starts_with(cache))
+        {
+            let (path, reason) = (cache.clone(), "it holds the data or config directory");
+            return Err(n0_error::e!(Error::InsecureDirectory { path, reason }));
+        }
+        let required = [&self.binary, &dirs.data, &dirs.config];
         let optional = [&self.fallback_binary, &self.definition, &self.log_file];
-        let optional = optional.into_iter().chain([&self.dirs.cache]).flatten();
+        let optional = optional.into_iter().chain([&dirs.cache]).flatten();
         let mut paths = required.into_iter().chain(optional);
         paths.try_for_each(|path| files::check_path(path))
     }
