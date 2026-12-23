@@ -250,12 +250,10 @@ impl ServiceManager for WindowsService {
             format!(
                 "if ($untrusted) {{ throw \"$($untrusted.FullName) is a link, or belongs to a \
                  user who is not an administrator. Remove it first.\" }} \
-                 else {{ Set-Acl -LiteralPath {dir} -AclObject $acl }}"
-            ),
-            format!(
-                "if (Get-Service -Name {} -ErrorAction SilentlyContinue) {{ {} }}",
-                shell.quote(&target.daemon.name),
-                grant_command(target, shell)
+                 else {{ Set-Acl -LiteralPath {dir} -AclObject $acl; if (Get-Service -Name {name} \
+                 -ErrorAction SilentlyContinue) {{ {grant} }} }}",
+                name = shell.quote(&target.daemon.name),
+                grant = grant_command(target, shell)
             ),
         ]
     }
