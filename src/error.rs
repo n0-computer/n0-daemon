@@ -10,7 +10,7 @@ use crate::Scope;
 #[stack_error(derive, add_meta)]
 #[non_exhaustive]
 pub enum Error {
-    /// The daemon's name or launchd label cannot name a file or a service.
+    /// The daemon's name or identifier cannot name a file or a service.
     #[error("invalid name {name:?}: use ASCII letters, digits, '.', '_' and '-'")]
     InvalidName {
         /// The rejected name.

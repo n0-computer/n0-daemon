@@ -199,8 +199,12 @@ fn property_list(daemon: &Daemon, scope: Scope, paths: &Paths) -> Result<String,
     // ThrottleInterval seconds. A stop waits ExitTimeOut seconds before SIGKILL.
     let keep_alive = Dictionary::from_iter([("SuccessfulExit".to_string(), Value::Boolean(false))]);
     let log = paths.log_file.as_deref().map(path);
-    // System Settings shows the app of the first bundle in Login Items.
-    let bundle = (daemon.bundle_identifier.as_deref())
+    // System Settings shows the app of the first bundle in Login Items. Only a
+    // binary inside an app bundle, as in X.app/Contents/MacOS/x, has one.
+    let (macos, app) = (paths.binary.parent(), paths.binary.ancestors().nth(3));
+    let is_in_bundle = macos.is_some_and(|dir| dir.ends_with("Contents/MacOS"))
+        && app.is_some_and(|app| app.extension() == Some("app".as_ref()));
+    let bundle = (daemon.identifier.as_deref().filter(|_| is_in_bundle))
         .map(|id| ("AssociatedBundleIdentifiers", Value::Array(vec![id.into()])));
     let values = [
         ("Label", daemon.launchd_label().into()),
@@ -360,17 +364,18 @@ mod tests {
             },
             log_file: Some(home.join("Library/Logs/pigeons.log")),
         };
-        let daemon = Daemon::new("pigeons").label("computer.n0.pigeons").args([
-            "roost",
-            "--relay-url",
-            "https://r.example/?a=1&b='<x>'",
-        ]);
-        let in_bundle = daemon.clone().bundle_identifier("computer.n0.app");
+        let daemon = Daemon::new("pigeons")
+            .identifier("computer.n0.pigeons")
+            .args(["roost", "--relay-url", "https://r.example/?a=1&b='<x>'"]);
+        let in_bundle = Paths {
+            binary: "/Applications/Pigeons.app/Contents/MacOS/pigeons".into(),
+            ..paths.clone()
+        };
 
         let xml = property_list(&daemon, Scope::User, &paths).unwrap();
         let values = Value::from_reader_xml(xml.as_bytes()).unwrap();
         let values = values.as_dictionary().unwrap();
-        let bundled = property_list(&in_bundle, Scope::System, &paths).unwrap();
+        let bundled = property_list(&daemon, Scope::System, &in_bundle).unwrap();
         let bundled = Value::from_reader_xml(bundled.as_bytes()).unwrap();
 
         let arguments: Vec<_> = values["ProgramArguments"]
@@ -404,7 +409,7 @@ mod tests {
         assert!(!values.contains_key("AssociatedBundleIdentifiers"));
         assert_eq!(
             bundled.as_dictionary().unwrap()["AssociatedBundleIdentifiers"],
-            Value::Array(vec!["computer.n0.app".into()])
+            Value::Array(vec!["computer.n0.pigeons".into()])
         );
     }
 
