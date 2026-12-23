@@ -169,18 +169,6 @@ impl<A: clap::Args> DaemonCommand<A> {
         )
     }
 
-    /// Returns the scope the flags pick, else the only installed scope, else the default.
-    ///
-    /// The result is `None` for a command without the `--system` and `--user` flags.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::AmbiguousScope`] if no flag is set and the daemon is
-    /// installed in both scopes.
-    pub fn scope(&self, daemon: &Daemon) -> Result<Option<Scope>, Error> {
-        self.scope_args().resolve(daemon).map(Some)
-    }
-
     /// Returns the command's `--system` and `--user` flags.
     fn scope_args(&self) -> &ScopeArgs {
         match self {
