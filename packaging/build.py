@@ -28,7 +28,6 @@ import tarfile
 import tempfile
 import time
 import tomllib
-import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -51,8 +50,6 @@ EXTENSIONS = {"deb": "deb", "rpm": "rpm", "archlinux": "pkg.tar.zst"}
 # `daemon status` exits with 4 when the service is not installed. A disabled and stopped
 # package unit counts as not installed too.
 NOT_INSTALLED = 4
-# The namespace of the Windows app ids that the build makes from bundle identifiers. Never change it.
-APP_ID_NAMESPACE = uuid.UUID("6d74c0f1-7055-4984-9117-a601cb5a195a")
 # The signing inputs. The build takes them out of its environment, so no other program sees them.
 SECRETS = ["N0_MACOS_CERTIFICATE", "N0_MACOS_CERTIFICATE_PASSWORD", "N0_APPLE_API_KEY", "N0_APPLE_API_KEY_ID",
            "N0_APPLE_API_ISSUER", "N0_WINDOWS_CERTIFICATE", "N0_WINDOWS_CERTIFICATE_PASSWORD"]
@@ -247,8 +244,8 @@ class App:
         """Returns the daemon's bundle identifier, and refuses a daemon without one."""
         bundle = self.package_info().get("bundle_identifier")
         if bundle is None:
-            sys.exit("failed: the macOS app, and a setup program without [windows] app-id, need a bundle "
-                     "identifier. Set it in the app with Daemon::bundle_identifier.")
+            sys.exit("failed: the macOS app needs a bundle identifier. Set it in the app with "
+                     "Daemon::bundle_identifier.")
         return bundle
 
     def units(self):
@@ -604,9 +601,10 @@ class App:
         """Returns the Inno Setup script of the installer, around the n0-daemon.iss template."""
         windows = self.config["windows"]
         display = self.package_info()["display_name"]
-        # Setup finds the installed version by the app id. Without one in package.toml,
-        # it comes from the bundle identifier, and changes with it.
-        app_id = windows.get("app-id") or str(uuid.uuid5(APP_ID_NAMESPACE, self.bundle_identifier()))
+        # Setup finds the installed version by the app id, so it never changes.
+        app_id = windows.get("app-id")
+        if not app_id:
+            sys.exit("failed: the setup program needs [windows] app-id in package.toml, a GUID that never changes")
         has_icon = "icon" in windows
         # With an icon, Setup copies it next to the binary for the shortcuts and the uninstall entry.
         icon = f"{{app}}\\{self.name}.ico" if has_icon else f"{{app}}\\{self.name}.exe"

@@ -17,6 +17,7 @@ note = "hello logs a line every ten seconds. Its README tells how to read the lo
 formats = ["tar.gz", "deb", "rpm", "archlinux"]
 
 [windows]
-# The app id comes from the bundle identifier, as hello sets no app-id.
+# Setup finds the installed version by the app id, so it never changes.
+app-id = "DC4A247B-8A8A-559C-B9E9-81952FA63051"
 publisher = "n0"
 run = [{ file = "https://github.com/n0-computer/n0-daemon", description = "Open n0-daemon's page", unchecked = true, shortcut = "n0-daemon" }]

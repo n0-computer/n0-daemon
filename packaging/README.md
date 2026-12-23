@@ -45,7 +45,7 @@ Paths are relative to `package.toml`, and
 | `[linux]` `formats` | `["tar.gz"]` by default. |
 | `[macos]` `formats`, `icon`, `info` | `formats` defaults to `["pkg", "tar.gz"]`. `info` adds keys to `Info.plist`. The app must set `Daemon::bundle_identifier`. |
 | `[macos]` `start-stop`, `hooks` | `start-stop = false` leaves out Start and Stop. `hooks` are the app's own `preinstall` and `postinstall` scripts. |
-| `[windows]` `formats`, `app-id`, `publisher`, `icon`, `extra` | `formats` defaults to `["setup", "zip"]`. Setup finds an installed version by `app-id`, so it never changes. It defaults to an id made from the bundle identifier. |
+| `[windows]` `formats`, `app-id`, `publisher`, `icon`, `extra` | `formats` defaults to `["setup", "zip"]`. The setup program needs `app-id`, a GUID. Setup finds an installed version by it, so it must never change. |
 | `[windows]` `start-name`, `stop-name`, `run` | The Start and Stop entries of the Start menu, and entries Setup offers to open after the install. A `run` entry with `shortcut = "<name>"` is also a Start menu entry. |
 | `[archive]` `files` | More files for the archives. |
 
