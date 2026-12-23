@@ -235,7 +235,7 @@ pub(crate) fn for_scope(scope: Scope) -> Result<&'static dyn ServiceManager, Err
         #[cfg(windows)]
         Scope::User => Ok(&crate::windows_user::RunKey),
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        _ => Err(n0_error::e!(Error::Unsupported { scope })),
+        _ => Err(n0_error::e!(Error::UnsupportedPlatform { scope })),
     }
 }
 

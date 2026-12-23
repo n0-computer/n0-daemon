@@ -30,7 +30,7 @@ pub enum Error {
     },
     /// The platform has no supported service manager.
     #[error("{scope} services are not supported on this platform")]
-    Unsupported {
+    UnsupportedPlatform {
         /// The scope asked for.
         scope: Scope,
     },
