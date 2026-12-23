@@ -1,0 +1,8 @@
+Setup installs @DISPLAY@ for your account, with no administrator rights. It starts now and at each login.
+
+@ENTRIES@
+
+To stop the start at login, turn @DISPLAY@ off in Settings > Apps > Startup.
+
+Uninstall keeps your data.
+@NOTE@

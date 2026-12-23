@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+# n0-daemon wrote this file for the package.
+if [ "$(id -u)" -eq 0 ]; then
+    echo 'Install @DISPLAY@ as your own user, without sudo.' >&2
+    exit 1
+fi
+bin="$HOME"/'@BINARY@'
+"$bin" @COMMAND@ install --user --yes --in-place
+@AFTER_INSTALL@
+# The package's own steps, if it has them, with the binary as $1.
+hook="$(dirname "$0")/app-postinstall"
+if [ -f "$hook" ]; then sh "$hook" "$bin"; fi
