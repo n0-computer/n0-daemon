@@ -325,6 +325,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, scope: system }
+          - { os: macos-latest, scope: system }
           - { os: macos-latest, scope: user }
           - { os: windows-latest, scope: system }
           - { os: windows-latest, scope: user }

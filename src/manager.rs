@@ -144,7 +144,7 @@ pub(crate) trait ServiceManager: fmt::Debug + Sync {
         path: &Path,
         shell: Shell,
     ) -> Vec<String> {
-        vec![shell.make_dir(path)]
+        shell.make_dir(path).into_iter().collect()
     }
 
     /// Removes the service definition file.

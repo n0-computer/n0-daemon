@@ -1262,6 +1262,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn manual_system_install_makes_the_fallback_directory_only_root_can_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new("hello").in_place(false);
+        let mut target = setup_target(&daemon, dir.path(), RunState::NotInstalled);
+        target.scope = Scope::System;
+        target.paths.fallback_binary = Some("/nonexistent-n0-daemon-test/bin/hello".into());
+
+        let script = Plan::install(target, true).unwrap().script();
+
+        let make_dir =
+            "install -d -m 0755 /nonexistent-n0-daemon-test /nonexistent-n0-daemon-test/bin\n";
+        assert!(script.contains(make_dir), "{script}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn system_install_in_place_refuses_a_binary_others_can_change() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::new("hello").in_place(true);
@@ -1295,7 +1311,8 @@ mod tests {
             "{script}"
         );
         if cfg!(unix) {
-            let create = format!("# 1. Create the data directory {data_dir}\nmkdir -p {quoted}\n");
+            let create =
+                format!("# 1. Create the data directory {data_dir}\ninstall -d -m 0755 {quoted}\n");
             assert!(script.contains(&create), "{script}");
             let record = format!("hello.copied <<'EOF'\n{binary}\nEOF\n");
             assert!(script.contains(&record), "{script}");
@@ -1663,7 +1680,10 @@ mod tests {
         fs::create_dir(&target.paths.dirs.data).unwrap();
         fs::create_dir(&cache_dir).unwrap();
         let data_dir = target.paths.dirs.data.clone();
+        let mut over_the_data = target.clone();
+        over_the_data.paths.dirs.cache = Some(dir.path().to_path_buf());
 
+        let refused = Plan::uninstall(over_the_data, false).unwrap_err();
         let plan = Plan::uninstall(target, false).unwrap();
         plan.apply_with(|_, _| {}).unwrap();
 
@@ -1675,18 +1695,10 @@ mod tests {
         );
         assert!(!cache_dir.exists());
         assert!(data_dir.exists());
-    }
-
-    #[test]
-    fn a_plan_refuses_a_cache_that_holds_the_data() {
-        let dir = tempfile::tempdir().unwrap();
-        let daemon = Daemon::new("hello");
-        let mut target = setup_target(&daemon, dir.path(), RunState::Stopped);
-        target.paths.dirs.cache = Some(dir.path().to_path_buf());
-
-        let err = Plan::uninstall(target, false).unwrap_err();
-
-        assert!(matches!(err, Error::InsecureDirectory { .. }), "{err}");
+        assert!(
+            matches!(refused, Error::InsecureDirectory { .. }),
+            "{refused}"
+        );
     }
 
     #[test]

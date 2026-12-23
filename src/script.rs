@@ -88,16 +88,28 @@ impl Shell {
         line
     }
 
-    /// Returns the command to create the directory `path` and its parents.
-    pub(crate) fn make_dir(self, path: &Path) -> String {
-        let path = path.to_string_lossy();
-        match self {
-            Shell::Sh { .. } => self.command("mkdir", ["-p", &path]),
+    /// Returns the command to create the directory `path` and its parents, if it is missing.
+    pub(crate) fn make_dir(self, path: &Path) -> Option<String> {
+        let missing = path
+            .ancestors()
+            .take_while(|dir| !dir.as_os_str().is_empty() && !dir.is_dir());
+        let mut missing: Vec<_> = missing.map(Path::to_string_lossy).collect();
+        missing.reverse();
+        let command = match self {
+            // Each missing directory gets mode 0755 under any umask, as a system binary's
+            // directory needs. Some `install -d` make the parents of the last from the umask.
+            Shell::Sh { .. } => {
+                let args = ["-d", "-m", "0755"]
+                    .into_iter()
+                    .chain(missing.iter().map(AsRef::as_ref));
+                self.command("install", args)
+            }
             Shell::PowerShell => format!(
                 "New-Item -ItemType Directory -Force -Path {} | Out-Null",
-                self.quote(&path)
+                self.quote(&path.to_string_lossy())
             ),
-        }
+        };
+        (!missing.is_empty()).then_some(command)
     }
 
     /// Returns the commands to copy the executable `from` to `to`.
@@ -172,9 +184,11 @@ impl Shell {
                 };
                 format!("{writer} <<'{delimiter}'\n{contents}{delimiter}")
             }
+            // A method reads its argument as an expression, so the path is a string literal.
             // A here-string ends at a line starting with `'@`, and drops the newline before it.
             Shell::PowerShell => {
-                format!("[IO.File]::WriteAllText({quoted}, @'\n{contents}\n'@)")
+                let path = literal(&path.to_string_lossy());
+                format!("[IO.File]::WriteAllText({path}, @'\n{contents}\n'@)")
             }
         });
         commands
@@ -206,10 +220,10 @@ impl Shell {
 
     /// Returns the command to create the directory of `path`, if it is missing.
     fn parent_dir(self, path: &Path) -> Vec<String> {
-        match path.parent() {
-            Some(dir) if !dir.as_os_str().is_empty() && !dir.is_dir() => vec![self.make_dir(dir)],
-            _ => Vec::new(),
-        }
+        path.parent()
+            .and_then(|dir| self.make_dir(dir))
+            .into_iter()
+            .collect()
     }
 }
 
@@ -270,8 +284,10 @@ mod tests {
             "systemctl --user enable 'a b.service'"
         );
         assert_eq!(
-            system.make_dir(Path::new("/Library/Application Support/x")),
-            "sudo mkdir -p '/Library/Application Support/x'"
+            system
+                .make_dir(Path::new("/nonexistent-n0-daemon-test/a b"))
+                .unwrap(),
+            "sudo install -d -m 0755 /nonexistent-n0-daemon-test '/nonexistent-n0-daemon-test/a b'"
         );
     }
 
@@ -302,7 +318,10 @@ mod tests {
         let commands = Shell::Sh { is_sudo: false }.write_file(path, "a\n");
 
         assert_eq!(commands.len(), 2);
-        assert_eq!(commands[0], "mkdir -p /nonexistent-n0-daemon-test");
+        assert_eq!(
+            commands[0],
+            "install -d -m 0755 /nonexistent-n0-daemon-test"
+        );
     }
 
     #[test]
@@ -314,7 +333,7 @@ mod tests {
         assert_eq!(
             copy,
             [
-                "sudo mkdir -p /nonexistent-n0-daemon-test",
+                "sudo install -d -m 0755 /nonexistent-n0-daemon-test",
                 "sudo install -m 0755 /tmp/x /nonexistent-n0-daemon-test/x"
             ]
         );
@@ -375,7 +394,7 @@ mod tests {
             commands,
             [format!(
                 "[IO.File]::WriteAllText({}, @'\nversion=1\n\n'@)",
-                Shell::PowerShell.quote(&path.to_string_lossy())
+                literal(&path.to_string_lossy())
             )]
         );
     }
