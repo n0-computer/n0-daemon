@@ -212,8 +212,8 @@ impl ServiceManager for WindowsService {
         check_trust(path)?;
         descriptor.set(path)?;
         check_contents(path)?;
-        // The account of an installed service keeps its access, as the service runs on until
-        // the restart. Windows knows the account only once the service exists.
+        // The account of an installed service keeps its access, because the service keeps
+        // running until the restart. Windows knows the account only once the service exists.
         if let Ok(sid) = account_sid(&account(target.daemon)) {
             grant_modify(path, &sid)?;
         }
@@ -250,12 +250,10 @@ impl ServiceManager for WindowsService {
             format!(
                 "if ($untrusted) {{ throw \"$($untrusted.FullName) is a link, or belongs to a \
                  user who is not an administrator. Remove it first.\" }} \
-                 else {{ Set-Acl -LiteralPath {dir} -AclObject $acl }}"
-            ),
-            format!(
-                "if (Get-Service -Name {} -ErrorAction SilentlyContinue) {{ {} }}",
-                shell.quote(&target.daemon.name),
-                grant_command(target, shell)
+                 else {{ Set-Acl -LiteralPath {dir} -AclObject $acl; if (Get-Service -Name {name} \
+                 -ErrorAction SilentlyContinue) {{ {grant} }} }}",
+                name = shell.quote(&target.daemon.name),
+                grant = grant_command(target, shell)
             ),
         ]
     }
@@ -586,7 +584,7 @@ fn register_commands(target: &Target<'_>, shell: Shell) -> Vec<String> {
     commands
 }
 
-/// Returns the PowerShell command letting the service's account change its data directory.
+/// Returns the PowerShell command to let the service's account change its data directory.
 fn grant_command(target: &Target<'_>, shell: Shell) -> String {
     let grant = format!("{}:(OI)(CI)M", account(target.daemon));
     let data_dir = target.paths.dirs.data.to_string_lossy();
