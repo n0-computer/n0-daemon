@@ -603,7 +603,7 @@ impl Daemon {
     }
 
     /// Returns the description, or the name when none is set.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", windows, feature = "clap"))]
     pub(crate) fn description_or_name(&self) -> &str {
         self.description.as_deref().unwrap_or(&self.name)
     }

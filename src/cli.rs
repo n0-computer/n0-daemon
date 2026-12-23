@@ -144,6 +144,10 @@ pub enum DaemonCommand<A: clap::Args = NoArgs> {
         #[arg(short, long, value_name = "PATH")]
         output: Option<PathBuf>,
     },
+    /// Print what a package's build needs to know, one `key=value` line each.
+    #[command(hide = true)]
+    #[non_exhaustive]
+    PackageInfo {},
 }
 
 impl<A: clap::Args> DaemonCommand<A> {
@@ -163,15 +167,16 @@ impl<A: clap::Args> DaemonCommand<A> {
             self,
             DaemonCommand::Status { .. }
                 | DaemonCommand::Logs { .. }
+                | DaemonCommand::PackageInfo { .. }
                 | DaemonCommand::Definition { output: None, .. }
                 | DaemonCommand::Install { manual: true, .. }
                 | DaemonCommand::Uninstall { manual: true, .. }
         )
     }
 
-    /// Returns the command's `--system` and `--user` flags.
-    fn scope_args(&self) -> &ScopeArgs {
-        match self {
+    /// Returns the command's `--system` and `--user` flags, if it has them.
+    fn scope_args(&self) -> Option<&ScopeArgs> {
+        let flags = match self {
             DaemonCommand::Install { scope, .. }
             | DaemonCommand::Uninstall { scope, .. }
             | DaemonCommand::Start { scope }
@@ -180,7 +185,9 @@ impl<A: clap::Args> DaemonCommand<A> {
             | DaemonCommand::Status { scope }
             | DaemonCommand::Logs { scope, .. }
             | DaemonCommand::Definition { scope, .. } => scope,
-        }
+            DaemonCommand::PackageInfo {} => return None,
+        };
+        Some(flags)
     }
 
     /// Runs the command like [`DaemonCommand::run_with`], without hooks.
@@ -204,12 +211,13 @@ impl<A: clap::Args> DaemonCommand<A> {
     /// process cannot get the rights, and [`Error::Cancelled`] if the user
     /// declines the plan.
     pub fn run_with(self, daemon: &Daemon, hooks: &impl Hooks) -> Result<Outcome, Error> {
-        let flags = self.scope_args();
-        send_output_to_first_run(flags)?;
-        // A flag for the scope `Daemon::only_scope` excludes fails here, for
-        // every command.
-        if let Some(scope) = flags.scope() {
-            daemon.paths(scope)?;
+        if let Some(flags) = self.scope_args() {
+            send_output_to_first_run(flags)?;
+            // A flag for the scope `Daemon::only_scope` excludes fails here, for
+            // every command.
+            if let Some(scope) = flags.scope() {
+                daemon.paths(scope)?;
+            }
         }
         match self {
             DaemonCommand::Install {
@@ -281,6 +289,7 @@ impl<A: clap::Args> DaemonCommand<A> {
                 daemon.print_logs(scope.resolve(daemon)?, lines, follow)?;
                 Ok(Outcome::SUCCESS)
             }
+            DaemonCommand::PackageInfo {} => print_package_info(daemon),
         }
     }
 }
@@ -575,6 +584,27 @@ fn print_manual_install(
     let definition = (paths.definition.as_deref())
         .and_then(|output| definition_command(args, scope, &paths.binary, output));
     print!("{}", plan.script_with(definition.as_deref()));
+    Ok(Outcome::SUCCESS)
+}
+
+/// Prints the names and description of `daemon` and n0-daemon's version, one `key=value` line each.
+///
+/// The bundle identifier has a line only if the daemon sets one.
+fn print_package_info(daemon: &Daemon) -> Result<Outcome, Error> {
+    // A valid daemon's names hold no line break.
+    daemon.validate()?;
+    let lines = [
+        ("name", Some(daemon.name())),
+        ("display_name", Some(daemon.display_name_or_name())),
+        ("description", Some(daemon.description_or_name())),
+        ("bundle_identifier", daemon.bundle_identifier.as_deref()),
+        ("n0_daemon_version", Some(env!("CARGO_PKG_VERSION"))),
+    ];
+    for (key, value) in lines {
+        if let Some(value) = value {
+            println!("{key}={value}");
+        }
+    }
     Ok(Outcome::SUCCESS)
 }
 
@@ -897,6 +927,15 @@ mod tests {
         assert!(elevated.is_err());
         assert!(both.is_err());
         assert!(with.is_ok(), "{with:?}");
+    }
+
+    #[test]
+    fn package_info_takes_no_scope_and_changes_nothing() {
+        let cli = parse(&["x", "package-info"]).unwrap();
+        let with_scope = parse(&["x", "package-info", "--system"]);
+
+        assert!(cli.command.is_read_only());
+        assert!(with_scope.is_err());
     }
 
     #[test]

@@ -190,6 +190,10 @@ packages them later. n0-daemon keeps the two apart:
   the packaged binary where it is, so package updates reach the service.
 - A package can ship a unit of the app's name, such as the output of
   `definition --system --binary /usr/bin/<name>`.
+- A package's build reads what it needs from the hidden `package-info`
+  command, one `key=value` line each: `name`, `display_name`, `description`,
+  `n0_daemon_version`, and `bundle_identifier` if the daemon sets one. The
+  output is for n0-daemon's own packaging, and it may change in any release.
 - A user who installed by hand before the package came runs `uninstall` to hand
   the service over. The data and config directories stay.
 - A binary in the Nix store runs from its profile's link, such as
