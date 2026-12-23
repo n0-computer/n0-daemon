@@ -274,6 +274,7 @@ jobs:
           installed=$(sed -n 's/^ *Binary: //p' status.txt)
           data=$(sed -n 's/^ *Data: //p' status.txt)
           echo "installed binary: $installed, data: $data"
+          test -n "$installed" && test -n "$data"
           $SUDO "$installed" daemon uninstall --$SCOPE --purge --yes
           # On Windows a PowerShell process in the background removes the
           # running binary once the uninstall exits, so the test waits for it.
@@ -350,7 +351,7 @@ jobs:
         run: |
           installed=$(sed -n 's/^ *Binary: //p' status.txt)
           data=$(sed -n 's/^ *Data: //p' status.txt)
-          test -n "$installed"
+          test -n "$installed" && test -n "$data"
           target/debug/examples/hello daemon uninstall --manual --purge --$SCOPE > uninstall.script
           cat uninstall.script
           if [ "$RUNNER_OS" = Windows ]; then
